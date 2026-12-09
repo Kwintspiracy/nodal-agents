@@ -1,11 +1,11 @@
 {
-  "genereLe": "2026-12-08T14:58:50.449Z",
-  "tableauLe": "2026-12-08T14:58:50.449Z",
+  "genereLe": "2026-12-09T17:16:56.698Z",
+  "tableauLe": "2026-12-09T17:16:56.698Z",
   "execution": {
-    "id": "48080910274",
-    "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/48080910274"
+    "id": "48352090629",
+    "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/48352090629"
   },
-  "commit": "10c0aeae",
+  "commit": "2605d28f",
   "branche": "main",
   "paquets": [
     {
@@ -891,7 +891,7 @@
     "capacitesSansMoteur": 0,
     "capacitesSansPreuve": 0,
     "testsEnMemoire": 17366,
-    "testsInstables": 20,
+    "testsInstables": 19,
     "testsCasses": 23
   },
   "capacites": {
@@ -15462,90 +15462,6 @@
             {
               "capacite": "parler-a-un-agent",
               "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran la saisie se réserve la gouttière du fil, et le fil la garde stable",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil s’éteint en fondu au-dessus de la saisie, sans bloquer le défilement",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un fil suit le bas par défaut, et le dit dans le DOM",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un écran qui ne suit pas le bas le dit aussi",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil publie sa gouttière sur le parent, en pixels",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran un PETIT dépliage éteint le suivi : la croissance d’après ne descend plus le fil",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran …et il se rallume quand le lecteur redescend jusqu’en bas",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui descend AVANT que son bloc se pose n’est pas déplacé par lui",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui redescend ENTRE deux croissances d’un même dépliage reste suivi",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un fil monté porte le marqueur",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un tableau aussi : le marqueur dit MONTÉ, pas SUIVI",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-              "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran le marqueur désigne la zone elle-même, celle que les parcours interrogent",
-              "sort": "vert"
-            },
-            {
-              "capacite": "parler-a-un-agent",
-              "niveau": "ecran",
               "origine": "apps/web/src/app/api/chat/stream/__tests__/route-cut-reason.test.ts",
               "titre": "POST /api/chat/stream relays the cut reason (#484) @cap:parler-a-un-agent/ecran an llm_cut error event reaches the browser with its cutReason",
               "sort": "vert"
@@ -15632,6 +15548,90 @@
               "niveau": "ecran",
               "origine": "apps/web/src/app/api/voice/turns/__tests__/voice-proxy.test.ts",
               "titre": "the web door of the voice turn is a pass-through (#942) @cap:parler-a-un-agent/ecran a path segment cannot climb out of the voice routes",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran la saisie se réserve la gouttière du fil, et le fil la garde stable",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil s’éteint en fondu au-dessus de la saisie, sans bloquer le défilement",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un fil suit le bas par défaut, et le dit dans le DOM",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un écran qui ne suit pas le bas le dit aussi",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+              "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil publie sa gouttière sur le parent, en pixels",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran un PETIT dépliage éteint le suivi : la croissance d’après ne descend plus le fil",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran …et il se rallume quand le lecteur redescend jusqu’en bas",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui descend AVANT que son bloc se pose n’est pas déplacé par lui",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui redescend ENTRE deux croissances d’un même dépliage reste suivi",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un fil monté porte le marqueur",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un tableau aussi : le marqueur dit MONTÉ, pas SUIVI",
+              "sort": "vert"
+            },
+            {
+              "capacite": "parler-a-un-agent",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+              "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran le marqueur désigne la zone elle-même, celle que les parcours interrogent",
               "sort": "vert"
             }
           ]
@@ -21043,90 +21043,6 @@
           {
             "capacite": "parler-a-un-agent",
             "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran la saisie se réserve la gouttière du fil, et le fil la garde stable",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil s’éteint en fondu au-dessus de la saisie, sans bloquer le défilement",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un fil suit le bas par défaut, et le dit dans le DOM",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un écran qui ne suit pas le bas le dit aussi",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
-            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil publie sa gouttière sur le parent, en pixels",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran un PETIT dépliage éteint le suivi : la croissance d’après ne descend plus le fil",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran …et il se rallume quand le lecteur redescend jusqu’en bas",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui descend AVANT que son bloc se pose n’est pas déplacé par lui",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui redescend ENTRE deux croissances d’un même dépliage reste suivi",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un fil monté porte le marqueur",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un tableau aussi : le marqueur dit MONTÉ, pas SUIVI",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
-            "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran le marqueur désigne la zone elle-même, celle que les parcours interrogent",
-            "sort": "vert"
-          },
-          {
-            "capacite": "parler-a-un-agent",
-            "niveau": "ecran",
             "origine": "apps/web/src/app/api/chat/stream/__tests__/route-cut-reason.test.ts",
             "titre": "POST /api/chat/stream relays the cut reason (#484) @cap:parler-a-un-agent/ecran an llm_cut error event reaches the browser with its cutReason",
             "sort": "vert"
@@ -21213,6 +21129,90 @@
             "niveau": "ecran",
             "origine": "apps/web/src/app/api/voice/turns/__tests__/voice-proxy.test.ts",
             "titre": "the web door of the voice turn is a pass-through (#942) @cap:parler-a-un-agent/ecran a path segment cannot climb out of the voice routes",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran la saisie se réserve la gouttière du fil, et le fil la garde stable",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil s’éteint en fondu au-dessus de la saisie, sans bloquer le défilement",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un fil suit le bas par défaut, et le dit dans le DOM",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran un écran qui ne suit pas le bas le dit aussi",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScreen.test.tsx",
+            "titre": "ThreadScreen @cap:parler-a-un-agent/ecran le fil publie sa gouttière sur le parent, en pixels",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran un PETIT dépliage éteint le suivi : la croissance d’après ne descend plus le fil",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran …et il se rallume quand le lecteur redescend jusqu’en bas",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui descend AVANT que son bloc se pose n’est pas déplacé par lui",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — ouvrir une boîte éteint le suivi @cap:parler-a-un-agent/ecran le lecteur qui redescend ENTRE deux croissances d’un même dépliage reste suivi",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un fil monté porte le marqueur",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran un tableau aussi : le marqueur dit MONTÉ, pas SUIVI",
+            "sort": "vert"
+          },
+          {
+            "capacite": "parler-a-un-agent",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/[id]/__tests__/ThreadScroller.test.ts",
+            "titre": "ThreadScroller — la zone dit quand elle est branchée @cap:parler-a-un-agent/ecran le marqueur désigne la zone elle-même, celle que les parcours interrogent",
             "sort": "vert"
           }
         ]
@@ -49405,153 +49405,6 @@
             {
               "capacite": "approuver-une-action",
               "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran reads this conversation's pending approvals and shows the card, not the questions",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran \"Approve once\" answers from the thread: the card leaves and the thread is re-read",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran nothing pending: nothing in the thread",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a new request anywhere re-reads; a poll with the same ids does not",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran once the rail list is full, every poll re-reads: an older request may have been answered",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a read that lands after the answer does not bring the card back",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dit QUI demande, cite la question telle quelle, et montre les images jointes",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dessine le formulaire demandé, et rien d’une approbation",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran le bouton d’accord porte le libellé que le serveur lui donne",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Envoyer part avec exactement ce qui a été rempli",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran une valeur hors bornes est dite sous son champ, et rien ne part",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Refuser part sans contenu",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran répondue : ce qui a été envoyé, avec les libellés, et plus de formulaire",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran retirée par le serveur : la carte le dit",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran la page Approvals dessine la carte de la question, pas celle d’une approbation",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un booléen facultatif non touché ne part pas ; touché, il part tel quel",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un champ jamais rempli ne part pas, et un obligatoire le dit",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran répondue, la carte dit « Answered » : elle ne prétend pas que le serveur l’a reçue",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un choix multiple vidé par la personne part vide, au lieu de laisser le défaut du serveur",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un champ nommé __proto__ part comme un champ",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-              "titre": "chaque raison de fermeture se dit @cap:approuver-une-action/ecran aucune raison du runner ne retombe sur le texte par défaut",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "ecran",
               "origine": "apps/web/src/app/(dashboard)/approvals/__tests__/ApprovalRequestCard.test.tsx",
               "titre": "la carte dit quelle règle a décidé @cap:approuver-une-action/ecran rend la chaîne dans l’ordre, la première gagnante et les autres écrasées",
               "sort": "vert"
@@ -49897,6 +49750,153 @@
               "niveau": "ecran",
               "origine": "apps/web/src/app/(dashboard)/approvals/__tests__/ApprovalsLive.test.tsx",
               "titre": "la page des approbations suit la barre @cap:approuver-une-action/ecran la signature ne dépend pas de l’ORDRE des lignes",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran reads this conversation's pending approvals and shows the card, not the questions",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran \"Approve once\" answers from the thread: the card leaves and the thread is re-read",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran nothing pending: nothing in the thread",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a new request anywhere re-reads; a poll with the same ids does not",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran once the rail list is full, every poll re-reads: an older request may have been answered",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+              "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a read that lands after the answer does not bring the card back",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dit QUI demande, cite la question telle quelle, et montre les images jointes",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dessine le formulaire demandé, et rien d’une approbation",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran le bouton d’accord porte le libellé que le serveur lui donne",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Envoyer part avec exactement ce qui a été rempli",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran une valeur hors bornes est dite sous son champ, et rien ne part",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Refuser part sans contenu",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran répondue : ce qui a été envoyé, avec les libellés, et plus de formulaire",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran retirée par le serveur : la carte le dit",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran la page Approvals dessine la carte de la question, pas celle d’une approbation",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un booléen facultatif non touché ne part pas ; touché, il part tel quel",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un champ jamais rempli ne part pas, et un obligatoire le dit",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran répondue, la carte dit « Answered » : elle ne prétend pas que le serveur l’a reçue",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un choix multiple vidé par la personne part vide, au lieu de laisser le défaut du serveur",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un champ nommé __proto__ part comme un champ",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+              "titre": "chaque raison de fermeture se dit @cap:approuver-une-action/ecran aucune raison du runner ne retombe sur le texte par défaut",
               "sort": "vert"
             },
             {
@@ -56379,153 +56379,6 @@
           {
             "capacite": "approuver-une-action",
             "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran reads this conversation's pending approvals and shows the card, not the questions",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran \"Approve once\" answers from the thread: the card leaves and the thread is re-read",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran nothing pending: nothing in the thread",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a new request anywhere re-reads; a poll with the same ids does not",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran once the rail list is full, every poll re-reads: an older request may have been answered",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
-            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a read that lands after the answer does not bring the card back",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dit QUI demande, cite la question telle quelle, et montre les images jointes",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dessine le formulaire demandé, et rien d’une approbation",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran le bouton d’accord porte le libellé que le serveur lui donne",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Envoyer part avec exactement ce qui a été rempli",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran une valeur hors bornes est dite sous son champ, et rien ne part",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Refuser part sans contenu",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran répondue : ce qui a été envoyé, avec les libellés, et plus de formulaire",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran retirée par le serveur : la carte le dit",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran la page Approvals dessine la carte de la question, pas celle d’une approbation",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un booléen facultatif non touché ne part pas ; touché, il part tel quel",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un champ jamais rempli ne part pas, et un obligatoire le dit",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran répondue, la carte dit « Answered » : elle ne prétend pas que le serveur l’a reçue",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un choix multiple vidé par la personne part vide, au lieu de laisser le défaut du serveur",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un champ nommé __proto__ part comme un champ",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
-            "titre": "chaque raison de fermeture se dit @cap:approuver-une-action/ecran aucune raison du runner ne retombe sur le texte par défaut",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "ecran",
             "origine": "apps/web/src/app/(dashboard)/approvals/__tests__/ApprovalRequestCard.test.tsx",
             "titre": "la carte dit quelle règle a décidé @cap:approuver-une-action/ecran rend la chaîne dans l’ordre, la première gagnante et les autres écrasées",
             "sort": "vert"
@@ -56871,6 +56724,153 @@
             "niveau": "ecran",
             "origine": "apps/web/src/app/(dashboard)/approvals/__tests__/ApprovalsLive.test.tsx",
             "titre": "la page des approbations suit la barre @cap:approuver-une-action/ecran la signature ne dépend pas de l’ORDRE des lignes",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran reads this conversation's pending approvals and shows the card, not the questions",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran \"Approve once\" answers from the thread: the card leaves and the thread is re-read",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran nothing pending: nothing in the thread",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a new request anywhere re-reads; a poll with the same ids does not",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran once the rail list is full, every poll re-reads: an older request may have been answered",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationApprovals.test.tsx",
+            "titre": "approvals in the conversation (#469) @cap:approuver-une-action/ecran a read that lands after the answer does not bring the card back",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dit QUI demande, cite la question telle quelle, et montre les images jointes",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran dessine le formulaire demandé, et rien d’une approbation",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran le bouton d’accord porte le libellé que le serveur lui donne",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Envoyer part avec exactement ce qui a été rempli",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran une valeur hors bornes est dite sous son champ, et rien ne part",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran Refuser part sans contenu",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran répondue : ce qui a été envoyé, avec les libellés, et plus de formulaire",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran retirée par le serveur : la carte le dit",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "la question d’un serveur MCP, sur l’écran @cap:approuver-une-action/ecran la page Approvals dessine la carte de la question, pas celle d’une approbation",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un booléen facultatif non touché ne part pas ; touché, il part tel quel",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran un champ jamais rempli ne part pas, et un obligatoire le dit",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "ce qui part est ce que la personne a laissé @cap:approuver-une-action/ecran répondue, la carte dit « Answered » : elle ne prétend pas que le serveur l’a reçue",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un choix multiple vidé par la personne part vide, au lieu de laisser le défaut du serveur",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "ce qui part d’un choix multiple, et d’un champ __proto__ @cap:approuver-une-action/ecran un champ nommé __proto__ part comme un champ",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/spaces/__tests__/ElicitationCard.test.tsx",
+            "titre": "chaque raison de fermeture se dit @cap:approuver-une-action/ecran aucune raison du runner ne retombe sur le texte par défaut",
             "sort": "vert"
           },
           {
@@ -94595,7 +94595,7 @@
       "mediane": 2.68
     },
     "joues": 16134,
-    "instables": 20,
+    "instables": 19,
     "casses": 23,
     "pires": [
       {
@@ -94662,21 +94662,21 @@
         "cle": "apps/web/tests/e2e/agent-recipes.spec.ts::agent recipes @cap:configurer-agent/ecran a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
         "fichier": "apps/web/tests/e2e/agent-recipes.spec.ts",
         "titre": "agent recipes @cap:configurer-agent/ecran a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
-        "tours": 95,
+        "tours": 96,
         "echecs": 17,
-        "recents": "rrrrrrrrvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "rrrrrrrvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-11-15T11:28:20.359Z",
         "rougeDepuis": null,
         "dernierRougeDepuis": "2026-10-31T10:24:12.385Z",
         "repareLe": "2026-11-16T11:49:23.870Z",
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/43706092541",
-        "dureeMs": 1341,
+        "dureeMs": 1385,
         "verdict": "instable",
-        "tauxEchec": 26.7,
+        "tauxEchec": 23.3,
         "fenetre": 30,
-        "rouges": 8,
-        "verts": 22
+        "rouges": 7,
+        "verts": 23
       },
       {
         "cle": "apps/web/tests/e2e/telegram-allowlist.spec.ts::A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke",
@@ -94699,109 +94699,92 @@
         "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
         "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
         "titre": "A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
-        "tours": 95,
+        "tours": 96,
         "echecs": 7,
-        "recents": "rrvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "rvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-11-09T12:21:25.284Z",
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
-        "dureeMs": 417,
+        "dureeMs": 418,
         "verdict": "instable",
-        "tauxEchec": 6.7,
+        "tauxEchec": 3.3,
         "fenetre": 30,
-        "rouges": 2,
-        "verts": 28
+        "rouges": 1,
+        "verts": 29
       },
       {
         "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
         "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
         "titre": "B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
-        "tours": 95,
+        "tours": 96,
         "echecs": 7,
-        "recents": "rrvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "rvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-11-09T12:21:25.284Z",
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
-        "dureeMs": 3791,
+        "dureeMs": 3811,
         "verdict": "instable",
-        "tauxEchec": 6.7,
+        "tauxEchec": 3.3,
         "fenetre": 30,
-        "rouges": 2,
-        "verts": 28
+        "rouges": 1,
+        "verts": 29
       },
       {
         "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
         "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
         "titre": "C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
-        "tours": 100,
+        "tours": 101,
         "echecs": 7,
-        "recents": "rrvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "rvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-11-09T12:21:25.284Z",
         "rougeDepuis": null,
-        "dureeMs": 996,
+        "dureeMs": 992,
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
         "verdict": "instable",
-        "tauxEchec": 6.7,
+        "tauxEchec": 3.3,
         "fenetre": 30,
-        "rouges": 2,
-        "verts": 28
+        "rouges": 1,
+        "verts": 29
       },
       {
         "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::D — remonter PENDANT qu’un défilement automatique est en vol",
         "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
         "titre": "D — remonter PENDANT qu’un défilement automatique est en vol",
-        "tours": 100,
+        "tours": 101,
         "echecs": 7,
-        "recents": "rrvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "rvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-11-09T12:21:25.284Z",
         "rougeDepuis": null,
-        "dureeMs": 996,
+        "dureeMs": 1111,
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
         "verdict": "instable",
-        "tauxEchec": 6.7,
+        "tauxEchec": 3.3,
         "fenetre": 30,
-        "rouges": 2,
-        "verts": 28
+        "rouges": 1,
+        "verts": 29
       },
       {
         "cle": "apps/web/tests/e2e/agent-budget.spec.ts::Agent budget @cap:voir-le-cout/ecran shows what the agent spent, sets a ceiling, warns, then says the pause",
         "fichier": "apps/web/tests/e2e/agent-budget.spec.ts",
         "titre": "Agent budget @cap:voir-le-cout/ecran shows what the agent spent, sets a ceiling, warns, then says the pause",
-        "tours": 74,
+        "tours": 75,
         "echecs": 0,
-        "recents": "vvfvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vfvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": null,
-        "dureeMs": 675,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 29
-      },
-      {
-        "cle": "apps/web/tests/e2e/airtable-oauth.spec.ts::Airtable OAuth flow (wizard-driven) connect via wizard → callback → connected status",
-        "fichier": "apps/web/tests/e2e/airtable-oauth.spec.ts",
-        "titre": "Airtable OAuth flow (wizard-driven) connect via wizard → callback → connected status",
-        "tours": 100,
-        "echecs": 5,
-        "recents": "fvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
-        "dernierEchecLe": "2026-09-13T08:45:37.417Z",
-        "rougeDepuis": null,
-        "dureeMs": 2565,
+        "dureeMs": 738,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94812,13 +94795,13 @@
         "cle": "apps/web/tests/e2e/automations-notify-runnow.spec.ts::Scenario A — Garde-fou: Telegram notify warning for bot-less agent shows warning when notify checked + bot-less agent; hides on uncheck",
         "fichier": "apps/web/tests/e2e/automations-notify-runnow.spec.ts",
         "titre": "Scenario A — Garde-fou: Telegram notify warning for bot-less agent shows warning when notify checked + bot-less agent; hides on uncheck",
-        "tours": 100,
+        "tours": 101,
         "echecs": 0,
-        "recents": "vvvvfvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vvvfvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
-        "dureeMs": 1231,
+        "dureeMs": 1227,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94829,16 +94812,16 @@
         "cle": "apps/web/tests/e2e/chat-live-reattach.spec.ts::revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
         "fichier": "apps/web/tests/e2e/chat-live-reattach.spec.ts",
         "titre": "revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
-        "tours": 73,
+        "tours": 74,
         "echecs": 0,
-        "recents": "vvvvvvvvfvvvvvvvvvvvvvvvvfvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vvvvvvvfvvvvvvvvvvvvvvvvfvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": null,
-        "dureeMs": 977,
+        "dureeMs": 740,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94849,16 +94832,16 @@
         "cle": "apps/web/tests/e2e/code-verification.spec.ts::Proof commands — la page du projet @cap:verifier-un-livrable/ecran A — configurer puis approuver, hash écrit EN BASE",
         "fichier": "apps/web/tests/e2e/code-verification.spec.ts",
         "titre": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran A — configurer puis approuver, hash écrit EN BASE",
-        "tours": 80,
+        "tours": 81,
         "echecs": 0,
-        "recents": "vffffvfvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "ffffvfvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": null,
-        "dureeMs": 787,
+        "dureeMs": 804,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94869,13 +94852,13 @@
         "cle": "apps/web/tests/e2e/credentials-reuse.spec.ts::Credential reuse — Drive + Gmail share one Google credential connect Drive via wizard → reuse credential for Gmail via dropdown",
         "fichier": "apps/web/tests/e2e/credentials-reuse.spec.ts",
         "titre": "Credential reuse — Drive + Gmail share one Google credential connect Drive via wizard → reuse credential for Gmail via dropdown",
-        "tours": 100,
+        "tours": 101,
         "echecs": 6,
-        "recents": "vvvvvvvvvvvvfvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vvvvvvvvvvvfvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-10-28T10:09:51.190Z",
         "rougeDepuis": null,
-        "dureeMs": 5671,
+        "dureeMs": 5553,
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/40665860754",
         "dernierRougeDepuis": "2026-10-28T10:09:51.190Z",
         "repareLe": "2026-10-30T10:32:15.079Z",
@@ -94889,13 +94872,13 @@
         "cle": "apps/web/tests/e2e/notify-channel.spec.ts::Scenario 3 — Agent switch: \"no channel connected\" warning for a channel-less agent warns for a channel-less agent, clears when switching to a connected one",
         "fichier": "apps/web/tests/e2e/notify-channel.spec.ts",
         "titre": "Scenario 3 — Agent switch: \"no channel connected\" warning for a channel-less agent warns for a channel-less agent, clears when switching to a connected one",
-        "tours": 100,
+        "tours": 101,
         "echecs": 0,
-        "recents": "vvvvvvvvffvvfvfvfvfvfvffvvffvf",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vvvvvvvffvvfvfvfvfvfvffvvffvfv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
-        "dureeMs": 7622,
+        "dureeMs": 1360,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94906,16 +94889,16 @@
         "cle": "apps/web/tests/e2e/notion-oauth.spec.ts::Notion OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status (no Refresh button)",
         "fichier": "apps/web/tests/e2e/notion-oauth.spec.ts",
         "titre": "Notion OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status (no Refresh button)",
-        "tours": 95,
+        "tours": 96,
         "echecs": 0,
-        "recents": "vvfvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vfvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": null,
-        "dureeMs": 2353,
+        "dureeMs": 2354,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94926,16 +94909,16 @@
         "cle": "apps/web/tests/e2e/oauth-flow.spec.ts::Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
         "fichier": "apps/web/tests/e2e/oauth-flow.spec.ts",
         "titre": "Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
-        "tours": 95,
+        "tours": 96,
         "echecs": 3,
-        "recents": "vvfvvvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vfvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-09-15T16:50:11.180Z",
         "rougeDepuis": null,
         "dernierRougeDepuis": "2026-09-14T09:10:31.227Z",
         "repareLe": "2026-09-16T08:14:49.335Z",
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/34995269564",
-        "dureeMs": 2359,
+        "dureeMs": 2582,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94946,16 +94929,16 @@
         "cle": "apps/web/tests/e2e/smoke.spec.ts::agent → task → job flow @cap:creer-agent/ecran @cap:parler-a-un-agent/ecran creates an agent, sends a task, and shows the job in the list",
         "fichier": "apps/web/tests/e2e/smoke.spec.ts",
         "titre": "agent → task → job flow @cap:creer-agent/ecran @cap:parler-a-un-agent/ecran creates an agent, sends a task, and shows the job in the list",
-        "tours": 95,
+        "tours": 96,
         "echecs": 0,
-        "recents": "vvvffvvvvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vvffvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
         "dernierRougeDepuis": null,
         "repareLe": null,
         "dernierRougeExecution": null,
-        "dureeMs": 1679,
+        "dureeMs": 1616,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94966,16 +94949,16 @@
         "cle": "apps/web/tests/e2e/thread-unfold-keeps-scroll.spec.ts::déplier un bloc du fil @cap:parler-a-un-agent/ecran C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
         "fichier": "apps/web/tests/e2e/thread-unfold-keeps-scroll.spec.ts",
         "titre": "déplier un bloc du fil @cap:parler-a-un-agent/ecran C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
-        "tours": 84,
+        "tours": 85,
         "echecs": 3,
-        "recents": "vvvvvvvvvvvvfvvvvvvvvvvvvvvvfv",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
+        "recents": "vvvvvvvvvvvfvvvvvvvvvvvvvvvfvv",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
         "dernierEchecLe": "2026-09-19T08:26:53.733Z",
         "rougeDepuis": null,
         "dernierRougeDepuis": "2026-09-18T20:38:47.430Z",
         "repareLe": "2026-09-20T08:57:57.372Z",
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/35430921122",
-        "dureeMs": 450,
+        "dureeMs": 470,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -95231,18 +95214,18 @@
         "cle": "apps/web/tests/e2e/notify-channel.spec.ts::Scenario 1 — Schedule form: Notify via lists only the agent's real active channels create with explicit Telegram channel, persists across reload + edit",
         "fichier": "apps/web/tests/e2e/notify-channel.spec.ts",
         "titre": "Scenario 1 — Schedule form: Notify via lists only the agent's real active channels create with explicit Telegram channel, persists across reload + edit",
-        "tours": 100,
-        "echecs": 9,
-        "recents": "iiiiiiiirriiiirirriiriiiirirri",
-        "dernierTourLe": "2026-12-08T14:58:50.449Z",
-        "dernierEchecLe": "2026-12-07T14:06:56.651Z",
+        "tours": 101,
+        "echecs": 10,
+        "recents": "iiiiiiirriiiirirriiriiiirirrir",
+        "dernierTourLe": "2026-12-09T17:16:56.698Z",
+        "dernierEchecLe": "2026-12-09T17:16:56.698Z",
         "rougeDepuis": null,
-        "dureeMs": 2067,
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/47829740523",
+        "dureeMs": 9026,
+        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/48352090629",
         "verdict": "cassé",
         "tauxEchec": 100,
-        "fenetre": 9,
-        "rouges": 9,
+        "fenetre": 10,
+        "rouges": 10,
         "verts": 0
       },
       {
@@ -95650,8 +95633,8 @@
     ],
     "dernierRun": {
       "run": {
-        "startedAt": "2026-12-08T14:53:21.258Z",
-        "gitSha": "10c0aeae",
+        "startedAt": "2026-12-09T17:10:44.932Z",
+        "gitSha": "2605d28f",
         "sections": [
           {
             "sectionId": "architecture",
@@ -95728,7 +95711,7 @@
                 "detail": []
               }
             ],
-            "durationMs": 1777
+            "durationMs": 1727
           },
           {
             "sectionId": "gate",
@@ -95786,7 +95769,7 @@
                 "direction": "exact"
               }
             ],
-            "durationMs": 19
+            "durationMs": 20
           },
           {
             "sectionId": "trust-boundary",
@@ -96503,19 +96486,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1680,
+        "dureeMs": 1762,
         "cas": [
           {
             "titre": "a run is one row, unfolded into its calls @cap:suivre-execution/ecran",
             "titreComplet": "a run is one row, unfolded into its calls @cap:suivre-execution/ecran",
             "sort": "vert",
-            "dureeMs": 1085
+            "dureeMs": 1143
           },
           {
             "titre": "the old Runs page has left the menu and /jobs lands on Activity @cap:suivre-execution/ecran",
             "titreComplet": "the old Runs page has left the menu and /jobs lands on Activity @cap:suivre-execution/ecran",
             "sort": "vert",
-            "dureeMs": 595
+            "dureeMs": 619
           }
         ]
       },
@@ -96534,13 +96517,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 675,
+        "dureeMs": 738,
         "cas": [
           {
             "titre": "shows what the agent spent, sets a ceiling, warns, then says the pause",
             "titreComplet": "Agent budget @cap:voir-le-cout/ecran shows what the agent spent, sets a ceiling, warns, then says the pause",
             "sort": "vert",
-            "dureeMs": 675
+            "dureeMs": 738
           }
         ]
       },
@@ -96559,13 +96542,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1528,
+        "dureeMs": 1557,
         "cas": [
           {
             "titre": "choisir un dossier dans Browse… l’ajoute ; un libellé pris se dit et se corrige",
             "titreComplet": "Dossiers d’un agent @cap:travailler-sur-des-fichiers/ecran choisir un dossier dans Browse… l’ajoute ; un libellé pris se dit et se corrige",
             "sort": "vert",
-            "dureeMs": 1528
+            "dureeMs": 1557
           }
         ]
       },
@@ -96584,19 +96567,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2204,
+        "dureeMs": 2230,
         "cas": [
           {
             "titre": "a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
             "titreComplet": "agent recipes @cap:configurer-agent/ecran a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
             "sort": "vert",
-            "dureeMs": 1341
+            "dureeMs": 1385
           },
           {
             "titre": "\"Customize a new agent\" is selected by default and Next opens the empty form",
             "titreComplet": "agent recipes @cap:configurer-agent/ecran \"Customize a new agent\" is selected by default and Next opens the empty form",
             "sort": "vert",
-            "dureeMs": 863
+            "dureeMs": 845
           }
         ]
       },
@@ -96615,31 +96598,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6996,
+        "dureeMs": 6913,
         "cas": [
           {
             "titre": "Scenario A — Tools & Connectors section renders with the test connector",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario A — Tools & Connectors section renders with the test connector",
             "sort": "vert",
-            "dureeMs": 946
+            "dureeMs": 964
           },
           {
             "titre": "Scenario B — checking connector checkbox creates assignment row in DB",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario B — checking connector checkbox creates assignment row in DB",
             "sort": "vert",
-            "dureeMs": 1785
+            "dureeMs": 1736
           },
           {
             "titre": "Scenario C — unchecking connector removes assignment from DB",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario C — unchecking connector removes assignment from DB",
             "sort": "vert",
-            "dureeMs": 1461
+            "dureeMs": 1443
           },
           {
             "titre": "Scenario D — Enable all button keeps enabledOperations=null in DB",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario D — Enable all button keeps enabledOperations=null in DB",
             "sort": "vert",
-            "dureeMs": 2804
+            "dureeMs": 2770
           }
         ]
       },
@@ -96658,13 +96641,13 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 312,
+        "dureeMs": 338,
         "cas": [
           {
             "titre": "render, dark mode, add-worker modal, keyboard drag round-trip",
             "titreComplet": "Agents page redesign @cap:organiser-equipe/ecran render, dark mode, add-worker modal, keyboard drag round-trip",
             "sort": "ignoré",
-            "dureeMs": 312
+            "dureeMs": 338
           }
         ]
       },
@@ -96683,13 +96666,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2565,
+        "dureeMs": 2606,
         "cas": [
           {
             "titre": "connect via wizard → callback → connected status",
             "titreComplet": "Airtable OAuth flow (wizard-driven) connect via wizard → callback → connected status",
             "sort": "vert",
-            "dureeMs": 2565
+            "dureeMs": 2606
           }
         ]
       },
@@ -96708,13 +96691,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2781,
+        "dureeMs": 2732,
         "cas": [
           {
             "titre": "marketplace card opens modal; connect with name + apiKey creates active instance",
             "titreComplet": "Apify api_key connector smoke test marketplace card opens modal; connect with name + apiKey creates active instance",
             "sort": "vert",
-            "dureeMs": 2781
+            "dureeMs": 2732
           }
         ]
       },
@@ -96733,25 +96716,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 7656,
+        "dureeMs": 7447,
         "cas": [
           {
             "titre": "shows warning when notify checked + bot-less agent; hides on uncheck",
             "titreComplet": "Scenario A — Garde-fou: Telegram notify warning for bot-less agent shows warning when notify checked + bot-less agent; hides on uncheck",
             "sort": "vert",
-            "dureeMs": 1231
+            "dureeMs": 1227
           },
           {
             "titre": "creates a schedule then clicks Run now and sees success toast",
             "titreComplet": "Scenario B — Run now button shows success toast creates a schedule then clicks Run now and sees success toast",
             "sort": "vert",
-            "dureeMs": 2941
+            "dureeMs": 2925
           },
           {
             "titre": "creates schedule, edits to check notify, re-opens edit form, notify is still checked",
             "titreComplet": "Scenario C — Notify persistence: checkbox survives edit + save creates schedule, edits to check notify, re-opens edit form, notify is still checked",
             "sort": "vert",
-            "dureeMs": 3484
+            "dureeMs": 3295
           }
         ]
       },
@@ -96770,37 +96753,37 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 4492,
+        "dureeMs": 4638,
         "cas": [
           {
             "titre": "find an existing agent to navigate to",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran find an existing agent to navigate to",
             "sort": "vert",
-            "dureeMs": 846
+            "dureeMs": 855
           },
           {
             "titre": "Autonomy tab is visible in the agent editor",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran Autonomy tab is visible in the agent editor",
             "sort": "vert",
-            "dureeMs": 947
+            "dureeMs": 988
           },
           {
             "titre": "Autonomy tab renders without errors (empty state or tool list)",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran Autonomy tab renders without errors (empty state or tool list)",
             "sort": "vert",
-            "dureeMs": 1010
+            "dureeMs": 1045
           },
           {
             "titre": "3-way control is present and interactive when write tools exist",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran 3-way control is present and interactive when write tools exist",
             "sort": "ignoré",
-            "dureeMs": 982
+            "dureeMs": 1032
           },
           {
             "titre": "opening the tab writes a row per tool, each control shows its row, and the shared-file setting is one of them",
             "titreComplet": "every tool has its row, and the tab shows it (#917) @cap:regler-autonomie/ecran opening the tab writes a row per tool, each control shows its row, and the shared-file setting is one of them",
             "sort": "vert",
-            "dureeMs": 707
+            "dureeMs": 718
           }
         ]
       },
@@ -96819,37 +96802,37 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 3056,
+        "dureeMs": 2955,
         "cas": [
           {
             "titre": "navigate to /llm-providers, add a provider, test connection, save, row appears",
             "titreComplet": "Test A — LLM key add + test connection + save navigate to /llm-providers, add a provider, test connection, save, row appears",
             "sort": "vert",
-            "dureeMs": 591
+            "dureeMs": 574
           },
           {
             "titre": "change LLM provider dropdown on agent edit → model field updates → save → toast",
             "titreComplet": "Test B — Agent edit picks LLM provider @cap:choisir-modele/ecran change LLM provider dropdown on agent edit → model field updates → save → toast",
             "sort": "vert",
-            "dureeMs": 1178
+            "dureeMs": 1183
           },
           {
             "titre": "job row has chatId set + task is pristine when Telegram checkbox is ticked",
             "titreComplet": "Test C — Send-task with Telegram checkbox (Brique 31 acceptance) job row has chatId set + task is pristine when Telegram checkbox is ticked",
             "sort": "ignoré",
-            "dureeMs": 86
+            "dureeMs": 81
           },
           {
             "titre": "navigate to skill edit page, modify content, save, toast Skill updated",
             "titreComplet": "Test D — Skill edit flow navigate to skill edit page, modify content, save, toast Skill updated",
             "sort": "vert",
-            "dureeMs": 460
+            "dureeMs": 457
           },
           {
             "titre": "Delete button opens ConfirmDialog (not native browser dialog), Cancel keeps skill, Confirm deletes it",
             "titreComplet": "Test E — Skill delete with ConfirmDialog (invariant #10) Delete button opens ConfirmDialog (not native browser dialog), Cancel keeps skill, Confirm deletes it",
             "sort": "vert",
-            "dureeMs": 741
+            "dureeMs": 660
           }
         ]
       },
@@ -96868,19 +96851,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1011,
+        "dureeMs": 954,
         "cas": [
           {
             "titre": "a delegate's pending approval is answered from the conversation",
             "titreComplet": "approvals in the conversation @cap:approuver-une-action/ecran a delegate's pending approval is answered from the conversation",
             "sort": "vert",
-            "dureeMs": 417
+            "dureeMs": 437
           },
           {
             "titre": "confirming sets the kind of action to Never for that agent",
             "titreComplet": "Never for this agent, from the conversation @cap:regler-autonomie/ecran confirming sets the kind of action to Never for that agent",
             "sort": "vert",
-            "dureeMs": 594
+            "dureeMs": 517
           }
         ]
       },
@@ -96899,19 +96882,19 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 776,
+        "dureeMs": 809,
         "cas": [
           {
             "titre": "sur un fil existant",
             "titreComplet": "Saisie ancrée pendant une réponse @cap:parler-a-un-agent/ecran sur un fil existant",
             "sort": "ignoré",
-            "dureeMs": 272
+            "dureeMs": 289
           },
           {
             "titre": "sur une conversation neuve (l’écran où Quentin l’a vu)",
             "titreComplet": "Saisie ancrée pendant une réponse @cap:parler-a-un-agent/ecran sur une conversation neuve (l’écran où Quentin l’a vu)",
             "sort": "vert",
-            "dureeMs": 504
+            "dureeMs": 520
           }
         ]
       },
@@ -96930,13 +96913,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 977,
+        "dureeMs": 740,
         "cas": [
           {
             "titre": "la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
             "titreComplet": "revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
             "sort": "vert",
-            "dureeMs": 977
+            "dureeMs": 740
           }
         ]
       },
@@ -96955,13 +96938,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 656,
+        "dureeMs": 541,
         "cas": [
           {
             "titre": "Envoyer devient Stop pendant la réponse, et Stop arrête CETTE conversation",
             "titreComplet": "Stop dans le chat @cap:parler-a-un-agent/ecran Envoyer devient Stop pendant la réponse, et Stop arrête CETTE conversation",
             "sort": "vert",
-            "dureeMs": 656
+            "dureeMs": 541
           }
         ]
       },
@@ -96980,25 +96963,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2725,
+        "dureeMs": 2728,
         "cas": [
           {
             "titre": "hold, speak, release: chunks while held, the transcript \"Spoken\", the reply plays",
             "titreComplet": "the chat microphone @cap:parler-a-un-agent/ecran hold, speak, release: chunks while held, the transcript \"Spoken\", the reply plays",
             "sort": "vert",
-            "dureeMs": 1540
+            "dureeMs": 1564
           },
           {
             "titre": "slide away and release: \"Cancelled. Nothing was sent.\" and a DELETE, no end",
             "titreComplet": "the chat microphone @cap:parler-a-un-agent/ecran slide away and release: \"Cancelled. Nothing was sent.\" and a DELETE, no end",
             "sort": "vert",
-            "dureeMs": 788
+            "dureeMs": 784
           },
           {
             "titre": "microphone refused by the browser: \"Microphone blocked…\", no dialog, nothing sent",
             "titreComplet": "the chat microphone @cap:parler-a-un-agent/ecran microphone refused by the browser: \"Microphone blocked…\", no dialog, nothing sent",
             "sort": "vert",
-            "dureeMs": 397
+            "dureeMs": 380
           }
         ]
       },
@@ -97017,49 +97000,49 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 5897,
+        "dureeMs": 5764,
         "cas": [
           {
             "titre": "A — configurer puis approuver, hash écrit EN BASE",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran A — configurer puis approuver, hash écrit EN BASE",
             "sort": "vert",
-            "dureeMs": 787
+            "dureeMs": 804
           },
           {
             "titre": "B — éditer une commande approuvée retire l’approbation",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran B — éditer une commande approuvée retire l’approbation",
             "sort": "vert",
-            "dureeMs": 1947
+            "dureeMs": 1731
           },
           {
             "titre": "C — le cap de cinq est visible : l’ajout disparaît",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran C — le cap de cinq est visible : l’ajout disparaît",
             "sort": "vert",
-            "dureeMs": 658
+            "dureeMs": 757
           },
           {
             "titre": "D — non-owner : champs désactivés, pilule owner only, pas d’approbation",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran D — non-owner : champs désactivés, pilule owner only, pas d’approbation",
             "sort": "ignoré",
-            "dureeMs": 393
+            "dureeMs": 410
           },
           {
             "titre": "E — un échec serveur ne ment pas",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran E — un échec serveur ne ment pas",
             "sort": "vert",
-            "dureeMs": 627
+            "dureeMs": 663
           },
           {
             "titre": "G — RIEN ne déborde du panneau, chemin long et commande longue comprises",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran G — RIEN ne déborde du panneau, chemin long et commande longue comprises",
             "sort": "vert",
-            "dureeMs": 575
+            "dureeMs": 573
           },
           {
             "titre": "F — /code mène à Projects : la liste a disparu, le panneau est sur le projet",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran F — /code mène à Projects : la liste a disparu, le panneau est sur le projet",
             "sort": "vert",
-            "dureeMs": 910
+            "dureeMs": 826
           }
         ]
       },
@@ -97078,25 +97061,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2341,
+        "dureeMs": 2664,
         "cas": [
           {
             "titre": "an owner names two commands, reads them back, then removes the list @cap:assigner-outils/ecran",
             "titreComplet": "an owner names two commands, reads them back, then removes the list @cap:assigner-outils/ecran",
             "sort": "vert",
-            "dureeMs": 1028
+            "dureeMs": 1208
           },
           {
             "titre": "\"Block all commands\" saves an empty list, which is not the same as no list",
             "titreComplet": "\"Block all commands\" saves an empty list, which is not the same as no list",
             "sort": "vert",
-            "dureeMs": 748
+            "dureeMs": 811
           },
           {
             "titre": "a shell on the list is refused, and the reason is shown next to the field",
             "titreComplet": "a shell on the list is refused, and the reason is shown next to the field",
             "sort": "vert",
-            "dureeMs": 565
+            "dureeMs": 645
           }
         ]
       },
@@ -97115,13 +97098,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1777,
+        "dureeMs": 1637,
         "cas": [
           {
             "titre": "Run commands: its row is lit, Block reads back, and the floor is said @cap:executer-une-commande/ecran",
             "titreComplet": "Run commands: its row is lit, Block reads back, and the floor is said @cap:executer-une-commande/ecran",
             "sort": "vert",
-            "dureeMs": 1777
+            "dureeMs": 1637
           }
         ]
       },
@@ -97140,13 +97123,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6724,
+        "dureeMs": 6616,
         "cas": [
           {
             "titre": "can create two instances of the same api_key connector and both appear in Active Connectors",
             "titreComplet": "Connector multi-instance can create two instances of the same api_key connector and both appear in Active Connectors",
             "sort": "vert",
-            "dureeMs": 6724
+            "dureeMs": 6616
           }
         ]
       },
@@ -97165,31 +97148,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 5171,
+        "dureeMs": 5266,
         "cas": [
           {
             "titre": "Google Drive states it reaches the ENTIRE Drive",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran Google Drive states it reaches the ENTIRE Drive",
             "sort": "vert",
-            "dureeMs": 985
+            "dureeMs": 1017
           },
           {
             "titre": "Google Sheets and Docs disclose their reach too",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran Google Sheets and Docs disclose their reach too",
             "sort": "vert",
-            "dureeMs": 2193
+            "dureeMs": 2244
           },
           {
             "titre": "a connector whose reach matches its name shows NO disclosure",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran a connector whose reach matches its name shows NO disclosure",
             "sort": "vert",
-            "dureeMs": 981
+            "dureeMs": 996
           },
           {
             "titre": "la PREMIÈRE connexion est un chemin à part, et il est éprouvé",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran la PREMIÈRE connexion est un chemin à part, et il est éprouvé",
             "sort": "vert",
-            "dureeMs": 1012
+            "dureeMs": 1009
           }
         ]
       },
@@ -97208,13 +97191,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 5671,
+        "dureeMs": 5553,
         "cas": [
           {
             "titre": "connect Drive via wizard → reuse credential for Gmail via dropdown",
             "titreComplet": "Credential reuse — Drive + Gmail share one Google credential connect Drive via wizard → reuse credential for Gmail via dropdown",
             "sort": "vert",
-            "dureeMs": 5671
+            "dureeMs": 5553
           }
         ]
       },
@@ -97233,19 +97216,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 935,
+        "dureeMs": 832,
         "cas": [
           {
             "titre": "a delegation that produced nothing shows its reason, never a promise",
             "titreComplet": "what the thread says when a delegation ends @cap:organiser-equipe/ecran a delegation that produced nothing shows its reason, never a promise",
             "sort": "vert",
-            "dureeMs": 409
+            "dureeMs": 405
           },
           {
             "titre": "a delegation that delivered puts the specialist’s own work in the thread",
             "titreComplet": "what the thread says when a delegation ends @cap:organiser-equipe/ecran a delegation that delivered puts the specialist’s own work in the thread",
             "sort": "vert",
-            "dureeMs": 526
+            "dureeMs": 427
           }
         ]
       },
@@ -97264,25 +97247,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 709,
+        "dureeMs": 759,
         "cas": [
           {
             "titre": "dans une carte de 294 px, la méta est SOUS le nom",
             "titreComplet": "EdRow dans une grille étroite dans une carte de 294 px, la méta est SOUS le nom",
             "sort": "vert",
-            "dureeMs": 522
+            "dureeMs": 571
           },
           {
             "titre": "dans 400 px, rien ne se recouvre",
             "titreComplet": "EdRow dans une grille étroite dans 400 px, rien ne se recouvre",
             "sort": "vert",
-            "dureeMs": 105
+            "dureeMs": 93
           },
           {
             "titre": "large, tout reste sur UNE ligne",
             "titreComplet": "EdRow dans une grille étroite large, tout reste sur UNE ligne",
             "sort": "vert",
-            "dureeMs": 82
+            "dureeMs": 95
           }
         ]
       },
@@ -97301,19 +97284,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2364,
+        "dureeMs": 2444,
         "cas": [
           {
             "titre": "wizard shows 4 Google API links and format hint",
             "titreComplet": "Help guides — OAuth wizard (Google Drive) @cap:consulter-l-aide/ecran wizard shows 4 Google API links and format hint",
             "sort": "vert",
-            "dureeMs": 1215
+            "dureeMs": 1245
           },
           {
             "titre": "\"Where do I get this?\" expander reveals console.apify.com link",
             "titreComplet": "Help guides — api_key connector (Apify) @cap:consulter-l-aide/ecran \"Where do I get this?\" expander reveals console.apify.com link",
             "sort": "vert",
-            "dureeMs": 1149
+            "dureeMs": 1199
           }
         ]
       },
@@ -97332,31 +97315,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 8647,
+        "dureeMs": 8641,
         "cas": [
           {
             "titre": "the section lists the built-in tools, always — no fixtures needed",
             "titreComplet": "Built-in tools — per-tool controls the section lists the built-in tools, always — no fixtures needed",
             "sort": "vert",
-            "dureeMs": 1711
+            "dureeMs": 1728
           },
           {
             "titre": "return_result is shown but locked, with the reason",
             "titreComplet": "Built-in tools — per-tool controls return_result is shown but locked, with the reason",
             "sort": "vert",
-            "dureeMs": 1864
+            "dureeMs": 1726
           },
           {
             "titre": "blocking a built-in tool persists across a reload",
             "titreComplet": "Built-in tools — per-tool controls blocking a built-in tool persists across a reload",
             "sort": "vert",
-            "dureeMs": 2525
+            "dureeMs": 2593
           },
           {
             "titre": "and can be handed back — the restriction is reversible",
             "titreComplet": "Built-in tools — per-tool controls and can be handed back — the restriction is reversible",
             "sort": "vert",
-            "dureeMs": 2547
+            "dureeMs": 2594
           }
         ]
       },
@@ -97375,31 +97358,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1500,
+        "dureeMs": 1276,
         "cas": [
           {
             "titre": "renders the Learned Skills page at /learned-skills",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran renders the Learned Skills page at /learned-skills",
             "sort": "vert",
-            "dureeMs": 269
+            "dureeMs": 291
           },
           {
             "titre": "toggle switches the reflection_enabled flag (UI responds)",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran toggle switches the reflection_enabled flag (UI responds)",
             "sort": "vert",
-            "dureeMs": 314
+            "dureeMs": 319
           },
           {
             "titre": "no window.confirm / window.alert / window.prompt is called (dialog uses ConfirmDialog)",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran no window.confirm / window.alert / window.prompt is called (dialog uses ConfirmDialog)",
             "sort": "vert",
-            "dureeMs": 260
+            "dureeMs": 255
           },
           {
             "titre": "assignment-mode control renders both options and is interactive",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran assignment-mode control renders both options and is interactive",
             "sort": "vert",
-            "dureeMs": 657
+            "dureeMs": 411
           }
         ]
       },
@@ -97418,19 +97401,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1700,
+        "dureeMs": 1726,
         "cas": [
           {
             "titre": "Scenario A — /mcp renders the connected Cogni Cortex server",
             "titreComplet": "MCP Connectors page Scenario A — /mcp renders the connected Cogni Cortex server",
             "sort": "vert",
-            "dureeMs": 858
+            "dureeMs": 875
           },
           {
             "titre": "Scenario B — sidebar shows API Connectors and MCP Connectors",
             "titreComplet": "MCP Connectors page Scenario B — sidebar shows API Connectors and MCP Connectors",
             "sort": "vert",
-            "dureeMs": 842
+            "dureeMs": 851
           }
         ]
       },
@@ -97449,19 +97432,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2758,
+        "dureeMs": 2755,
         "cas": [
           {
             "titre": "it is written, it survives a reload, and the search finds it again",
             "titreComplet": "a fact taught on the screen is kept @cap:se-souvenir/ecran it is written, it survives a reload, and the search finds it again",
             "sort": "vert",
-            "dureeMs": 1975
+            "dureeMs": 1947
           },
           {
             "titre": "archiving a fact takes it out of what the agent is given",
             "titreComplet": "a fact taught on the screen is kept @cap:se-souvenir/ecran archiving a fact takes it out of what the agent is given",
             "sort": "vert",
-            "dureeMs": 783
+            "dureeMs": 808
           }
         ]
       },
@@ -97476,35 +97459,35 @@
       "ciIllisible": false,
       "resultat": {
         "total": 4,
-        "vert": 2,
-        "rouge": 0,
-        "ignoré": 1,
-        "instable": 1,
-        "dureeMs": 14705,
+        "vert": 3,
+        "rouge": 1,
+        "ignoré": 0,
+        "instable": 0,
+        "dureeMs": 15440,
         "cas": [
           {
             "titre": "create with explicit Telegram channel, persists across reload + edit",
             "titreComplet": "Scenario 1 — Schedule form: Notify via lists only the agent's real active channels create with explicit Telegram channel, persists across reload + edit",
-            "sort": "ignoré",
-            "dureeMs": 2067
+            "sort": "rouge",
+            "dureeMs": 9026
           },
           {
             "titre": "create with notify ON, channel Auto, badge appears, then delete (never POST)",
             "titreComplet": "Scenario 2 — Webhook form: Notify via + Auto persists, badge on the row create with notify ON, channel Auto, badge appears, then delete (never POST)",
             "sort": "vert",
-            "dureeMs": 3204
+            "dureeMs": 3325
           },
           {
             "titre": "warns for a channel-less agent, clears when switching to a connected one",
             "titreComplet": "Scenario 3 — Agent switch: \"no channel connected\" warning for a channel-less agent warns for a channel-less agent, clears when switching to a connected one",
-            "sort": "instable",
-            "dureeMs": 7622
+            "sort": "vert",
+            "dureeMs": 1360
           },
           {
             "titre": "schedule form notify controls render correctly in both themes",
             "titreComplet": "Scenario 4 — Dark mode: notify controls stay theme-aware schedule form notify controls render correctly in both themes",
             "sort": "vert",
-            "dureeMs": 1812
+            "dureeMs": 1729
           }
         ]
       },
@@ -97523,13 +97506,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 3596,
+        "dureeMs": 3541,
         "cas": [
           {
             "titre": "connect with api_key shows connected status and persists",
             "titreComplet": "Notion Internal Integration (api_key) — regression connect with api_key shows connected status and persists",
             "sort": "vert",
-            "dureeMs": 3596
+            "dureeMs": 3541
           }
         ]
       },
@@ -97548,13 +97531,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2353,
+        "dureeMs": 2354,
         "cas": [
           {
             "titre": "connect via wizard → callback → connected status (no Refresh button)",
             "titreComplet": "Notion OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status (no Refresh button)",
             "sort": "vert",
-            "dureeMs": 2353
+            "dureeMs": 2354
           }
         ]
       },
@@ -97573,13 +97556,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2359,
+        "dureeMs": 2582,
         "cas": [
           {
             "titre": "connect via wizard → callback → connected status and toast",
             "titreComplet": "Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
             "sort": "vert",
-            "dureeMs": 2359
+            "dureeMs": 2582
           }
         ]
       },
@@ -97598,19 +97581,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1596,
+        "dureeMs": 1635,
         "cas": [
           {
             "titre": "the workspace sets what a run may cost and how long it may work",
             "titreComplet": "Run budget @cap:suivre-execution/ecran the workspace sets what a run may cost and how long it may work",
             "sort": "vert",
-            "dureeMs": 843
+            "dureeMs": 861
           },
           {
             "titre": "an agent gets its own wait for the first word, and gives it back",
             "titreComplet": "Run budget @cap:suivre-execution/ecran an agent gets its own wait for the first word, and gives it back",
             "sort": "vert",
-            "dureeMs": 753
+            "dureeMs": 774
           }
         ]
       },
@@ -97629,19 +97612,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 4030,
+        "dureeMs": 4059,
         "cas": [
           {
             "titre": "is present with a default of 5 on the New schedule form",
             "titreComplet": "Daily budget field on ScheduleForm @cap:planifier-une-tache/ecran is present with a default of 5 on the New schedule form",
             "sort": "vert",
-            "dureeMs": 1018
+            "dureeMs": 1066
           },
           {
             "titre": "persists a custom value on create, and an edit updates it",
             "titreComplet": "Daily budget field on ScheduleForm @cap:planifier-une-tache/ecran persists a custom value on create, and an edit updates it",
             "sort": "vert",
-            "dureeMs": 3012
+            "dureeMs": 2993
           }
         ]
       },
@@ -97660,13 +97643,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 13652,
+        "dureeMs": 13789,
         "cas": [
           {
             "titre": "a scripted device pairs, gets its key once, and loses it when removed",
             "titreComplet": "Settings → Devices: pair, confirm, remove @cap:parler-par-canal-externe/ecran a scripted device pairs, gets its key once, and loses it when removed",
             "sort": "vert",
-            "dureeMs": 13652
+            "dureeMs": 13789
           }
         ]
       },
@@ -97685,31 +97668,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6223,
+        "dureeMs": 6262,
         "cas": [
           {
             "titre": "Network section renders with radio buttons and read-only URL fields",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran Network section renders with radio buttons and read-only URL fields",
             "sort": "vert",
-            "dureeMs": 1140
+            "dureeMs": 1221
           },
           {
             "titre": "clicking LAN radio shows LAN addresses or \"No LAN interface detected\"",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran clicking LAN radio shows LAN addresses or \"No LAN interface detected\"",
             "sort": "vert",
-            "dureeMs": 694
+            "dureeMs": 715
           },
           {
             "titre": "re-saving the mode already in force reports no restart needed",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran re-saving the mode already in force reports no restart needed",
             "sort": "vert",
-            "dureeMs": 1469
+            "dureeMs": 1482
           },
           {
             "titre": "saving the other mode persists it, demands a restart, and is put back",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran saving the other mode persists it, demands a restart, and is put back",
             "sort": "vert",
-            "dureeMs": 2920
+            "dureeMs": 2844
           }
         ]
       },
@@ -97728,25 +97711,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2680,
+        "dureeMs": 3223,
         "cas": [
           {
             "titre": "la section rend ses quatre cases et la pilule owner only",
             "titreComplet": "Verification surfaces — /settings la section rend ses quatre cases et la pilule owner only",
             "sort": "vert",
-            "dureeMs": 665
+            "dureeMs": 719
           },
           {
             "titre": "décocher demande confirmation, annuler laisse la case cochée",
             "titreComplet": "Verification surfaces — /settings décocher demande confirmation, annuler laisse la case cochée",
             "sort": "vert",
-            "dureeMs": 786
+            "dureeMs": 784
           },
           {
             "titre": "décocher puis recocher : le second geste n’ouvre aucun dialogue",
             "titreComplet": "Verification surfaces — /settings décocher puis recocher : le second geste n’ouvre aucun dialogue",
             "sort": "vert",
-            "dureeMs": 1229
+            "dureeMs": 1720
           }
         ]
       },
@@ -97765,19 +97748,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1723,
+        "dureeMs": 1756,
         "cas": [
           {
             "titre": "shows the stored voice and ear, tries another voice before saving it, and saves exactly that setting",
             "titreComplet": "the Voice setting @cap:parler-a-un-agent/ecran shows the stored voice and ear, tries another voice before saving it, and saves exactly that setting",
             "sort": "vert",
-            "dureeMs": 1010
+            "dureeMs": 997
           },
           {
             "titre": "a source without a key says so, and what to do",
             "titreComplet": "the Voice setting @cap:parler-a-un-agent/ecran a source without a key says so, and what to do",
             "sort": "vert",
-            "dureeMs": 713
+            "dureeMs": 759
           }
         ]
       },
@@ -97796,13 +97779,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 728,
+        "dureeMs": 746,
         "cas": [
           {
             "titre": "a new agent downloads and runs inline code without asking, and asks for the rest; \"Never\" for deleting is saved and read back",
             "titreComplet": "the shell checklist @cap:regler-autonomie/ecran a new agent downloads and runs inline code without asking, and asks for the rest; \"Never\" for deleting is saved and read back",
             "sort": "vert",
-            "dureeMs": 728
+            "dureeMs": 746
           }
         ]
       },
@@ -97821,61 +97804,61 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 9013,
+        "dureeMs": 8989,
         "cas": [
           {
             "titre": "the root page IS a new conversation, with no login form and no redirect away",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the root page IS a new conversation, with no login form and no redirect away",
             "sort": "vert",
-            "dureeMs": 294
+            "dureeMs": 305
           },
           {
             "titre": "the dashboard moved to /dashboard, and nothing redirects back to the root",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the dashboard moved to /dashboard, and nothing redirects back to the root",
             "sort": "vert",
-            "dureeMs": 383
+            "dureeMs": 403
           },
           {
             "titre": "the rail carries the five destinations on every page",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the rail carries the five destinations on every page",
             "sort": "vert",
-            "dureeMs": 312
+            "dureeMs": 343
           },
           {
             "titre": "every dashboard section is one panel away",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran every dashboard section is one panel away",
             "sort": "vert",
-            "dureeMs": 1810
+            "dureeMs": 1754
           },
           {
             "titre": "the Work panel opens on Nodal chats, already unfolded",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the Work panel opens on Nodal chats, already unfolded",
             "sort": "vert",
-            "dureeMs": 313
+            "dureeMs": 284
           },
           {
             "titre": "\"New Chat\" opens \"Nodal chats\" and leads to the empty conversation screen",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran \"New Chat\" opens \"Nodal chats\" and leads to the empty conversation screen",
             "sort": "vert",
-            "dureeMs": 366
+            "dureeMs": 486
           },
           {
             "titre": "creates an agent, sends a task, and shows the job in the list",
             "titreComplet": "agent → task → job flow @cap:creer-agent/ecran @cap:parler-a-un-agent/ecran creates an agent, sends a task, and shows the job in the list",
             "sort": "vert",
-            "dureeMs": 1679
+            "dureeMs": 1616
           },
           {
             "titre": "every (dashboard) route returns 200 and renders an h1",
             "titreComplet": "settings pages render without runtime errors @cap:installer-et-demarrer/ecran every (dashboard) route returns 200 and renders an h1",
             "sort": "vert",
-            "dureeMs": 2731
+            "dureeMs": 2739
           },
           {
             "titre": "les routes à paramètre rendent, atteintes par les liens de l’app",
             "titreComplet": "settings pages render without runtime errors @cap:installer-et-demarrer/ecran les routes à paramètre rendent, atteintes par les liens de l’app",
             "sort": "vert",
-            "dureeMs": 1125
+            "dureeMs": 1059
           }
         ]
       },
@@ -97894,25 +97877,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1425,
+        "dureeMs": 1348,
         "cas": [
           {
             "titre": "A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke @cap:parler-par-canal-externe/ecran",
             "titreComplet": "A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke @cap:parler-par-canal-externe/ecran",
             "sort": "vert",
-            "dureeMs": 404
+            "dureeMs": 410
           },
           {
             "titre": "B — Approve a pending chat activates it",
             "titreComplet": "B — Approve a pending chat activates it",
             "sort": "vert",
-            "dureeMs": 436
+            "dureeMs": 435
           },
           {
             "titre": "C — Revoke a member deletes the row (via ConfirmDialog)",
             "titreComplet": "C — Revoke a member deletes the row (via ConfirmDialog)",
             "sort": "vert",
-            "dureeMs": 585
+            "dureeMs": 503
           }
         ]
       },
@@ -97931,31 +97914,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6200,
+        "dureeMs": 6332,
         "cas": [
           {
             "titre": "A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
             "titreComplet": "A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
             "sort": "vert",
-            "dureeMs": 417
+            "dureeMs": 418
           },
           {
             "titre": "C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
             "titreComplet": "C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
             "sort": "vert",
-            "dureeMs": 996
+            "dureeMs": 992
           },
           {
             "titre": "D — remonter PENDANT qu’un défilement automatique est en vol",
             "titreComplet": "D — remonter PENDANT qu’un défilement automatique est en vol",
             "sort": "vert",
-            "dureeMs": 996
+            "dureeMs": 1111
           },
           {
             "titre": "B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
             "titreComplet": "B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
             "sort": "vert",
-            "dureeMs": 3791
+            "dureeMs": 3811
           }
         ]
       },
@@ -97974,25 +97957,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 3084,
+        "dureeMs": 3071,
         "cas": [
           {
             "titre": "C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
             "titreComplet": "déplier un bloc du fil @cap:parler-a-un-agent/ecran C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
             "sort": "vert",
-            "dureeMs": 450
+            "dureeMs": 470
           },
           {
             "titre": "A — depuis le milieu du fil, le dépliage grandit SOUS la zone visible",
             "titreComplet": "déplier un bloc du fil @cap:parler-a-un-agent/ecran A — depuis le milieu du fil, le dépliage grandit SOUS la zone visible",
             "sort": "vert",
-            "dureeMs": 617
+            "dureeMs": 562
           },
           {
             "titre": "B — revenu en bas après un dépliage, le lecteur est de nouveau suivi",
             "titreComplet": "déplier un bloc du fil @cap:parler-a-un-agent/ecran B — revenu en bas après un dépliage, le lecteur est de nouveau suivi",
             "sort": "vert",
-            "dureeMs": 2017
+            "dureeMs": 2039
           }
         ]
       },
@@ -98011,19 +97994,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 8874,
+        "dureeMs": 8903,
         "cas": [
           {
             "titre": "A — une arrivée TARDIVE ne déplace pas le lecteur qui vient d’ouvrir",
             "titreComplet": "déplier une PETITE boîte @cap:parler-a-un-agent/ecran A — une arrivée TARDIVE ne déplace pas le lecteur qui vient d’ouvrir",
             "sort": "vert",
-            "dureeMs": 4479
+            "dureeMs": 4427
           },
           {
             "titre": "B — revenu en bas, le lecteur est de nouveau suivi",
             "titreComplet": "déplier une PETITE boîte @cap:parler-a-un-agent/ecran B — revenu en bas, le lecteur est de nouveau suivi",
             "sort": "vert",
-            "dureeMs": 4395
+            "dureeMs": 4476
           }
         ]
       },
@@ -98042,37 +98025,37 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 9976,
+        "dureeMs": 9860,
         "cas": [
           {
             "titre": "Tools tab lists every tool group the catalogue declares @cap:assigner-outils/ecran",
             "titreComplet": "Tools tab lists every tool group the catalogue declares @cap:assigner-outils/ecran",
             "sort": "vert",
-            "dureeMs": 1747
+            "dureeMs": 1759
           },
           {
             "titre": "disclosure expands to show the gated tool names as chips",
             "titreComplet": "disclosure expands to show the gated tool names as chips",
             "sort": "vert",
-            "dureeMs": 1887
+            "dureeMs": 1809
           },
           {
             "titre": "\"Includes guidance\" badge opens a read-only modal with the skill content",
             "titreComplet": "\"Includes guidance\" badge opens a read-only modal with the skill content",
             "sort": "vert",
-            "dureeMs": 2021
+            "dureeMs": 2028
           },
           {
             "titre": "tool groups are absent from the agent's Skills tab, command-execution is NOT",
             "titreComplet": "tool groups are absent from the agent's Skills tab, command-execution is NOT",
             "sort": "vert",
-            "dureeMs": 1810
+            "dureeMs": 1793
           },
           {
             "titre": "a tool group assigned to this agent is still absent from /skills Assigned",
             "titreComplet": "a tool group assigned to this agent is still absent from /skills Assigned",
             "sort": "vert",
-            "dureeMs": 2511
+            "dureeMs": 2471
           }
         ]
       },
@@ -98091,13 +98074,13 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 205,
+        "dureeMs": 204,
         "cas": [
           {
             "titre": "shows email in sidebar, signs out, redirects to /login, re-logs in",
             "titreComplet": "UserMenu — sign-out + re-login round-trip @cap:se-connecter/ecran shows email in sidebar, signs out, redirects to /login, re-logs in",
             "sort": "ignoré",
-            "dureeMs": 205
+            "dureeMs": 204
           }
         ]
       },
@@ -98116,13 +98099,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2653,
+        "dureeMs": 2600,
         "cas": [
           {
             "titre": "create, copy URL, toggle, rotate, delete, empty state",
             "titreComplet": "Webhooks section — full click flow @cap:declencher-sur-evenement/ecran create, copy URL, toggle, rotate, delete, empty state",
             "sort": "vert",
-            "dureeMs": 2653
+            "dureeMs": 2600
           }
         ]
       },
@@ -98141,13 +98124,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 448,
+        "dureeMs": 422,
         "cas": [
           {
             "titre": "the entry opens the run under /chat/runs, and the sidebar stays on Work",
             "titreComplet": "a run from the MCP folder opens in Work @cap:suivre-execution/ecran the entry opens the run under /chat/runs, and the sidebar stays on Work",
             "sort": "vert",
-            "dureeMs": 448
+            "dureeMs": 422
           }
         ]
       },
@@ -104859,7 +104842,7 @@
         "etiquettes": [
           "test"
         ],
-        "majLe": "2026-12-07T14:07:26Z",
+        "majLe": "2026-12-08T14:59:16Z",
         "creeLe": "2026-09-20T08:58:17Z",
         "finiLe": null,
         "release": null,
@@ -109150,21 +109133,21 @@
   "release": {
     "npmInjoignable": false,
     "jamaisPubliee": false,
-    "verifieLe": "2026-12-08T14:59:06.785Z",
+    "verifieLe": "2026-12-09T17:17:15.207Z",
     "surNpm": "0.9.10",
     "publieeLe": "2026-11-16T03:18:35.128Z",
     "versionDuDepot": "0.9.10",
     "dernierTag": "v0.9.10",
-    "commitsDepuisLeTag": 28,
+    "commitsDepuisLeTag": 29,
     "depotEnAvance": false
   },
   "deploiement": {
     "runsLus": 30,
     "dernierSucces": {
-      "le": "2026-12-08T05:26:00Z",
+      "le": "2026-12-09T02:55:29Z",
       "evenement": "schedule",
       "sha": null,
-      "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/47993959319"
+      "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/48216656483"
     },
     "depuis": {
       "enCours": 0,
@@ -109181,11 +109164,11 @@
       }
     ],
     "complet": false,
-    "le": "2026-12-08T14:59:08.158Z"
+    "le": "2026-12-09T17:17:16.341Z"
   },
   "depotNom": "Kwintspiracy/nodal-agents",
   "rangement": {
-    "le": "2026-12-08T14:59:08.515Z",
+    "le": "2026-12-09T17:17:16.689Z",
     "fichiers": {
       "apps/cli/src/tests/already-running.test.ts": {
         "domaine": "install",
