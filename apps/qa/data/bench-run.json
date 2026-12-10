@@ -1,7 +1,7 @@
 {
   "run": {
-    "startedAt": "2026-12-09T17:10:44.932Z",
-    "gitSha": "2605d28f",
+    "startedAt": "2026-12-10T18:37:29.000Z",
+    "gitSha": "eed31888",
     "sections": [
       {
         "sectionId": "architecture",
@@ -78,7 +78,7 @@
             "detail": []
           }
         ],
-        "durationMs": 1727
+        "durationMs": 1736
       },
       {
         "sectionId": "gate",
@@ -179,7 +179,7 @@
             "direction": "lower-is-better"
           }
         ],
-        "durationMs": 0
+        "durationMs": 1
       },
       {
         "sectionId": "catalog",
@@ -251,7 +251,7 @@
             ]
           }
         ],
-        "durationMs": 1
+        "durationMs": 0
       }
     ]
   },
