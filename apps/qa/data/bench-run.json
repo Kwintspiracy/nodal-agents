@@ -1,7 +1,7 @@
 {
   "run": {
-    "startedAt": "2026-12-15T23:32:19.254Z",
-    "gitSha": "04fee93f",
+    "startedAt": "2026-12-16T14:50:22.714Z",
+    "gitSha": "9d1da8af",
     "sections": [
       {
         "sectionId": "architecture",
@@ -78,7 +78,7 @@
             "detail": []
           }
         ],
-        "durationMs": 1848
+        "durationMs": 1678
       },
       {
         "sectionId": "gate",
