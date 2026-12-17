@@ -3,8 +3,9 @@
 //
 // The first block proves the detector on small workflows, among them the forms
 // that would let a first, naive version through (a launcher behind `timeout`,
-// inside `$( )`, folded onto one line) and the ones it must not flag (a
-// comment, an `echo`, the npm under test). The second applies it to the REAL
+// inside `$( )`, inside `bash -c "…"`, as `npx.cmd`) and the ones it must not
+// flag (a comment, a name, the npm under test). A message that cites
+// `npx vitest` IS refused, on purpose (review pass 1 of #1240). The second applies it to the REAL
 // workflows, so an `npx vitest` coming back fails here and names file and line.
 //
 // Run from the repo root: pnpm test:scripts
@@ -85,7 +86,54 @@ describe('findWorkspaceToolLaunchers', () => {
     expect(tools(text)).toEqual([]);
   });
 
-  it('does not read a comment, a quoted mention, a name or a `with:` (no false red)', () => {
+  it('reads a launcher inside quotes: a shell started with -c runs it (review pass 1 of #1240)', () => {
+    const text = wf(
+      'jobs:',
+      '  a:',
+      '    steps:',
+      '      - run: |',
+      '          bash -c "npx vitest run"',
+      "          sh -c 'npm exec playwright test'",
+      '          cmd /c "npx vitest"',
+      '          npx.cmd vitest run',
+      '          pwsh -Command "npx.cmd tsc"',
+    );
+    expect(tools(text)).toEqual([
+      'npx vitest',
+      'npm exec playwright',
+      'npx vitest',
+      'npx vitest',
+      'npx tsc',
+    ]);
+  });
+
+  it('keeps the name clean of the quote that closes it, and lets a quoted npm@ through', () => {
+    const text = wf(
+      'jobs:',
+      '  a:',
+      '    steps:',
+      '      - run: |',
+      "          sh -c 'npx vitest'",
+      '          bash -c "npx npm@11.20.0 --version"',
+      '          bash -c "npx"',
+    );
+    expect(tools(text)).toEqual(['npx vitest', 'npx ']);
+  });
+
+  it('refuses a message that merely cites the launcher, and says how to cure it', () => {
+    const text = wf(
+      'jobs:',
+      '  a:',
+      '    steps:',
+      '      - name: Say',
+      '        run: echo "migrated off npx vitest"',
+    );
+    const found = findWorkspaceToolLaunchers(text);
+    expect(tools(text)).toEqual(['npx vitest']);
+    expect(describeLauncher('ci.yml', found[0])).toContain('reword it');
+  });
+
+  it('does not read a comment, a name or a `with:` (no false red)', () => {
     const text = wf(
       '# npx vitest was here',
       'jobs:',
@@ -94,8 +142,6 @@ describe('findWorkspaceToolLaunchers', () => {
       '      - name: "ex npx vitest"',
       '        run: |',
       '          # npx vitest run',
-      '          echo "migrated off npx vitest"',
-      "          echo 'npx playwright'",
       '          pnpm exec vitest run',
       '          pnpm dlx cowsay hi',
       '      - uses: actions/checkout@v5',

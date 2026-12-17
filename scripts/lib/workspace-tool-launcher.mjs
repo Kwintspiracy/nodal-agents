@@ -26,8 +26,13 @@
 // test (scripts/lib/npm-floor.mjs), fetched from the registry on purpose.
 //
 // The steps are read AS GitHub reads them: the workflow is parsed as YAML, only
-// the `run:` of each step is looked at, a shell comment is not a command, and
-// text inside quotes is not read — `echo "no npx here"` passes.
+// the `run:` of each step is looked at, and a shell comment is not a command.
+// Text inside quotes IS read: `bash -c "npx vitest"`, `sh -c 'npm exec …'` and
+// `cmd /c "npx vitest"` start the launcher just as well, and a rule that skipped
+// quoted text let them through (review pass 1 of #1240). The consequence is
+// accepted: a MESSAGE that merely cites `npx vitest` (an `echo`) is refused too.
+// That is a loud refusal naming file, line and step, with the cure in the
+// message — reword the text — and no workflow of the repository holds one.
 //
 // A `run:` composed at run time cannot be checked from the file: it is refused
 // and named, never waved through (invariant #4).
@@ -35,22 +40,14 @@
 import { LineCounter, parseDocument } from 'yaml';
 
 /**
- * `npx` or `npm exec` / `npm x` as a word of its own. Read ANYWHERE on the line,
- * not only where a command begins: `timeout 900 npx vitest`, `time npx …`,
- * `env X=1 npx …` and `xargs npx …` all start the launcher, and a rule that only
- * saw the first word of a command let `qa.yml` through (fail-open). The price is
- * a possible false red on a mention that is not a command; the quoted strings
- * are blanked first to spare the usual ones, and the message names the line.
+ * `npx` (or `npx.cmd`), `npm exec` / `npm x`, as a word of its own. Read
+ * ANYWHERE on the line, quoted or not: `timeout 900 npx vitest`, `time npx …`,
+ * `env X=1 npx …`, `xargs npx …`, `bash -c "npx vitest"` all start the launcher,
+ * and a rule that only saw the first word of a command let `qa.yml` through
+ * (fail-open). Retiring the rules (command position, quote blanking) rather than
+ * adding one per shell form is the point: fewer ways to be wrong.
  */
-const LAUNCHER = /(?<![\w@/.\-])(?:(npx)|(npm)\s+(?:exec|x))(?![\w\-])([^;&|)]*)/g;
-
-/** Quoted text is not a command; kept when it holds a command substitution. */
-function withoutQuotedText(command) {
-  return command.replace(/"([^"]*)"|'([^']*)'/g, (all, dq, sq) => {
-    const inner = dq ?? sq;
-    return /\$\(|`/.test(inner) ? all : ' '.repeat(all.length);
-  });
-}
+const LAUNCHER = /(?<![\w@/.\-])(?:(npx)(?:\.cmd)?|(npm)\s+(?:exec|x))(?![\w\-])([^;&|)]*)/g;
 
 /**
  * @typedef {{ line: number, step: string, launcher: string, tool: string }} Finding
@@ -98,7 +95,7 @@ export function findWorkspaceToolLaunchers(text) {
       for (const shellLine of run.split('\n')) {
         const command = shellLine.trim();
         if (command === '' || command.startsWith('#')) continue;
-        for (const match of withoutQuotedText(command).matchAll(LAUNCHER)) {
+        for (const match of command.matchAll(LAUNCHER)) {
           const tool = toolOf(match[3] ?? '');
           if (/^npm@/.test(tool)) continue;
           found.push({ line, step: label, launcher: match[1] ? 'npx' : 'npm exec', tool });
@@ -112,5 +109,8 @@ export function findWorkspaceToolLaunchers(text) {
 /** One line a reviewer can act on. */
 export function describeLauncher(file, f) {
   const what = f.tool === '' ? '(nothing named)' : f.tool;
-  return `${file}:${f.line} step "${f.step}": \`${f.launcher} ${what}\` — use \`pnpm exec ${what}\``;
+  return (
+    `${file}:${f.line} step "${f.step}": \`${f.launcher} ${what}\` — use \`pnpm exec ${what}\`; ` +
+    'if this is only text (an echo, a message), reword it so it does not spell the launcher'
+  );
 }
