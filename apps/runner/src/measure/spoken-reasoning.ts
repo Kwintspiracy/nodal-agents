@@ -430,6 +430,14 @@ export async function playMeasuredTurn(
   },
 ): Promise<TurnRecord> {
   const stored = opts.effort === 'auto' ? null : opts.effort;
+  // Le moteur de tour du runner (plusieurs secondes de chargement) est importé
+  // ICI, au début de chaque tour joué et avant sa transaction : le comptage, le
+  // rescore et la table de ce module n'en ont pas besoin et ne le paient pas, et
+  // le tour qui le charge n'en porte pas le coût dans `firstDeltaMs` ni dans
+  // `totalMs` (l'horloge part plus bas). Déjà chargé, l'import ne coûte rien ;
+  // dans cette fonction, aucun appelant ne peut l'oublier.
+  const { runChatTurn } = await import('../chat/run-chat-turn.ts');
+  const { runInLane } = await import('../chat/turn-lane.ts');
   let record: TurnRecord | null = null;
   try {
     await db.transaction(async (raw) => {
@@ -496,11 +504,6 @@ export async function playMeasuredTurn(
       // Comme toute entrée du chat : le tour passe par la file de sa
       // conversation (turn-lane.ts, #453). Le fil est neuf, la file vide.
       const conversationId = conv.id;
-      // Le moteur de tour du runner (plusieurs secondes de chargement) n'est
-      // importé qu'ici, au premier tour joué : le comptage, le rescore et la
-      // table de ce module n'en ont pas besoin et ne le paient pas.
-      const { runChatTurn } = await import('../chat/run-chat-turn.ts');
-      const { runInLane } = await import('../chat/turn-lane.ts');
       const result = await runInLane(conversationId, () =>
         runChatTurn({
           deps: { db: tx } as unknown as RunnerDeps,
