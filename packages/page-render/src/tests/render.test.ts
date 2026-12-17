@@ -68,6 +68,14 @@ function tall(px: number, css = ''): string {
 
 const A4_PRINTABLE_PX = 1047;
 
+/**
+ * The render budget of a test that must END BY ITSELF. Wide enough for a loaded
+ * runner (the browser launch is inside it: 15.7 s were seen on Windows CI), and
+ * under the 60 s of the test time-out, so a render that does not end fails with
+ * the renderer's own TIMEOUT error instead of with the test's.
+ */
+const RENDER_BUDGET_MS = 45_000;
+
 function render(source: string, extra: Partial<RenderPdfRequest> = {}) {
   return renderPdf({ executablePath: exe, source, readLocal: inDir, ...extra });
 }
@@ -238,14 +246,20 @@ describe('renderPdf: what the page loads @cap:travailler-sur-des-fichiers/moteur
 
   it('a perimeter read that throws does not hold the page: the resource is refused, said, and the page renders', async () => {
     const src = await page('t.html', '<!doctype html><p>x</p><img src="boom.svg">');
-    const started = Date.now();
+    // The FACT is that the render ends by itself with its result. Had the failed
+    // read not been caught, the request would never be answered and the page
+    // would be held until the render's own time limit, which rejects with
+    // TIMEOUT (render.ts, `route`). So: a budget as wide as a loaded runner
+    // needs (the browser launch counts in it), and the call must RESOLVE inside
+    // it. No wall-clock bound of the test's own: a slow machine moves a clock,
+    // not this fact.
     const r = await render(src, {
+      timeoutMs: RENDER_BUDGET_MS,
       readLocal: async (p) => {
         if (p.endsWith('boom.svg')) throw new Error('EIO: simulated');
         return inDir(p);
       },
     });
-    expect(Date.now() - started).toBeLessThan(15_000);
     expect(r.pages).toBe(1);
     expect(r.notLoaded).toEqual([
       { url: join(dir, 'boom.svg'), reason: 'could not be served (EIO: simulated)' },
@@ -295,7 +309,11 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
     expect(err).toBeInstanceOf(PageRenderError);
     expect(err.code).toBe('TIMEOUT');
     expect(err.message).toMatch(/^The page did not render within 4 s\./);
-    expect(Date.now() - started).toBeLessThan(20_000);
+    // Ended by its deadline, not by something else: never earlier than the delay
+    // asked for. No upper bound of the test's own: a render that does not stop
+    // would run into the test time-out (vitest.base.ts), and the pid check below
+    // says the browser is gone.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(4_000 - 100);
     expect(err.details.pid).toBeGreaterThan(0);
     expect(isProcessAlive(err.details.pid!)).toBe(false);
     expect(processesWith(err.details.profileDir!)).toEqual([]);
