@@ -79,21 +79,6 @@ export const MIN_READABLE_SCALE = 0.6;
 /** La borne de temps d'un appel entier : lancement, chargement et tous les rendus. */
 export const RENDER_TIME_LIMIT_MS = 90_000;
 
-// Le démontage d'un rendu (`teardown`, puis le profil), chaque attente nommée :
-// ce qui borne le temps entre « la borne de l'appel est atteinte » et « l'appel
-// a rendu la main ». Les tests dérivent de TEARDOWN_LIMIT_MS ce qu'ils tolèrent.
-const BROWSER_CLOSE_LIMIT_MS = 5_000;
-const PROCESS_EXIT_GRACE_MS = 1_000;
-const PROCESS_GONE_LIMIT_MS = 5_000;
-const PROFILE_REMOVAL_RETRIES = 10;
-const PROFILE_REMOVAL_RETRY_DELAY_MS = 100;
-/** Le plus long démontage possible : fermeture, délai de grâce, confirmation de la mort, suppression du profil. */
-export const TEARDOWN_LIMIT_MS =
-  BROWSER_CLOSE_LIMIT_MS +
-  PROCESS_EXIT_GRACE_MS +
-  PROCESS_GONE_LIMIT_MS +
-  PROFILE_REMOVAL_RETRIES * PROFILE_REMOVAL_RETRY_DELAY_MS;
-
 /** Ce que la page charge au plus, par fichier local (le plafond de `file_read`). */
 export const MAX_LOCAL_RESOURCE_BYTES = 50 * 1024 * 1024;
 
@@ -621,12 +606,9 @@ export async function renderPdf(req: RenderPdfRequest): Promise<RenderPdfResult>
   const survived = await teardown(browser, child, pid);
   await Promise.all([
     proxy.close(),
-    rm(profile, {
-      recursive: true,
-      force: true,
-      maxRetries: PROFILE_REMOVAL_RETRIES,
-      retryDelay: PROFILE_REMOVAL_RETRY_DELAY_MS,
-    }).catch(() => undefined),
+    rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
+      () => undefined,
+    ),
   ]);
   const where = { ...(pid !== undefined ? { pid } : {}), profileDir: profile };
   if (survived) {
@@ -664,17 +646,17 @@ async function teardown(
   if (browser !== undefined) {
     await Promise.race([
       browser.close().catch(() => undefined),
-      new Promise((r) => setTimeout(r, BROWSER_CLOSE_LIMIT_MS)),
+      new Promise((r) => setTimeout(r, 5_000)),
     ]);
   }
   if (pid === undefined) return false;
-  if (!(await waitGone(pid, PROCESS_EXIT_GRACE_MS))) {
+  if (!(await waitGone(pid, 1_000))) {
     await killProcessTree(pid, {
       backstop: () => child?.kill('SIGKILL'),
       context: { what: 'page-renderer' },
     });
   }
-  const gone = await waitGone(pid, PROCESS_GONE_LIMIT_MS);
+  const gone = await waitGone(pid, 5_000);
   if (gone) live.delete(pid);
   return !gone;
 }

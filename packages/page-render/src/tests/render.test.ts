@@ -19,7 +19,6 @@ import { isProcessAlive } from '@nodal-agents/sandbox';
 import {
   MIN_READABLE_SCALE,
   PageRenderError,
-  TEARDOWN_LIMIT_MS,
   liveRendererPids,
   renderPdf,
   type LocalRead,
@@ -70,33 +69,22 @@ function tall(px: number, css = ''): string {
 const A4_PRINTABLE_PX = 1047;
 
 /**
- * What a render may take beyond its own delay, on a loaded machine: the proxy and
- * the profile are made BEFORE the delay starts (the browser launch is inside it).
- * A margin, not a measure: 15.7 s were seen for a whole render on Windows CI.
- */
-const SETUP_MARGIN_MS = 15_000;
-
-/** The longest a render that ends by its delay may take: delay + teardown + set-up. */
-const longestRenderMs = (delayMs: number) => delayMs + TEARDOWN_LIMIT_MS + SETUP_MARGIN_MS;
-
-/**
- * The vitest time-out of such a test: a little MORE than the longest render, so
- * that the assertions (or the renderer's own TIMEOUT error) report a failure and
- * not the runner's "timed out".
- */
-const ASSERTION_HEADROOM_MS = 10_000;
-const testLimitMs = (delayMs: number) => longestRenderMs(delayMs) + ASSERTION_HEADROOM_MS;
-
-/**
  * The render budget of a test that must END BY ITSELF. Wide enough for a loaded
- * runner, and the test is given MORE time than that (`longestRenderMs`) so that a
- * render that does not end fails with the renderer's own TIMEOUT error, not with
- * the test's "timed out".
+ * runner (the browser launch is inside it: 15.7 s were seen for a whole render on
+ * Windows CI), and under the 60 s of the default test time-out.
  */
 const RENDER_BUDGET_MS = 45_000;
 
 /** The delay of the test that wants the render to be cut by its deadline. */
 const TIMEOUT_DELAY_MS = 4_000;
+
+/**
+ * What a render cut by its deadline may take beyond the delay (set-up, teardown).
+ * A margin CHOSEN, not computed: about 4.6 s in all were measured on Windows CI
+ * for a 4 s delay. It lets a slow machine through and refuses a teardown that
+ * hangs. It stays under the 60 s of the default test time-out.
+ */
+const SLOW_MACHINE_MARGIN_MS = 30_000;
 
 function render(source: string, extra: Partial<RenderPdfRequest> = {}) {
   return renderPdf({ executablePath: exe, source, readLocal: inDir, ...extra });
@@ -266,31 +254,29 @@ describe('renderPdf: what the page loads @cap:travailler-sur-des-fichiers/moteur
     });
   });
 
-  it(
-    'a perimeter read that throws does not hold the page: the resource is refused, said, and the page renders',
-    async () => {
-      const src = await page('t.html', '<!doctype html><p>x</p><img src="boom.svg">');
-      // The FACT is that the render ends by itself with its result. Had the failed
-      // read not been caught, the request would never be answered and the page
-      // would be held until the render's own time limit, which rejects with
-      // TIMEOUT (render.ts, `route`). So: a budget as wide as a loaded runner
-      // needs (the browser launch counts in it), and the call must RESOLVE inside
-      // it. No wall-clock bound of the test's own: a slow machine moves a clock,
-      // not this fact.
-      const r = await render(src, {
-        timeoutMs: RENDER_BUDGET_MS,
-        readLocal: async (p) => {
-          if (p.endsWith('boom.svg')) throw new Error('EIO: simulated');
-          return inDir(p);
-        },
-      });
-      expect(r.pages).toBe(1);
-      expect(r.notLoaded).toEqual([
-        { url: join(dir, 'boom.svg'), reason: 'could not be served (EIO: simulated)' },
-      ]);
-    },
-    testLimitMs(RENDER_BUDGET_MS),
-  );
+  it('a perimeter read that throws does not hold the page: the resource is refused, said, and the page renders', async () => {
+    const src = await page('t.html', '<!doctype html><p>x</p><img src="boom.svg">');
+    // The FACT is that the render ends by itself with its result. Had the failed
+    // read not been caught, the request would never be answered and the page
+    // would be held until the render's own time limit, which rejects with
+    // TIMEOUT (render.ts, `route`). So: a budget as wide as a loaded runner
+    // needs (the browser launch counts in it), and the call must RESOLVE inside
+    // it. No wall-clock bound of the test's own: a slow machine moves a clock,
+    // not this fact.
+    const r = await render(src, {
+      timeoutMs: RENDER_BUDGET_MS,
+      readLocal: async (p) => {
+        if (p.endsWith('boom.svg')) throw new Error('EIO: simulated');
+        return inDir(p);
+      },
+    });
+    expect(r.pages).toBe(1);
+    expect(r.notLoaded).toEqual([
+      { url: join(dir, 'boom.svg'), reason: 'could not be served (EIO: simulated)' },
+    ]);
+    // 90 s: above the 45 s budget and the teardown that follows, so that a render
+    // that does not end fails with the renderer's own TIMEOUT error, not "timed out".
+  }, 90_000);
 
   it('a loopback or private address is never reached, by an element or by a script', async () => {
     visits.length = 0;
@@ -326,31 +312,25 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
     expect(liveRendererPids()).toEqual([]);
   });
 
-  it(
-    'after a time-out: loud, and the pid is gone',
-    async () => {
-      const src = await page('loop.html', '<!doctype html><script>for(;;){}</script>');
-      const started = Date.now();
-      const err = (await render(src, { timeoutMs: TIMEOUT_DELAY_MS }).catch(
-        (e: unknown) => e,
-      )) as PageRenderError;
-      expect(err).toBeInstanceOf(PageRenderError);
-      expect(err.code).toBe('TIMEOUT');
-      expect(err.message).toContain(`The page did not render within ${TIMEOUT_DELAY_MS / 1000} s.`);
-      // Ended by its deadline, not by something else: never earlier than the delay
-      // asked for; and handed back within what the delay, the teardown of the
-      // renderer (TEARDOWN_LIMIT_MS, render.ts) and the set-up of a slow machine
-      // allow. A teardown that hangs for 40 s turns this red; a slow launch does not.
-      const elapsed = Date.now() - started;
-      expect(elapsed).toBeGreaterThanOrEqual(TIMEOUT_DELAY_MS - 100);
-      expect(elapsed).toBeLessThanOrEqual(longestRenderMs(TIMEOUT_DELAY_MS));
-      expect(err.details.pid).toBeGreaterThan(0);
-      expect(isProcessAlive(err.details.pid!)).toBe(false);
-      expect(processesWith(err.details.profileDir!)).toEqual([]);
-      expect(existsSync(err.details.profileDir!)).toBe(false);
-    },
-    testLimitMs(TIMEOUT_DELAY_MS),
-  );
+  it('after a time-out: loud, and the pid is gone', async () => {
+    const src = await page('loop.html', '<!doctype html><script>for(;;){}</script>');
+    const started = Date.now();
+    const err = (await render(src, { timeoutMs: TIMEOUT_DELAY_MS }).catch(
+      (e: unknown) => e,
+    )) as PageRenderError;
+    expect(err).toBeInstanceOf(PageRenderError);
+    expect(err.code).toBe('TIMEOUT');
+    expect(err.message).toContain(`The page did not render within ${TIMEOUT_DELAY_MS / 1000} s.`);
+    // Ended by its deadline, not by something else: never earlier than the delay
+    // asked for, and handed back within the delay plus SLOW_MACHINE_MARGIN_MS.
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(TIMEOUT_DELAY_MS - 100);
+    expect(elapsed).toBeLessThanOrEqual(TIMEOUT_DELAY_MS + SLOW_MACHINE_MARGIN_MS);
+    expect(err.details.pid).toBeGreaterThan(0);
+    expect(isProcessAlive(err.details.pid!)).toBe(false);
+    expect(processesWith(err.details.profileDir!)).toEqual([]);
+    expect(existsSync(err.details.profileDir!)).toBe(false);
+  });
 
   it('after an error: the page itself refused, the pid is gone', async () => {
     const src = await page('denied.html', '<p>x</p>');
