@@ -125,7 +125,7 @@ jobs:
             fi
             echo "::group::$name"
             rm -rf "$d/coverage"
-            if (cd "$d" && timeout 900 npx vitest run --coverage --coverage.reporter=json-summary --reporter=dot --reporter=json --outputFile=tests-run.json); then
+            if (cd "$d" && timeout 900 pnpm exec vitest run --coverage --coverage.reporter=json-summary --reporter=dot --reporter=json --outputFile=tests-run.json); then
               echo "  (mesuré)"
             else
               code=$?
@@ -230,7 +230,7 @@ jobs:
         run: |
           mapfile -t specs < <(ls tests/e2e/*.spec.ts)
           echo "${#specs[@]} parcours à jouer"
-          npx playwright test "${specs[@]}" --reporter=json > playwright-raw.json || true
+          pnpm exec playwright test "${specs[@]}" --reporter=json > playwright-raw.json || true
         working-directory: apps/web
 
       # Ce que l'utilisateur aurait VU au moment où ça a cassé.
