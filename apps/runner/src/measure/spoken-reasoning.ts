@@ -46,24 +46,11 @@ import {
   sql,
   type AnyDrizzleDb,
 } from '@nodal-agents/db';
-import { REASONING_EFFORT_LEVELS, type ReasoningEffort } from '@nodal-agents/shared';
 import type { RunnerDeps } from '../deps.ts';
-import { runChatTurn } from '../chat/run-chat-turn.ts';
-import { runInLane } from '../chat/turn-lane.ts';
+import type { MeasuredEffort } from './efforts.ts';
 import { personaInfo, type PersonaInfo, type PersonaVariant } from './persona.ts';
 
-/** Un effort mesuré : un palier de l'échelle, ou `auto` (NULL rangé). */
-export type MeasuredEffort = ReasoningEffort | 'auto';
-
-export function parseMeasuredEffort(value: string): MeasuredEffort {
-  if (value === 'auto') return 'auto';
-  if ((REASONING_EFFORT_LEVELS as readonly string[]).includes(value)) {
-    return value as ReasoningEffort;
-  }
-  throw new Error(
-    `unknown effort "${value}" (expected auto or one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
-  );
-}
+export { parseMeasuredEffort, type MeasuredEffort } from './efforts.ts';
 
 /** Une demande de la mesure, et la décision juste pour elle. */
 export interface MeasureRequest {
@@ -443,6 +430,14 @@ export async function playMeasuredTurn(
   },
 ): Promise<TurnRecord> {
   const stored = opts.effort === 'auto' ? null : opts.effort;
+  // Le moteur de tour du runner (plusieurs secondes de chargement) est importé
+  // ICI, au début de chaque tour joué et avant sa transaction : le comptage, le
+  // rescore et la table de ce module n'en ont pas besoin et ne le paient pas, et
+  // le tour qui le charge n'en porte pas le coût dans `firstDeltaMs` ni dans
+  // `totalMs` (l'horloge part plus bas). Déjà chargé, l'import ne coûte rien ;
+  // dans cette fonction, aucun appelant ne peut l'oublier.
+  const { runChatTurn } = await import('../chat/run-chat-turn.ts');
+  const { runInLane } = await import('../chat/turn-lane.ts');
   let record: TurnRecord | null = null;
   try {
     await db.transaction(async (raw) => {
