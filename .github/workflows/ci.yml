@@ -636,8 +636,7 @@ jobs:
       # `pnpm exec`, jamais `npx`, pour un outil du dépôt : le 17/12/2026 ce job
       # est devenu rouge (`Cannot find module '...\vitest\vitest.mjs'`, le parent
       # du dépôt) parce que npm 11.21.3 lance mal les lanceurs `.CMD` de pnpm sous
-      # Windows ; npm 11.20.0 les lançait bien. Garde :
-      # scripts/tests/workspace-tool-launcher.test.mjs.
+      # Windows ; npm 11.20.0 les lançait bien.
       - name: Sandbox suites
         timeout-minutes: 10
         run: >-
