@@ -20,6 +20,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
 import { masterKeyFileMissing, masterKeyPath } from '@nodal-agents/secrets';
+import { findModelCatalogEntry } from '@nodal-agents/shared';
 import { parseMeasuredEffort } from './efforts.ts';
 import {
   describePersona,
@@ -31,10 +32,12 @@ import {
 } from './persona.ts';
 import type { MeasureRequest, TurnRecord } from './spoken-reasoning.ts';
 
-// LES ARGUMENTS D'ABORD. Ce fichier ne charge que des modules légers en tête
-// (node, ce dossier, les secrets) : le moteur de tour du runner, la base et le
-// catalogue sont importés PLUS BAS, par `import()`, une fois chaque argument et
-// la fiche contrôlés. Un import statique les aurait chargés avant la première
+// LES ARGUMENTS D'ABORD. En tête, seulement node, ce dossier, les secrets et
+// `@nodal-agents/shared` (que `efforts.ts` charge de toute façon : environ
+// 160 ms mesurés, catalogue des modèles compris). Le moteur de mesure
+// (`spoken-reasoning.ts`, qui tire le moteur de tour du runner) et la base sont
+// importés PLUS BAS, par `import()`, une fois chaque argument, la fiche et la clé
+// maîtresse contrôlés. Un import statique les aurait chargés avant la première
 // ligne (4 s mesurés sur une machine de développeur, plus d'une minute sur un
 // runner Windows chargé) : un refus attendu aurait coûté aussi cher qu'une
 // mesure, et un test qui lance ce processus aurait dépendu de ce chargement.
@@ -144,9 +147,8 @@ if (masterKeyFileMissing()) {
   fail(`no master key at ${masterKeyPath()}: point NODALAI_HOME at the stack's Nodal home`);
 }
 
-// Tout est contrôlé : seulement maintenant, le moteur, la base et le catalogue.
+// Tout est contrôlé : seulement maintenant, la base et le moteur de mesure.
 const { agents, and, createClient, entityLlmKeys, eq } = await import('@nodal-agents/db');
-const { findModelCatalogEntry } = await import('@nodal-agents/shared');
 const {
   measureSpokenReasoning,
   readDelegableTeammates,

@@ -155,9 +155,12 @@ describe('spoken-reasoning-cli', () => {
   });
 
   // A resolve hook, preloaded after tsx, writes every module the process
-  // resolves: what a run LOADED, not what its source mentions. Loading the
-  // runner engine is seconds (a minute on a loaded Windows runner), which once
-  // killed the missing-file test below it.
+  // resolves: what a run LOADED, not what its source mentions. What the tests
+  // below prove is exactly the three patterns they name: measure/spoken-reasoning.ts,
+  // chat/run-chat-turn.ts and packages/db were not resolved. Nothing is claimed
+  // about the rest (`@nodal-agents/shared`, with the model catalog, is loaded on
+  // purpose: efforts.ts needs it). Loading the turn engine is seconds (a minute on
+  // a loaded Windows runner), which once killed the missing-file test.
   const resolvedModules = (args: string[]) => {
     const d = tmp();
     const log = join(d, 'resolved.log');
@@ -193,7 +196,7 @@ describe('spoken-reasoning-cli', () => {
   const ENGINE = /\/run-chat-turn\.ts$/;
   const DATABASE = /\/packages\/db\//;
 
-  it('refuses a bad argument before the runner engine, the database or the catalog are loaded', () => {
+  it('refuses a bad argument before the measure engine, the turn engine or the database package are loaded', () => {
     const d = tmp();
     const { r, resolved } = resolvedModules([
       ...base(join(d, 'out.json')),
@@ -208,7 +211,7 @@ describe('spoken-reasoning-cli', () => {
     ).toEqual([]);
   });
 
-  it('--rescore reads a stored run without loading the runner engine', () => {
+  it('--rescore reads a stored run without loading the turn engine (run-chat-turn)', () => {
     const d = tmp();
     const old = join(d, 'old.json');
     writeFileSync(old, JSON.stringify({ teammateNames: [], records: [] }));
