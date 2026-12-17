@@ -46,24 +46,11 @@ import {
   sql,
   type AnyDrizzleDb,
 } from '@nodal-agents/db';
-import { REASONING_EFFORT_LEVELS, type ReasoningEffort } from '@nodal-agents/shared';
 import type { RunnerDeps } from '../deps.ts';
-import { runChatTurn } from '../chat/run-chat-turn.ts';
-import { runInLane } from '../chat/turn-lane.ts';
+import type { MeasuredEffort } from './efforts.ts';
 import { personaInfo, type PersonaInfo, type PersonaVariant } from './persona.ts';
 
-/** Un effort mesuré : un palier de l'échelle, ou `auto` (NULL rangé). */
-export type MeasuredEffort = ReasoningEffort | 'auto';
-
-export function parseMeasuredEffort(value: string): MeasuredEffort {
-  if (value === 'auto') return 'auto';
-  if ((REASONING_EFFORT_LEVELS as readonly string[]).includes(value)) {
-    return value as ReasoningEffort;
-  }
-  throw new Error(
-    `unknown effort "${value}" (expected auto or one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
-  );
-}
+export { parseMeasuredEffort, type MeasuredEffort } from './efforts.ts';
 
 /** Une demande de la mesure, et la décision juste pour elle. */
 export interface MeasureRequest {
@@ -509,6 +496,11 @@ export async function playMeasuredTurn(
       // Comme toute entrée du chat : le tour passe par la file de sa
       // conversation (turn-lane.ts, #453). Le fil est neuf, la file vide.
       const conversationId = conv.id;
+      // Le moteur de tour du runner (plusieurs secondes de chargement) n'est
+      // importé qu'ici, au premier tour joué : le comptage, le rescore et la
+      // table de ce module n'en ont pas besoin et ne le paient pas.
+      const { runChatTurn } = await import('../chat/run-chat-turn.ts');
+      const { runInLane } = await import('../chat/turn-lane.ts');
       const result = await runInLane(conversationId, () =>
         runChatTurn({
           deps: { db: tx } as unknown as RunnerDeps,

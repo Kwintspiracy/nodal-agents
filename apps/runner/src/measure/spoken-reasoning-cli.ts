@@ -18,9 +18,9 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { agents, and, createClient, entityLlmKeys, eq, type AnyDrizzleDb } from '@nodal-agents/db';
-import { findModelCatalogEntry } from '@nodal-agents/shared';
+import type { AnyDrizzleDb } from '@nodal-agents/db';
 import { masterKeyFileMissing, masterKeyPath } from '@nodal-agents/secrets';
+import { parseMeasuredEffort } from './efforts.ts';
 import {
   describePersona,
   describeStoredPersona,
@@ -29,17 +29,15 @@ import {
   type PersonaInfo,
   type PersonaVariant,
 } from './persona.ts';
-import {
-  measureSpokenReasoning,
-  parseMeasuredEffort,
-  readDelegableTeammates,
-  rescoreRecords,
-  summarize,
-  summaryTable,
-  SPOKEN_REASONING_REQUESTS,
-  type MeasureRequest,
-  type TurnRecord,
-} from './spoken-reasoning.ts';
+import type { MeasureRequest, TurnRecord } from './spoken-reasoning.ts';
+
+// LES ARGUMENTS D'ABORD. Ce fichier ne charge que des modules légers en tête
+// (node, ce dossier, les secrets) : le moteur de tour du runner, la base et le
+// catalogue sont importés PLUS BAS, par `import()`, une fois chaque argument et
+// la fiche contrôlés. Un import statique les aurait chargés avant la première
+// ligne (4 s mesurés sur une machine de développeur, plus d'une minute sur un
+// runner Windows chargé) : un refus attendu aurait coûté aussi cher qu'une
+// mesure, et un test qui lance ce processus aurait dépendu de ce chargement.
 
 /** Le relevé de la mesure, sur la sortie standard : un outil de mesure, pas le runner. */
 function say(line: string): void {
@@ -77,6 +75,7 @@ if (values.rescore) {
     persona?: PersonaInfo;
   };
   if (!Array.isArray(stored.records)) fail(`${values.rescore}: no "records" array`);
+  const { rescoreRecords, summarize, summaryTable } = await import('./spoken-reasoning.ts');
   const names = values.teammates
     ? values.teammates.split(',').map((n) => n.trim())
     : (stored.teammateNames ?? []);
@@ -113,7 +112,7 @@ try {
 } catch (err) {
   fail((err as Error).message);
 }
-let requests: readonly MeasureRequest[] = SPOKEN_REASONING_REQUESTS;
+let requests: readonly MeasureRequest[] | undefined;
 if (values.requests) {
   const parsed = JSON.parse(readFileSync(values.requests, 'utf-8')) as unknown;
   const ok =
@@ -144,6 +143,18 @@ if (values['persona-file'] !== undefined) {
 if (masterKeyFileMissing()) {
   fail(`no master key at ${masterKeyPath()}: point NODALAI_HOME at the stack's Nodal home`);
 }
+
+// Tout est contrôlé : seulement maintenant, le moteur, la base et le catalogue.
+const { agents, and, createClient, entityLlmKeys, eq } = await import('@nodal-agents/db');
+const { findModelCatalogEntry } = await import('@nodal-agents/shared');
+const {
+  measureSpokenReasoning,
+  readDelegableTeammates,
+  summarize,
+  summaryTable,
+  SPOKEN_REASONING_REQUESTS,
+} = await import('./spoken-reasoning.ts');
+requests ??= SPOKEN_REASONING_REQUESTS;
 
 const client = createClient(databaseUrl, { max: 2 });
 const db = client.db as unknown as AnyDrizzleDb;

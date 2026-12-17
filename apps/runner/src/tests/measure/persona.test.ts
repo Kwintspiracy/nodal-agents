@@ -5,9 +5,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   describePersona,
   describeStoredPersona,
@@ -104,12 +105,24 @@ describe('persona fingerprint and report line', () => {
 describe('spoken-reasoning-cli', () => {
   const runnerDir = resolve(import.meta.dirname, '..', '..', '..');
   const cli = join(runnerDir, 'src', 'measure', 'spoken-reasoning-cli.ts');
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, ['--import', 'tsx', cli, ...args], {
-      cwd: runnerDir,
-      encoding: 'utf8',
-      timeout: 60_000,
-    });
+  const TIMEOUT_MS = 60_000;
+  const run = (...args: string[]) => runWith([], args);
+  // A process killed by the timeout comes back from spawnSync as
+  // `{ status: null, stderr: '' }`, which says nothing. Say what happened.
+  const runWith = (preload: string[], args: string[]) => {
+    const r = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', ...preload.flatMap((p) => ['--import', p]), cli, ...args],
+      { cwd: runnerDir, encoding: 'utf8', timeout: TIMEOUT_MS },
+    );
+    if (r.error !== undefined || r.signal !== null) {
+      throw new Error(
+        `spoken-reasoning-cli did not finish: ${r.error?.message ?? 'no error'}, signal ${r.signal}, ` +
+          `limit ${TIMEOUT_MS} ms, stderr so far: ${JSON.stringify(r.stderr.trim())}`,
+      );
+    }
+    return r;
+  };
   const base = (out: string) => [
     '--database-url',
     'postgres://nobody@127.0.0.1:1/none',
@@ -138,6 +151,78 @@ describe('spoken-reasoning-cli', () => {
     expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({
       status: 2,
       stderr: expect.stringMatching(/^spoken-reasoning: persona file .*empty\.md: is empty/),
+    });
+  });
+
+  // A resolve hook, preloaded after tsx, writes every module the process
+  // resolves: what a run LOADED, not what its source mentions. Loading the
+  // runner engine is seconds (a minute on a loaded Windows runner), which once
+  // killed the missing-file test below it.
+  const resolvedModules = (args: string[]) => {
+    const d = tmp();
+    const log = join(d, 'resolved.log');
+    const hook = join(d, 'record-resolutions.mjs');
+    writeFileSync(
+      hook,
+      [
+        "import { registerHooks } from 'node:module';",
+        "import { appendFileSync } from 'node:fs';",
+        'registerHooks({',
+        '  resolve(specifier, context, next) {',
+        '    const resolved = next(specifier, context);',
+        "    appendFileSync(process.env.RESOLUTION_LOG, resolved.url + '\\n');",
+        '    return resolved;',
+        '  },',
+        '});',
+      ].join('\n'),
+    );
+    const prev = process.env['RESOLUTION_LOG'];
+    process.env['RESOLUTION_LOG'] = log;
+    let r;
+    try {
+      r = runWith([pathToFileURL(hook).href], args);
+    } finally {
+      if (prev === undefined) delete process.env['RESOLUTION_LOG'];
+      else process.env['RESOLUTION_LOG'] = prev;
+    }
+    const resolved = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    // Control: the hook does see this process.
+    expect(resolved.some((u) => u.endsWith('/measure/persona.ts'))).toBe(true);
+    return { r, resolved };
+  };
+  const ENGINE = /\/run-chat-turn\.ts$/;
+  const DATABASE = /\/packages\/db\//;
+
+  it('refuses a bad argument before the runner engine, the database or the catalog are loaded', () => {
+    const d = tmp();
+    const { r, resolved } = resolvedModules([
+      ...base(join(d, 'out.json')),
+      '--persona-file',
+      join(d, 'missing.md'),
+    ]);
+    expect(r.status).toBe(2);
+    expect(
+      resolved.filter(
+        (u) => /\/spoken-reasoning\.ts$/.test(u) || ENGINE.test(u) || DATABASE.test(u),
+      ),
+    ).toEqual([]);
+  });
+
+  it('--rescore reads a stored run without loading the runner engine', () => {
+    const d = tmp();
+    const old = join(d, 'old.json');
+    writeFileSync(old, JSON.stringify({ teammateNames: [], records: [] }));
+    const { r, resolved } = resolvedModules(['--rescore', old]);
+    expect(r.stdout).toContain('rescored 0 turns');
+    expect(resolved.filter((u) => ENGINE.test(u))).toEqual([]);
+  });
+
+  it('a bad --efforts is refused just as early', () => {
+    const d = tmp();
+    const r = run(...base(join(d, 'out.json')), '--efforts', 'loud');
+    expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({
+      status: 2,
+      stderr: expect.stringMatching(/^spoken-reasoning: unknown effort "loud"/),
     });
   });
 
