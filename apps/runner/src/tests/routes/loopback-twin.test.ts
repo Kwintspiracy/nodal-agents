@@ -4,7 +4,10 @@
 // The real app (`createApp`) listens on 127.0.0.1, as in the default mode, and
 // holds the twin of its own port, derived from the PORT and BIND `parseEnv`
 // read. This test composes them as `main()` does (`startRunner` below);
-// `main()` itself is not run here: it needs a database to reach `serve()`. A request sent to [::1] must then meet exactly the door it
+// `main()` itself is not run here: it needs a database to reach `serve()`.
+// The runner that `main()` really starts is read in the CI's e2e job, on the
+// stack `up` started (apps/cli/src/tests/stack-both-loopbacks.real.test.ts).
+// A request sent to [::1] must then meet exactly the door it
 // meets on 127.0.0.1: refused without a proof, refused from a page, refused
 // under a forged Host, served with the install's secret. And no other program
 // can listen on [::1] at the runner's port.
