@@ -49,9 +49,9 @@ interface EmbeddedPostgresLike {
   stop(): Promise<void>;
   /**
    * Un client `pg` vers ce cluster ; n'exige pas que CETTE instance l'ait
-   * démarré. Toujours appelé avec `PG_HOST` : l'hôte par défaut du paquet est
-   * `localhost`, qui peut se résoudre en `::1` d'abord (et son
-   * `createDatabase` s'y connecte, d'où son absence ici).
+   * démarré. Ouvert par `clusterClient` seulement, sur `PG_HOST` : l'hôte par
+   * défaut du paquet est `localhost`, qui peut se résoudre en `::1` d'abord
+   * (son aide de création de base s'y connecte aussi, d'où son absence ici).
    */
   getPgClient(database: string, host: string): PgClientLike;
 }
@@ -81,6 +81,14 @@ const PG_DATABASE = 'nodalai_test';
  * test-kit pour ses tests). Celle des URL ci-dessous, et de chaque client.
  */
 const PG_HOST = '127.0.0.1';
+
+/**
+ * LE client d'un cluster de test, sur `PG_HOST` : le seul endroit de test-kit
+ * qui ouvre un client du paquet (`scanForEmbeddedDbClientNames`).
+ */
+function clusterClient(cluster: EmbeddedPostgresLike, database: string): PgClientLike {
+  return cluster.getPgClient(database, PG_HOST);
+}
 
 /**
  * Résout `embedded-postgres` comme apps/cli le voit. Lève avec le chemin
@@ -205,7 +213,7 @@ async function openDatabaseOn(shared: SharedPostgres): Promise<RealPostgres> {
   });
   const name = `nodalai_t_${process.pid}_${randomBytes(4).toString('hex')}`;
   const admin = async (sql: string): Promise<void> => {
-    const client = cluster.getPgClient(PG_DATABASE, PG_HOST);
+    const client = clusterClient(cluster, PG_DATABASE);
     await client.connect();
     try {
       await client.query(sql);
@@ -283,13 +291,13 @@ async function startRealPostgresLocked(): Promise<RealPostgres> {
     // où ça a lâché, et ce que le postmaster a écrit — TOUS les logs, pas
     // seulement ceux qui portent FATAL, puisque justement il n'y en avait
     // aucun.
-    let step: 'initialise' | 'start' | 'createDatabase' = 'initialise';
+    let step: 'initialise' | 'start' | 'create the database' = 'initialise';
     try {
       await pg.initialise();
       step = 'start';
       await pg.start();
-      step = 'createDatabase';
-      const admin = pg.getPgClient('postgres', PG_HOST);
+      step = 'create the database';
+      const admin = clusterClient(pg, 'postgres');
       await admin.connect();
       try {
         await admin.query(`CREATE DATABASE "${PG_DATABASE}"`);

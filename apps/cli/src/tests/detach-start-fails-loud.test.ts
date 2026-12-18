@@ -30,7 +30,8 @@ vi.mock('../lib/embedded-postgres-module.ts', async (importOriginal) => {
       fake.onStart?.();
     }
     async stop(): Promise<void> {}
-    async createDatabase(): Promise<void> {}
+    // The package's client, faked: `startEmbeddedPostgres` opens it through
+    // `installDbClient`, and this one connects nowhere.
     getPgClient() {
       return { connect: async () => {}, end: async () => {}, query: async () => ({ rows: [] }) };
     }

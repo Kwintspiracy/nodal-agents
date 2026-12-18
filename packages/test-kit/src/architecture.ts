@@ -356,11 +356,6 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  * literal port (`localhost:11434`) is a third-party default (a local model
  * server), not one of the install's ports, and is not aimed at.
  *
- * Same rule for the install's database: a client of the embedded database
- * built without an address gets the package's default, `localhost`, and the
- * role's password goes to whatever answers on `::1` of that port, an address
- * Nodal does not hold for the database (INSTALL_PORT_ADDRESSES).
- *
  * The addresses a BROWSER is given (launch links, the address printed for a
  * person, the dashboard's public address) are built from the name on
  * purpose: changing them changes the OAuth redirect addresses registered at
@@ -369,27 +364,36 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  * variable holding the name.
  */
 export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
-  const scan: ScanOptions = {
-    ...opts,
-    extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'],
-  };
-  const rule = 'own-server-by-name';
-  const seen = new Set<string>();
-  return [
-    /(?:\/\/|@)localhost:\$\{/,
-    // A client of the embedded database built without an address: the
-    // embedded-postgres package fills in `localhost` (`getPgClient(database)`,
-    // and its `createDatabase` / `dropDatabase`, which call it so). The address
-    // is the second argument. Not caught: a call whose arguments span lines.
-    /\.getPgClient\(\s*(?:[^,()]|\([^()]*\))*\)|\.(?:create|drop)Database\(/,
-  ]
-    .flatMap((pattern) => scanForPattern(scan, { pattern, rule }))
-    .filter((v) => {
-      const key = `${v.file}:${v.line}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  return scanForPattern(
+    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
+    { pattern: /(?:\/\/|@)localhost:\$\{/, rule: 'own-server-by-name' },
+  );
+}
+
+/**
+ * The embedded-postgres package's client methods are NAMED in one place per
+ * program: the one function that gives them the address the database is
+ * served on (`installDbClient` in the CLI, `clusterClient` in test-kit's
+ * `real-postgres.ts`). The package's default host is `localhost`, which can
+ * resolve to `::1` first, an address Nodal does not hold for the database
+ * (INSTALL_PORT_ADDRESSES); its database creation and removal helpers connect
+ * there too.
+ *
+ * The fingerprint is the NAME, not the shape of a call: any mention of the
+ * client method or of the two helpers, on any line, in code, a string or a
+ * comment, whatever the syntax around it (arguments on several lines, a bound
+ * or renamed method, a spread, an optional call, a computed property). The
+ * caller lists the lines allowed, each with its reason. Not caught: a name
+ * assembled at run time from pieces.
+ *
+ * This is the early warning. What the clients connect to is proven by
+ * running them: `apps/cli/src/tests/db-clients-served-address.pg.test.ts`.
+ */
+export function scanForEmbeddedDbClientNames(opts: ScanOptions): Violation[] {
+  return scanForPattern(
+    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
+    { pattern: /getPgClient|createDatabase|dropDatabase/, rule: 'embedded-db-client-name' },
+  );
 }
 
 /**
