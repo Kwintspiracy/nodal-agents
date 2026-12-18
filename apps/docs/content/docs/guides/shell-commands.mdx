@@ -150,7 +150,7 @@ kinds of action Nodal recognises in what the agent asks to run. Each one is
   not bounded. That covers a copy (`cp`), a redirection it cannot place, a
   config file (`curl -K`, `aria2c -i`), a glued `git -C/path`, or a link made
   in the same line. What bounds that is the [sandbox](/docs/guides/sandbox):
-  where it is available and on, a command writes only in its folders,
+  where it is available and on, what runs writes only in its folders,
   whatever the text says.
 - A download into a program's own store (`comfy model download`,
   `ollama pull`, `docker pull`, `podman pull`, `hf download` without
@@ -229,8 +229,8 @@ writes while it runs: code downloaded and run in the same line, a file a script
 writes and then runs, a module a script imports, a line assembled at run
 time, or a program's own functions (`os.remove`, `fs.rmSync`,
 `urllib.request`). Keeping what a program does inside a folder is the job of
-the [sandbox](/docs/guides/sandbox). Where it is on, a command writes only in
-its folders, can read your files but not Nodal's data, and reaches the
+the [sandbox](/docs/guides/sandbox). Where it is on, what the agent runs writes
+only in its folders, can read your files but not Nodal's data, and reaches the
 internet only through Nodal's proxy. Where it is unavailable or off (macOS and Linux today, or a
 workspace that turned it off), code the agent runs can read, delete or
 download anything your user account can reach without the list seeing it:
