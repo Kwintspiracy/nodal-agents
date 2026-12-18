@@ -418,6 +418,36 @@ describe('file tools refuse to write in a .git directory @cap:travailler-sur-des
     },
   );
 
+  it.skipIf(WIN)(
+    'a FILE symlink to .git/config, written by every file writer: refused (POSIX only: Windows needs a privilege to create a file symlink; the junction cases cover links there)',
+    async () => {
+      await symlink(join(WS, 'repo', '.git', 'config'), join(WS, 'cfg'));
+      await symlink(join('repo', '.git', 'config'), join(WS, 'cfg-rel'));
+      for (const path of ['cfg', 'cfg-rel']) {
+        await expectRefused(
+          () => fileWriteTool.execute({ path, content: 'NEW', create_dirs: false }, ctx()),
+          GIT,
+        );
+        await expectRefused(
+          () =>
+            fileEditTool.execute(
+              { path, old_string: 'ORIGINAL', new_string: 'NEW', replace_all: false },
+              ctx(),
+            ),
+          GIT,
+        );
+        await expectRefused(
+          () =>
+            fileMoveTool.execute(
+              FileMoveInputSchema.parse({ source: 'src.txt', destination: path, replace: true }),
+              ctx(),
+            ),
+          GIT,
+        );
+      }
+    },
+  );
+
   it('a refused target is no mutation target: no intention is recorded for it', async () => {
     const hook = fileWriteTool.resolveMutationTargets;
     expect(hook).toBeDefined();
