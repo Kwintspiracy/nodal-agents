@@ -75,7 +75,11 @@ import {
   waitForPidDead,
   type SpawnResult,
 } from '../lib/processes.ts';
-import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
+import {
+  createClient,
+  assertMasterKeyRestorable,
+  describeUnreadableSecrets,
+} from '@nodal-agents/db';
 import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
 import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
@@ -945,16 +949,19 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // ── 3.5 Master-key sanity check (I-6) ─────────────────────────────────────
   // Before anything touches encrypted rows: if ~/.nodalai/secrets.key is
   // missing but the DB already has credentials / LLM keys encrypted with it,
-  // fail loud instead of letting the runner silently mint a replacement key
-  // (which would make all of that data permanently undecryptable). Runs here
-  // — earliest point where both the config dir and the DB are available —
-  // and BEFORE the seed step below or the runner boot (migrateLlmKeysToEncrypted
-  // also calls loadOrCreateMasterKey, but by then it'd be too late to warn).
+  // or present but opening none of them, fail loud; a new install gets its key
+  // here, the only place a key is created (master-key-guard.ts). Runs here —
+  // earliest point where both the config dir and the DB are available — and
+  // BEFORE the seed step below or the runner boot, which checks it again.
+  // Secrets the key does not open are said, and do not stop the start.
 
   {
     const { db, close } = createClient(databaseUrl, { max: 1 });
     try {
-      await assertMasterKeyRestorable(db);
+      const report = await assertMasterKeyRestorable(db);
+      if (report.unreadable.length > 0) {
+        console.log(chalk.yellow(`  ${describeUnreadableSecrets(report)}`));
+      }
     } catch (err) {
       await close();
       await pg.stop();

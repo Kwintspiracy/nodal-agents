@@ -3,7 +3,7 @@
 // HMAC key: the master key loaded from packages/secrets (any-length input is valid for HMAC-SHA256).
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { loadOrCreateMasterKey } from '@nodal-agents/secrets';
+import { loadMasterKey } from '@nodal-agents/secrets';
 
 export const STATE_COOKIE_NAME = 'nodalai_oauth_state';
 export const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -98,7 +98,7 @@ function hmacSha256(data: string, key: Buffer): string {
  * Format: {b64url(json)}.{b64url(hmac)}
  */
 export function signStatePayload(payload: StatePayload): string {
-  const masterKey = loadOrCreateMasterKey();
+  const masterKey = loadMasterKey();
   const encoded = toBase64Url(JSON.stringify(payload));
   const sig = hmacSha256(encoded, masterKey);
   return `${encoded}.${sig}`;
@@ -115,7 +115,7 @@ export function verifyStateCookie(cookieValue: string): StatePayload | null {
   const encoded = cookieValue.slice(0, dotIdx);
   const providedSig = cookieValue.slice(dotIdx + 1);
 
-  const masterKey = loadOrCreateMasterKey();
+  const masterKey = loadMasterKey();
   const expectedSig = hmacSha256(encoded, masterKey);
 
   // Constant-time comparison to prevent timing attacks

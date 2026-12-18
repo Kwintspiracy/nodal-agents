@@ -141,8 +141,8 @@ if (values['persona-file'] !== undefined) {
     fail((err as Error).message);
   }
 }
-// Une clé maîtresse absente serait CRÉÉE au premier déchiffrement
-// (loadOrCreateMasterKey) : la mesure refuse plutôt que d'en poser une.
+// Une clé maîtresse absente : la mesure le dit tout de suite, avec la variable
+// à régler, plutôt qu'au premier déchiffrement (MASTER_KEY_ABSENT).
 if (masterKeyFileMissing()) {
   fail(`no master key at ${masterKeyPath()}: point NODALAI_HOME at the stack's Nodal home`);
 }

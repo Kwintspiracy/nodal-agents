@@ -27,7 +27,9 @@ import {
   appSettings,
 } from '../schema/index.ts';
 import {
+  acceptMasterKeyFromDatabase,
   assertMasterKeyRestorable,
+  describeUnreadableSecrets,
   MASTER_KEY_CHECK_SETTING,
 } from '../queries/master-key-guard.ts';
 
@@ -72,7 +74,7 @@ describe('assertMasterKeyRestorable', () => {
   it('is a no-op when the key file is present, regardless of DB content', async () => {
     await expect(
       assertMasterKeyRestorable(db, { keyPath: presentKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
   });
 
   it('is a no-op when the key is missing but the DB has nothing encrypted (fresh install)', async () => {
@@ -80,7 +82,7 @@ describe('assertMasterKeyRestorable', () => {
     // credentials rows exist yet.
     await expect(
       assertMasterKeyRestorable(db, { keyPath: missingKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
   });
 
   it('throws when the key is missing and a credential row exists', async () => {
@@ -121,7 +123,7 @@ describe('assertMasterKeyRestorable', () => {
 
     await expect(
       assertMasterKeyRestorable(db, { keyPath: missingKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
 
     await db.update(entityLlmKeys).set({ apiKey: '' }).where(eq(entityLlmKeys.entityId, entityId));
   });
@@ -196,7 +198,7 @@ describe('assertMasterKeyRestorable', () => {
 
     await expect(
       assertMasterKeyRestorable(db, { keyPath: missingKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
 
     await db.delete(channelBindings).where(eq(channelBindings.agentId, seed.agentId));
   });
@@ -327,8 +329,7 @@ describe('assertMasterKeyRestorable: the key check value @cap:installer-et-demar
     expect(await storedCheck()).toBe('');
   });
 
-  it('an install from before the check value, holding secrets of TWO keys: one that opens is not enough', async () => {
-    await reset();
+  async function seedTwoKeys(): Promise<void> {
     // The older secrets, encrypted with the original key (A)...
     for (const name of ['cred-a1', 'cred-a2']) {
       await checkDb.insert(credentials).values({
@@ -345,17 +346,67 @@ describe('assertMasterKeyRestorable: the key check value @cap:installer-et-demar
       type: 'google-oauth',
       payload: encrypt('{"accessToken":"b"}', keyB),
     });
+  }
+
+  it('a database holding secrets of TWO keys starts, like before, and says at each start which ones the key does not open', async () => {
+    await reset();
+    await seedTwoKeys();
+    const path = keyFile(keyB);
+    for (const start of [1, 2]) {
+      const report = await assertMasterKeyRestorable(checkDb, { keyPath: path });
+      expect({ start, ...report }).toEqual({
+        start,
+        keyPath: path,
+        total: 3,
+        unreadable: [{ what: 'a stored OAuth credential', count: 2 }],
+      });
+      expect(describeUnreadableSecrets(report)).toBe(
+        `MASTER_KEY_SOME_UNREADABLE: 2 of the 3 secrets stored in the database do not open ` +
+          `with the master key file ${path}: 2 × a stored OAuth credential. They were ` +
+          'encrypted with another key. Nodal started; they stay unreadable until the key ' +
+          'they were encrypted with is put back, or until they are entered again.',
+      );
+      // The check value is written for the key that opens one of them.
+      expect(masterKeyMatchesCheck(await storedCheck(), keyB)).toBe(true);
+    }
+    // With the original key the same database starts too, and the count turns around.
+    const withA = await assertMasterKeyRestorable(checkDb, { keyPath: keyFile(keyA) });
+    expect(withA.unreadable).toEqual([{ what: 'a stored OAuth credential', count: 1 }]);
+    expect(masterKeyMatchesCheck(await storedCheck(), keyA)).toBe(true);
+  });
+
+  it('a key that opens NOTHING the database holds is refused, whatever the check value says', async () => {
+    await reset();
+    await checkDb.insert(credentials).values({
+      ownerUserId: checkUser,
+      name: 'cred-a',
+      type: 'google-oauth',
+      payload: encrypt('{"accessToken":"a"}', keyA),
+    });
     const path = keyFile(keyB);
     await expect(assertMasterKeyRestorable(checkDb, { keyPath: path })).rejects.toThrow(
-      `The master key file ${path} opens only some of the secrets stored in this database: ` +
-        '1 of 3 open with it, these do not: 2 × a stored OAuth credential.',
+      `The master key file ${path} is not the key this database was encrypted with`,
     );
     expect(await storedCheck()).toBe('');
-    // With the original key the same database is refused too: B's secret does not open.
-    await expect(assertMasterKeyRestorable(checkDb, { keyPath: keyFile(keyA) })).rejects.toThrow(
-      /2 of 3 open with it, these do not: 1 × a stored OAuth credential/,
-    );
+  });
+
+  it('the start check is the only creator: a program that only checks never creates a key, never writes the check value', async () => {
+    await reset();
+    const absent = keyFile(null);
+    await expect(acceptMasterKeyFromDatabase(checkDb, { keyPath: absent })).rejects.toMatchObject({
+      code: 'MASTER_KEY_ABSENT',
+    });
+    expect(readMasterKeyFile(absent)).toBeNull();
     expect(await storedCheck()).toBe('');
+
+    await seedTwoKeys();
+    const path = keyFile(keyB);
+    const report = await acceptMasterKeyFromDatabase(checkDb, { keyPath: path });
+    expect(report.unreadable).toEqual([{ what: 'a stored OAuth credential', count: 2 }]);
+    expect(await storedCheck()).toBe('');
+    await expect(
+      acceptMasterKeyFromDatabase(checkDb, { keyPath: keyFile(Buffer.alloc(32, 0xc3)) }),
+    ).rejects.toThrow(/is not the key this database was encrypted with/);
   });
 
   it('a key file that exists but is malformed is refused as such, never as "missing"', async () => {

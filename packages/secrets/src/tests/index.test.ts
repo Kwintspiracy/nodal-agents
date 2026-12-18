@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,13 +9,15 @@ import {
   decrypt,
   isEncrypted,
   last4,
-  loadOrCreateMasterKey,
   masterKeyPath,
   createMasterKeyFile,
   masterKeyCheckValue,
   masterKeyMatchesCheck,
   readMasterKeyFile,
   _resetMasterKeyCacheForTests,
+  acceptMasterKeyForEncryption,
+  loadMasterKey,
+  type MasterKeyError,
 } from '../index.ts';
 
 describe('@nodal-agents/secrets', () => {
@@ -34,9 +36,9 @@ describe('@nodal-agents/secrets', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  describe('loadOrCreateMasterKey', () => {
+  describe('createMasterKeyFile / loadMasterKey', () => {
     it('creates a 32-byte key file when absent', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       expect(key.length).toBe(32);
       expect(existsSync(keyPath)).toBe(true);
       const onDisk = Buffer.from(readFileSync(keyPath, 'utf-8').trim(), 'base64');
@@ -44,27 +46,28 @@ describe('@nodal-agents/secrets', () => {
     });
 
     it('reuses an existing key file', () => {
-      const key1 = loadOrCreateMasterKey(keyPath);
+      const key1 = createMasterKeyFile(keyPath);
       _resetMasterKeyCacheForTests();
-      const key2 = loadOrCreateMasterKey(keyPath);
+      const key2 = loadMasterKey(keyPath);
       expect(key1.equals(key2)).toBe(true);
     });
 
     it('caches the key across calls without disk I/O', () => {
-      const key1 = loadOrCreateMasterKey(keyPath);
+      createMasterKeyFile(keyPath);
+      const key1 = loadMasterKey(keyPath);
       // Now corrupt the file — cached key should still be returned.
       writeFileSync(keyPath, 'garbage', 'utf-8');
-      const key2 = loadOrCreateMasterKey(keyPath);
+      const key2 = loadMasterKey(keyPath);
       expect(key1.equals(key2)).toBe(true);
     });
 
     it('throws if the file exists but is malformed (wrong length)', () => {
       writeFileSync(keyPath, Buffer.from('short').toString('base64'), 'utf-8');
-      expect(() => loadOrCreateMasterKey(keyPath)).toThrow(/malformed/);
+      expect(() => loadMasterKey(keyPath)).toThrow(/malformed/);
     });
 
     it('persists the key with mode 0600 on Unix', () => {
-      loadOrCreateMasterKey(keyPath);
+      createMasterKeyFile(keyPath);
       const stat = statSync(keyPath);
       // On Unix, lower 9 bits encode rwx perms — expect 0600 (-rw-------).
       // On Windows, NTFS doesn't honor chmod and stat.mode is synthetic; skip the check.
@@ -81,7 +84,7 @@ describe('@nodal-agents/secrets', () => {
 
   describe('isEncrypted', () => {
     it('returns true on encrypt() output', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       expect(isEncrypted(encrypt('hello', key))).toBe(true);
     });
 
@@ -102,20 +105,20 @@ describe('@nodal-agents/secrets', () => {
       ['1k chars', 'a'.repeat(1000)],
       ['utf-8 multibyte', '🔐 secret avec accents éàù 你好'],
     ])('round-trips %s', (_label, plaintext) => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       const ct = encrypt(plaintext, key);
       const pt = decrypt(ct, key);
       expect(pt).toBe(plaintext);
     });
 
     it('returns "" unchanged for empty plaintext (no encryption)', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       expect(encrypt('', key)).toBe('');
       expect(decrypt('', key)).toBe('');
     });
 
     it('produces a fresh IV on every call (no determinism)', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       const ciphertexts = new Set<string>();
       for (let i = 0; i < 1000; i++) {
         ciphertexts.add(encrypt('same-plaintext', key));
@@ -124,25 +127,25 @@ describe('@nodal-agents/secrets', () => {
     });
 
     it('output starts with the version-prefixed marker', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       expect(encrypt('hello', key).startsWith('enc:v1:')).toBe(true);
     });
   });
 
   describe('decrypt — failure modes', () => {
     it('throws on plaintext-looking input', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       expect(() => decrypt('sk-test12345', key)).toThrow(/not encrypted/);
     });
 
     it('throws on malformed ciphertext (missing parts)', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       expect(() => decrypt('enc:v1:onlyone', key)).toThrow(/malformed/);
       expect(() => decrypt('enc:v1::tag:ct', key)).toThrow(/malformed/);
     });
 
     it('throws when the auth tag is tampered with', () => {
-      const key = loadOrCreateMasterKey(keyPath);
+      const key = createMasterKeyFile(keyPath);
       const ct = encrypt('confidential', key);
       // Flip the last char of the ciphertext segment (likely changes the tag's
       // verification — GCM detects tampering anywhere in IV/AAD/CT).
@@ -151,7 +154,7 @@ describe('@nodal-agents/secrets', () => {
     });
 
     it('throws when the wrong master key is used', () => {
-      const keyA = loadOrCreateMasterKey(keyPath);
+      const keyA = createMasterKeyFile(keyPath);
       const ct = encrypt('mysecret', keyA);
       const keyB = randomBytes(32);
       expect(() => decrypt(ct, keyB)).toThrow();
@@ -204,5 +207,68 @@ describe('the master key file: created once, never replaced @cap:installer-et-de
     const check = masterKeyCheckValue(a);
     expect(masterKeyMatchesCheck(check, a)).toBe(true);
     expect(masterKeyMatchesCheck(check, randomBytes(32))).toBe(false);
+  });
+});
+
+describe('the master key is created in ONE place, and encrypts only once checked @cap:installer-et-demarrer/moteur', () => {
+  let home: string;
+
+  beforeEach(() => {
+    _resetMasterKeyCacheForTests();
+    home = mkdtempSync(join(tmpdir(), 'nodal-key-home-'));
+    vi.stubEnv('NODALAI_HOME', home);
+    // The registry of instances lives in the user's folder: a temporary one,
+    // so that no test leaves a record in the real profile.
+    vi.stubEnv('USERPROFILE', join(home, 'user'));
+    vi.stubEnv('HOME', join(home, 'user'));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    _resetMasterKeyCacheForTests();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const codeOf = (fn: () => unknown): string | undefined => {
+    try {
+      fn();
+    } catch (err) {
+      return (err as MasterKeyError).code;
+    }
+    return undefined;
+  };
+
+  it('reading a key that is not there says so, and creates nothing', () => {
+    expect(codeOf(() => loadMasterKey())).toBe('MASTER_KEY_ABSENT');
+    expect(
+      codeOf(() => decrypt(`enc:v1:${'a'.repeat(16)}:${'b'.repeat(24)}:${'c'.repeat(8)}`)),
+    ).toBe('MASTER_KEY_ABSENT');
+    expect(existsSync(join(home, 'secrets.key'))).toBe(false);
+  });
+
+  it('encrypting with no key checked against the database is refused, and creates nothing', () => {
+    // No key file: said as such, and none is created.
+    expect(codeOf(() => encrypt('sk-test'))).toBe('MASTER_KEY_ABSENT');
+    expect(existsSync(join(home, 'secrets.key'))).toBe(false);
+    // A key file that is there but was never checked is refused the same way.
+    const onDisk = createMasterKeyFile(join(home, 'secrets.key'));
+    expect(codeOf(() => encrypt('sk-test'))).toBe('MASTER_KEY_NOT_CHECKED');
+    expect(loadMasterKey().equals(onDisk)).toBe(true);
+  });
+
+  it('once the key on disk is checked, encrypt and decrypt use it', () => {
+    const onDisk = createMasterKeyFile(join(home, 'secrets.key'));
+    acceptMasterKeyForEncryption(onDisk);
+    const blob = encrypt('sk-test');
+    expect(decrypt(blob, onDisk)).toBe('sk-test');
+    expect(decrypt(blob)).toBe('sk-test');
+  });
+
+  it('a key checked, then another key put in its file: encrypting is refused', () => {
+    const path = join(home, 'secrets.key');
+    acceptMasterKeyForEncryption(createMasterKeyFile(path));
+    writeFileSync(path, randomBytes(32).toString('base64'));
+    _resetMasterKeyCacheForTests({ keepChecked: true });
+    expect(codeOf(() => encrypt('sk-test'))).toBe('MASTER_KEY_NOT_CHECKED');
   });
 });

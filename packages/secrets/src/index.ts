@@ -65,19 +65,30 @@ export function readMasterKeyFile(path: string = masterKeyPath()): Buffer | null
   return readStateFile(path, MASTER_KEY_FILE);
 }
 
+/** The error for a key file that is not there: nothing was created in its place. */
+export function masterKeyAbsentError(path: string): MasterKeyError {
+  return new MasterKeyError(
+    'MASTER_KEY_ABSENT',
+    `The master key file ${path} does not exist. Nothing was encrypted or decrypted, and no ` +
+      'key was created: Nodal creates it only when it starts (`nodal-agents up`), after ' +
+      'checking that the database holds no secret encrypted with another key.',
+  );
+}
+
 /**
- * Load the master key from disk, or generate + persist a new one if absent.
- * Cached after first call. Throws if the file exists but is malformed.
- *
- * Creation is exclusive and atomic (`createStateFile`): the runner and the
- * dashboard can both reach this on a first start, and two keys minted at once
- * would leave one process encrypting with a key no file holds. The loser of
- * that race reads the winner's key.
+ * The master key in the file at `path`. Cached after the first read. Never
+ * creates it: a key comes into existence only where the database has been
+ * looked at (`assertMasterKeyRestorable`, packages/db), since a key minted
+ * beside a database that already holds secrets would make them unreadable.
+ * Throws `MasterKeyError` `MASTER_KEY_ABSENT` when there is no file, and
+ * `StateFileError` when the file is there but unusable.
  */
-export function loadOrCreateMasterKey(path: string = masterKeyPath()): Buffer {
+export function loadMasterKey(path: string = masterKeyPath()): Buffer {
   if (cachedMasterKey) return cachedMasterKey;
-  cachedMasterKey = readMasterKeyFile(path) ?? createMasterKeyFile(path);
-  return cachedMasterKey;
+  const key = readMasterKeyFile(path);
+  if (key === null) throw masterKeyAbsentError(path);
+  cachedMasterKey = key;
+  return key;
 }
 
 /**
@@ -104,12 +115,57 @@ export function createMasterKeyFile(path: string = masterKeyPath()): Buffer {
   }
 }
 
+export type MasterKeyErrorCode = 'MASTER_KEY_ABSENT' | 'MASTER_KEY_NOT_CHECKED';
+
+export class MasterKeyError extends Error {
+  readonly code: MasterKeyErrorCode;
+  constructor(code: MasterKeyErrorCode, message: string) {
+    super(message);
+    this.name = 'MasterKeyError';
+    this.code = code;
+  }
+}
+
+/** The keys a check against the database accepted in this process, by file. */
+const checkedMasterKeys = new Map<string, Buffer>();
+
+/**
+ * Record that `key`, the one in the file at `path`, was checked against the
+ * database of this process and may encrypt (packages/db, master-key-guard.ts: the runner at start, and every
+ * other program before it writes a secret).
+ */
+export function acceptMasterKeyForEncryption(key: Buffer, path: string = masterKeyPath()): void {
+  checkedMasterKeys.set(path, Buffer.from(key));
+}
+
+/** The key on disk, if it is the one a check accepted; else a coded error. */
+function keyForEncryption(): Buffer {
+  const key = loadMasterKey();
+  const checked = checkedMasterKeys.get(masterKeyPath());
+  if (checked === undefined || !checked.equals(key)) {
+    throw new MasterKeyError(
+      'MASTER_KEY_NOT_CHECKED',
+      `The master key file ${masterKeyPath()} has not been checked against the database by ` +
+        'this program, so nothing is encrypted with it. Nothing was saved. Nodal checks it ' +
+        'when it starts (`nodal-agents up`); a program started on its own must check it first.',
+    );
+  }
+  return key;
+}
+
 export function isEncrypted(value: string): boolean {
   return value.startsWith(`enc:${VERSION}:`);
 }
 
-export function encrypt(plaintext: string, key: Buffer = loadOrCreateMasterKey()): string {
+/**
+ * Encrypt `plaintext`. Without `key`, with the master key, and only once a
+ * check against the database accepted it in this process
+ * (`acceptMasterKeyForEncryption`): a value encrypted with a key that opens
+ * nothing else in the database could never be read with the right one.
+ */
+export function encrypt(plaintext: string, key?: Buffer): string {
   if (plaintext === '') return '';
+  key ??= keyForEncryption();
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv(ALGO, key, iv);
   const ct = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
@@ -117,8 +173,9 @@ export function encrypt(plaintext: string, key: Buffer = loadOrCreateMasterKey()
   return `enc:${VERSION}:${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`;
 }
 
-export function decrypt(blob: string, key: Buffer = loadOrCreateMasterKey()): string {
+export function decrypt(blob: string, key?: Buffer): string {
   if (blob === '') return '';
+  key ??= loadMasterKey();
   if (!isEncrypted(blob)) {
     throw new Error('secrets: value is not encrypted (missing enc:v1: prefix)');
   }
@@ -142,8 +199,9 @@ export function last4(plaintext: string): string {
 }
 
 /** Test-only: reset the cached master key so tests can swap key files. */
-export function _resetMasterKeyCacheForTests(): void {
+export function _resetMasterKeyCacheForTests(opts: { keepChecked?: boolean } = {}): void {
   cachedMasterKey = null;
+  if (!opts.keepChecked) checkedMasterKeys.clear();
 }
 
 /**
@@ -155,6 +213,7 @@ export function _setMasterKeyForTests(buf: Buffer): void {
     throw new Error(`secrets: test master key must be ${KEY_BYTES} bytes, got ${buf.length}`);
   }
   cachedMasterKey = buf;
+  checkedMasterKeys.set(masterKeyPath(), Buffer.from(buf));
 }
 
 // ─── Key check value (FA-07) ─────────────────────────────────────────────────

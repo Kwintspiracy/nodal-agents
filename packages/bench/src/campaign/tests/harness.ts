@@ -67,6 +67,9 @@ export async function freshInstanceDb(): Promise<{ db: AnyDrizzleDb; localEntity
     .values({ userId: user!.id, name: 'Local', slug: 'local' })
     .returning();
   await t.insert(d.entityMembers).values({ entityId: ent!.id, userId: user!.id, role: 'owner' });
+  // The key check `up` runs on its database: the instance's key is created
+  // here (in the isolated home), as it is on a real start, and nowhere else.
+  await d.assertMasterKeyRestorable(t);
   for (const skill of systemSkills) {
     await t.insert(d.agentSkills).values({
       entityId: ent!.id,

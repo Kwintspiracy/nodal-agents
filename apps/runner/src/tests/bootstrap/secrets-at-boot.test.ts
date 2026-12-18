@@ -127,4 +127,40 @@ describe('the runner checks the master key before it encrypts @cap:installer-et-
     expect(isEncrypted(stored)).toBe(true);
     expect(decrypt(stored, key!)).toBe('sk-ant-plaintext-1234');
   });
+
+  it('a database holding secrets of two keys: the runner starts, says it with the count by kind, and encrypts with the key on disk', async () => {
+    const { db } = await spinUpTestDb();
+    const { userId, llmKeyId } = await seed(db);
+    const onDisk = Buffer.alloc(32, 0x6b);
+    for (const [name, key] of [
+      ['opens', onDisk],
+      ['lost-1', Buffer.alloc(32, 0x5a)],
+      ['lost-2', Buffer.alloc(32, 0x5a)],
+    ] as const) {
+      await db.insert(credentials).values({
+        ownerUserId: userId,
+        name,
+        type: 'google-oauth',
+        payload: encrypt('{"accessToken":"x"}', key),
+      });
+    }
+    mkdirSync(join(root, 'nodal home'), { recursive: true });
+    writeFileSync(keyPath, onDisk.toString('base64'));
+    const warned: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warned.push(args.map(String).join(' '));
+    });
+
+    await prepareSecretsAtBoot(db);
+
+    expect(warned.filter((l) => l.includes('MASTER_KEY'))).toEqual([
+      `[secrets] MASTER_KEY_SOME_UNREADABLE: 2 of the 3 secrets stored in the database do not ` +
+        `open with the master key file ${keyPath}: 2 × a stored OAuth credential. They were ` +
+        'encrypted with another key. Nodal started; they stay unreadable until the key they ' +
+        'were encrypted with is put back, or until they are entered again.',
+    ]);
+    // The migration ran, with the key on disk, the one the check accepted.
+    expect(decrypt(await llmKey(db, llmKeyId), onDisk)).toBe('sk-ant-plaintext-1234');
+    vi.restoreAllMocks();
+  });
 });

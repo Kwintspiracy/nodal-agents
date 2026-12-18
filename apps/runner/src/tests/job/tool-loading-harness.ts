@@ -14,7 +14,7 @@
 
 import { vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { encrypt } from '@nodal-agents/secrets';
+import { _setMasterKeyForTests, encrypt } from '@nodal-agents/secrets';
 import { seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
 import { agentJobs, agents, entities, entityLlmKeys, eq } from '@nodal-agents/db';
@@ -22,6 +22,11 @@ import { createToolRegistry, registerBuiltins } from '@nodal-agents/tools';
 import { createEmbeddingClient } from '@nodal-agents/llm';
 import { LocalTrustProvider } from '@nodal-agents/auth';
 import type { RunnerDeps } from '../../deps.ts';
+
+// The key the seeded LLM keys are encrypted with: injected, never read from
+// (or created in) a Nodal folder on disk. Nothing creates a key but the start
+// check (master-key-guard.ts), which these jobs do not run.
+_setMasterKeyForTests(Buffer.alloc(32, 0x5a));
 import type { RunnerEnv } from '../../env.ts';
 
 export type ScriptedCall = { name: string; args: Record<string, unknown> };

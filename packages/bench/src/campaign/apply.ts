@@ -185,6 +185,9 @@ export async function applyCampaignConfig(
   }
   await assertFresh(db);
   const userId = await instanceUser(db);
+  // Les clés de fournisseur s'écrivent chiffrées avec la clé maîtresse de
+  // l'instance : vérifiée contre SA base d'abord (jamais créée ici).
+  await d.acceptMasterKeyFromDatabase(db);
 
   // 1. Les deux espaces, et leurs réglages.
   const entityOf: Record<'tested' | 'judge', string> = { tested: '', judge: '' };

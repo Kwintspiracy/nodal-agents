@@ -9,7 +9,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readNodalInstances } from '@nodal-agents/shared/nodal-instances';
-import { _resetMasterKeyCacheForTests, loadOrCreateMasterKey, masterKeyPath } from '../index';
+import {
+  _resetMasterKeyCacheForTests,
+  createMasterKeyFile,
+  loadMasterKey,
+  masterKeyPath,
+} from '../index';
 
 let root: string;
 let user: string;
@@ -33,7 +38,7 @@ describe('the master key under NODALAI_HOME', () => {
     const homeB = join(root, 'nodal-b');
     vi.stubEnv('NODALAI_HOME', homeB);
     expect(masterKeyPath()).toBe(join(homeB, 'secrets.key'));
-    const key = loadOrCreateMasterKey();
+    const key = createMasterKeyFile();
     expect(Buffer.from(readFileSync(join(homeB, 'secrets.key'), 'utf8'), 'base64')).toEqual(key);
     expect(existsSync(join(user, '.nodalai'))).toBe(false);
     // Declared to the other instances before the key exists (openNodalHome).
@@ -42,10 +47,10 @@ describe('the master key under NODALAI_HOME', () => {
 
   it('two instances get two different keys', () => {
     vi.stubEnv('NODALAI_HOME', join(root, 'a'));
-    const a = loadOrCreateMasterKey();
+    const a = createMasterKeyFile();
     _resetMasterKeyCacheForTests();
     vi.stubEnv('NODALAI_HOME', join(root, 'b'));
-    const b = loadOrCreateMasterKey();
+    const b = createMasterKeyFile();
     expect(a.equals(b)).toBe(false);
   });
 
@@ -56,7 +61,7 @@ describe('the master key under NODALAI_HOME', () => {
 
   it('a relative NODALAI_HOME is refused, never read as the default key', () => {
     vi.stubEnv('NODALAI_HOME', 'relative');
-    expect(() => loadOrCreateMasterKey()).toThrow(/NODALAI_HOME must be an absolute path/);
+    expect(() => loadMasterKey()).toThrow(/NODALAI_HOME must be an absolute path/);
     expect(existsSync(join(user, '.nodalai'))).toBe(false);
   });
 });
