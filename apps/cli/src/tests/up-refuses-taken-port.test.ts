@@ -7,8 +7,13 @@
 // temporary NODALAI_HOME and a temporary user profile (the per-user instance
 // registry lives under it), on ports given by the test kit, never the local
 // install's. Another program, this test, holds `[::1]` of some of the
-// install's ports before `up` starts. Each case ends at `up`'s refusal, which
-// comes before any service is started. What is asserted is read from the
+// install's ports before `up` starts. Each case ends at `up`'s refusal. Where
+// that refusal sits is read in the code, not observed here: in `up.ts`
+// (`startHoldingTheLock`) both refusals, the Windows sweep's
+// (`portConflictRefusal` after `listenersOnInstallPorts`) and the plan's
+// (`answerStrangers` after `planInstallPorts`), come before
+// `startEmbeddedPostgres`, `spawnRunner` and `spawnWeb`. This test observes
+// only what that order should leave behind. What is asserted is read from the
 // outside, after `up` has exited, in one value (`whatUpLeft`): the exit code
 // and output, and the traces a SERVICE START leaves —
 //   - files in the install folder: every file and folder under the data
@@ -40,19 +45,19 @@
 // the 60 s stop, an exception in a reading, the case's own time limit (an
 // `afterEach` runs after a case that timed out).
 //
-// Not observed: what `up` does before any service starts and which is not one
-// of the traces above: the per-user registry entry, the start lock, the
-// folders it creates empty in the install (an empty data, log or pid folder
-// created early is not seen), what it places outside the install folder on
-// Windows, and the stopping of its own orphans. Nor a process that started
-// and ended before `up` exited without writing in the install folder (each
-// service start writes there first today); where processes are read by their
-// environment, one started without this install's folder in it; where they
-// are read from the table, a program created after the witness under a
-// process that took up the number of `up` (or of one of its descendants) once
-// it ended is read, and stopped, as one of `up`'s; where they are read by
-// their environment, a process that ends between its confirmation and the
-// signal, and whose number is reused, would receive the signal.
+// Not observed: what `up` does before its first service start (in the code's
+// order, above) and which is not one of the traces above: the per-user registry
+// entry, the start lock, the folders it creates empty in the install (an empty
+// data, log or pid folder created early is not seen), what it places outside
+// the install folder on Windows, and the stopping of its own orphans. Nor a
+// process that started and ended before `up` exited without writing in the
+// install folder (each service start writes there first today); where processes
+// are read by their environment, one started without this install's folder in
+// it; where they are read from the table, a program created after the witness
+// under a process that took up the number of `up` (or of one of its
+// descendants) once it ended is read, and stopped, as one of `up`'s; where they
+// are read by their environment, a process that ends between its confirmation
+// and the signal, and whose number is reused, would receive the signal.
 //
 // Skipped on a measured answer only: a machine without an IPv6 loopback
 // (`ipv6LoopbackNotice`, the product's own measure, the reason in the title).
@@ -347,9 +352,12 @@ interface UpLeft {
 
 /**
  * What `up` left once it exited: the traces a service start leaves (see the
- * header). A refusal before any start leaves none of them. The processes are
- * read first and stopped in the `finally`, after the listeners were read (a
- * stopped process would free them) and whatever the other readings do.
+ * header). The case expects none of them: the refusal comes before the first
+ * service start in `up.ts` (read in the code, see the header); a regression
+ * that starts a service before it is seen here only through those traces. The
+ * processes are read first and stopped in the `finally`, after the listeners
+ * were read (a stopped process would free them) and whatever the other readings
+ * do.
  */
 async function whatUpLeft(install: Install, run: UpRun): Promise<UpLeft> {
   let read: ReadProcess[] = [];
