@@ -144,7 +144,7 @@ describe('architecture invariants', () => {
       // Bench Studio's link to a run, opened by a person.
       {
         file: 'packages/bench/src/workflows/stack.ts',
-        line: 'return `http://localhost:${cfg.ports?.web ?? 3000}`;',
+        line: 'return `http://localhost:${readNodalConfigFile(nodalConfigPath())?.ports.web ?? 3000}`;',
       },
     ];
     const repo = join(srcDir, '..', '..', '..');
