@@ -15,12 +15,16 @@
 //     not give pg_ctl a hidden console of its own: it shares this launcher's;
 //   · `pg_ctl_w`: pg_ctl's output not inherited (stdio ignore), so it gets a
 //     hidden console of its own; the log as `-l postgres.log` in the log folder
-//     given as the working folder; no `-p`; PGDATA in the environment.
+//     given as the working folder; no `-p`; PGDATA in the environment;
+//   · `pg_ctl_wp`: `pg_ctl_w` with pg_ctl's output in pipes this launcher
+//     reads until pg_ctl has exited, keeping at most the last 16 KiB, then
+//     lets go of. A pipe is not an inherited descriptor: pg_ctl still gets a
+//     hidden console of its own.
 //
 // It writes `READY <its pid> <postmaster pid>` to the status file once the
 // cluster answers, then waits to be signalled, closed or killed.
 //
-//   node --import tsx pg-foreground-launcher.fixture.ts <today|pg_ctl|pg_ctl_a3|pg_ctl_w> <dataDir> <port> <logDir> <signals> <statusFile>
+//   node --import tsx pg-foreground-launcher.fixture.ts <today|pg_ctl|pg_ctl_a3|pg_ctl_w|pg_ctl_wp> <dataDir> <port> <logDir> <signals> <statusFile>
 
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, openSync, writeFileSync } from 'node:fs';
@@ -30,7 +34,11 @@ import { readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts'
 
 const [mode, dataDir, port, logDir, signals, statusFile] = process.argv.slice(2);
 if (
-  (mode !== 'today' && mode !== 'pg_ctl' && mode !== 'pg_ctl_a3' && mode !== 'pg_ctl_w') ||
+  (mode !== 'today' &&
+    mode !== 'pg_ctl' &&
+    mode !== 'pg_ctl_a3' &&
+    mode !== 'pg_ctl_w' &&
+    mode !== 'pg_ctl_wp') ||
   dataDir === undefined ||
   port === undefined ||
   logDir === undefined ||
@@ -38,7 +46,7 @@ if (
   statusFile === undefined
 ) {
   console.error(
-    'usage: <today|pg_ctl|pg_ctl_a3|pg_ctl_w> <dataDir> <port> <logDir> <signals> <statusFile>',
+    'usage: <today|pg_ctl|pg_ctl_a3|pg_ctl_w|pg_ctl_wp> <dataDir> <port> <logDir> <signals> <statusFile>',
   );
   process.exit(2);
 }
@@ -86,6 +94,35 @@ if (mode === 'today') {
   const pgCtl = (await importEmbeddedPostgresBinaries())?.pg_ctl;
   if (typeof pgCtl !== 'string') throw new Error('pg_ctl is not in the package');
   const code = await new Promise<number | null>((resolve) => {
+    if (mode === 'pg_ctl_wp') {
+      const c = spawn(
+        pgCtl,
+        ['start', '-l', 'postgres.log', '-o', `-p ${port}`, '-w', '-t', '60'],
+        {
+          cwd: logDir,
+          env: { ...process.env, PGDATA: dataDir },
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      // Bounded where it is read: the last 16 KiB, whatever pg_ctl writes.
+      const BOUND = 16 * 1024;
+      let said = '';
+      const take = (d: Buffer): void => {
+        said = (said + d.toString()).slice(-BOUND);
+      };
+      c.stdout.on('data', take);
+      c.stderr.on('data', take);
+      c.on('exit', (exit) => {
+        setTimeout(() => {
+          c.stdout.destroy();
+          c.stderr.destroy();
+          say(`PGCTL_SAID ${JSON.stringify(said)}`);
+          resolve(exit);
+        }, 200);
+      });
+      return;
+    }
     if (mode === 'pg_ctl_w') {
       const c = spawn(
         pgCtl,

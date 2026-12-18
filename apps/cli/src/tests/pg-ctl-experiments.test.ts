@@ -588,7 +588,7 @@ if ('${event}' -eq 'ctrl-c') {
 
 interface Form {
   name: string;
-  mode: 'today' | 'pg_ctl' | 'pg_ctl_a3' | 'pg_ctl_w';
+  mode: 'today' | 'pg_ctl' | 'pg_ctl_a3' | 'pg_ctl_w' | 'pg_ctl_wp';
   signals: string;
 }
 const TODAY: Form = { name: 'today', mode: 'today', signals: '' };
@@ -1586,6 +1586,30 @@ describe.runIf(want('wp') && WIN)(
         say(line);
         expect(line).toContain('launcher');
       }, 300_000);
+    }
+
+    // The terminal events of the w form, with pg_ctl's output in pipes the
+    // launcher reads until pg_ctl exits: does closing the terminal still leave
+    // the server to the handlers, as it did with the output ignored?
+    const WP_NONE: Form = { name: 'pg_ctl wp form, no handler', mode: 'pg_ctl_wp', signals: '' };
+    const WP_ALL: Form = {
+      name: 'pg_ctl wp form, handlers SIGINT, SIGTERM, SIGHUP, SIGBREAK',
+      mode: 'pg_ctl_wp',
+      signals: 'SIGINT,SIGTERM,SIGHUP,SIGBREAK',
+    };
+    for (const [form, event] of [
+      [WP_NONE, 'ctrl-c'],
+      [WP_NONE, 'close'],
+      [WP_ALL, 'ctrl-c'],
+      [WP_ALL, 'close'],
+    ] as Array<[Form, Event]>) {
+      it(`${form.name} / ${event}`, async () => {
+        const line = await foreground(form, event, await binaries());
+        say(`wp terminal: ${line}`);
+        // A launcher that never got the server up measured nothing: red.
+        expect(line).not.toContain('never ready');
+        expect(line).toContain(event);
+      }, 600_000);
     }
 
     it('the launcher killed outright while the server runs, its pipes broken; and a launcher that keeps them open to the end', async () => {
