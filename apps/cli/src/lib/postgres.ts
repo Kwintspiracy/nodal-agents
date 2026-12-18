@@ -1323,15 +1323,18 @@ export async function startEmbeddedPostgres(
   // On the served address, like every client of the install's database
   // (`installDbClient`).
   const sessionAs = (pw: string): RoleSession =>
-    new EmbeddedPostgres({
-      databaseDir: dataDir,
-      user: PG_USER,
-      password: pw,
-      port,
-      persistent: true,
-      onLog: () => {},
-      onError: () => {},
-    }).getPgClient('postgres');
+    installDbClient(
+      new EmbeddedPostgres({
+        databaseDir: dataDir,
+        user: PG_USER,
+        password: pw,
+        port,
+        persistent: true,
+        onLog: () => {},
+        onError: () => {},
+      }),
+      'postgres',
+    );
   let passwordReplaced: boolean;
   try {
     passwordReplaced = (await ensureRolePassword(sessionAs, password)) === 'replaced';
