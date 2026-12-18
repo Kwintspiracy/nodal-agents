@@ -44,10 +44,9 @@ import {
   verifyLaunchToken,
   type AdmissionRefusal,
   type BodyRoute,
-  type LaunchLedger,
   type RequestProof,
 } from '@nodal-agents/auth';
-import { launchLedgerFor } from './lib/launch-ledger';
+import { launchLedger } from './lib/launch-ledger';
 import { launchPageHtml, type LaunchPageReason } from './lib/launch-page';
 
 /** The dashboard's route handlers that take a body of another type than JSON. */
@@ -110,17 +109,6 @@ function isStaticFileRead(method: string, pathname: string): boolean {
     (method === 'GET' || method === 'HEAD') &&
     /\.(?:png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|map)$/.test(pathname)
   );
-}
-
-// Where the used launch links are recorded, chosen once per process by where
-// the secret comes from (lib/launch-ledger.ts): for the install's secret, under
-// the install's home, shared by every dashboard process and kept across
-// restarts. Kept on globalThis so that `next dev` re-evaluating this module
-// does not lose a per-process ledger.
-const LEDGER_KEY = Symbol.for('nodal.dashboard.launch-ledger');
-function ledger(): LaunchLedger {
-  const store = globalThis as unknown as Record<symbol, LaunchLedger | undefined>;
-  return (store[LEDGER_KEY] ??= launchLedgerFor(process.env));
 }
 
 /** The proof the request carries, verified, and whether it presented one at all. */
@@ -228,7 +216,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     if (!verdict.ok) return launchPage(request, verdict.reason);
     let first: boolean;
     try {
-      first = await ledger().claim(verdict.nonce, verdict.expiresAt, now);
+      // Under the Nodal folder, shared by every dashboard process and kept
+      // across restarts (lib/launch-ledger.ts).
+      first = await launchLedger(process.env).claim(verdict.nonce, verdict.expiresAt, now);
     } catch (err) {
       // Invariant 4: a link whose use cannot be recorded is refused, never
       // accepted unrecorded (it would be accepted again).

@@ -1,18 +1,15 @@
 // launch-ledger.ts — where the claims on launch links are recorded.
 //
 // A launch link (launch-link.ts) is accepted ONCE. The claim that says it was
-// used must live at least as long as the secret that signs the link can
-// validate it, and be shared by every process that accepts links signed by
-// that secret. Otherwise a used link is accepted again by a restarted
-// dashboard, or by a second dashboard process, until it expires.
+// used must live at least as long as the link can be validated, and be shared
+// by every process that accepts it. Otherwise a used link is accepted again by
+// a restarted dashboard, or by a second dashboard process, until it expires.
 //
-//   the install's secret   config.json, outlives every process: FileLaunchLedger,
-//                          one entry per link under the install's home, created
-//                          exclusively (`wx`, atomic on every OS, across
-//                          processes), kept across restarts.
-//   a per-process secret   (Bench Studio's, made for one session) dies with its
-//                          process: MemoryLaunchLedger is shared by everything
-//                          that can validate it.
+// So there is one place for claims, whatever secret signs the link and
+// whoever started the dashboard: one file per link under a folder, created
+// exclusively (`wx`, atomic on every OS, across processes), kept across
+// restarts, swept once its link has expired. Nothing about the secret's
+// lifetime has to be declared, so nothing can be declared wrong or inherited.
 //
 // A claim that cannot be recorded REJECTS: the caller refuses the link, it
 // never accepts one without recording it (invariant #4).
@@ -32,28 +29,6 @@ import { LAUNCH_TTL_MS } from './launch-link.ts';
  */
 export const LAUNCH_CLAIM_GRACE_MS = 60_000;
 
-export interface LaunchLedger {
-  /**
-   * True the first time `nonce` is claimed, false after. Rejects when the
-   * claim cannot be recorded: the link must then be refused.
-   */
-  claim(nonce: string, expiresAt: number, now: number): Promise<boolean>;
-}
-
-/** Claims of a secret that lives as long as one process. */
-export class MemoryLaunchLedger implements LaunchLedger {
-  readonly #used = new Map<string, number>();
-
-  async claim(nonce: string, expiresAt: number, now: number): Promise<boolean> {
-    for (const [n, exp] of this.#used) {
-      if (exp + LAUNCH_CLAIM_GRACE_MS < now) this.#used.delete(n);
-    }
-    if (this.#used.has(nonce)) return false;
-    this.#used.set(nonce, expiresAt);
-    return true;
-  }
-}
-
 /** The entry of one link: a hash of its nonce, so any nonce makes a plain name. */
 export function launchClaimName(nonce: string): string {
   return createHash('sha256').update(`nodal:launch-claim:v1|${nonce}`).digest('hex');
@@ -65,8 +40,8 @@ function codeOf(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | null)?.code;
 }
 
-/** Claims of the install's secret: one file per link under `dir`, shared by every process. */
-export class FileLaunchLedger implements LaunchLedger {
+/** The claims on launch links: one file per link under `dir`, shared by every process. */
+export class FileLaunchLedger {
   // A plain field, not a parameter property: Node runs this file without a
   // build (type stripping only), which has no parameter properties.
   readonly dir: string;
@@ -75,6 +50,10 @@ export class FileLaunchLedger implements LaunchLedger {
     this.dir = dir;
   }
 
+  /**
+   * True the first time `nonce` is claimed, false after. Rejects when the
+   * claim cannot be recorded: the link must then be refused.
+   */
   async claim(nonce: string, expiresAt: number, now: number): Promise<boolean> {
     await mkdir(this.dir, { recursive: true });
     await this.sweep(now);

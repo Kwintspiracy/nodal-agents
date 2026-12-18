@@ -59,13 +59,7 @@ export {
   verifyLaunchToken,
 } from './lib/launch-link.ts';
 export type { LaunchRefusal, LaunchVerdict } from './lib/launch-link.ts';
-export {
-  FileLaunchLedger,
-  LAUNCH_CLAIM_GRACE_MS,
-  MemoryLaunchLedger,
-  launchClaimName,
-} from './lib/launch-ledger.ts';
-export type { LaunchLedger } from './lib/launch-ledger.ts';
+export { FileLaunchLedger, LAUNCH_CLAIM_GRACE_MS, launchClaimName } from './lib/launch-ledger.ts';
 
 // Re-export the Next.js handler helper so apps/web can call it without
 // importing better-auth directly (apps/web doesn't list better-auth as a dep).

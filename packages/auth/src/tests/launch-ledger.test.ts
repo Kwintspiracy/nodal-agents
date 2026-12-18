@@ -1,8 +1,8 @@
 // launch-ledger.test.ts — a launch link is accepted once by every process that
-// holds the secret signing it, for as long as that secret can validate it.
+// holds the secret signing it, for as long as it can be validated.
 //
-// The install's secret outlives every process: its claims live in files under
-// the install's home, created exclusively. Proved on the real file system,
+// Claims live in files under one folder, created exclusively, whatever secret
+// signs the link. Proved on the real file system,
 // with a second ledger opened on the same folder (a restarted dashboard, a
 // second dashboard process) and with REAL concurrent processes.
 
@@ -12,12 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  FileLaunchLedger,
-  LAUNCH_CLAIM_GRACE_MS,
-  MemoryLaunchLedger,
-  launchClaimName,
-} from '../lib/launch-ledger.ts';
+import { FileLaunchLedger, LAUNCH_CLAIM_GRACE_MS, launchClaimName } from '../lib/launch-ledger.ts';
 import { LAUNCH_TTL_MS } from '../lib/launch-link.ts';
 
 const NOW = Date.UTC(2026, 11, 18, 12, 0, 0);
@@ -34,7 +29,7 @@ function home(): string {
   return d;
 }
 
-describe('the install secret: claims shared by every process, kept across restarts @cap:se-connecter/moteur', () => {
+describe('claims shared by every process, kept across restarts @cap:se-connecter/moteur', () => {
   it('a link claimed once is refused by a SECOND ledger opened on the same folder', async () => {
     const dir = join(home(), 'launch-claims');
     expect(await new FileLaunchLedger(dir).claim('nonce-1', EXP, NOW)).toBe(true);
@@ -120,16 +115,5 @@ describe('the install secret: claims shared by every process, kept across restar
     );
     await ledger.sweep(NOW + LAUNCH_TTL_MS + LAUNCH_CLAIM_GRACE_MS + 1);
     expect(readdirSync(dir)).toEqual([]);
-  });
-});
-
-describe('a per-process secret: claims in that process @cap:se-connecter/moteur', () => {
-  it('a nonce is accepted once, and forgotten only after its link has expired and the grace', async () => {
-    const ledger = new MemoryLaunchLedger();
-    expect(await ledger.claim('n', EXP, NOW)).toBe(true);
-    expect(await ledger.claim('n', EXP, NOW + 1)).toBe(false);
-    expect(await ledger.claim('m', EXP, NOW + 2)).toBe(true);
-    expect(await ledger.claim('n', EXP, EXP + LAUNCH_CLAIM_GRACE_MS)).toBe(false);
-    expect(await ledger.claim('n', EXP, EXP + LAUNCH_CLAIM_GRACE_MS + 1)).toBe(true);
   });
 });
