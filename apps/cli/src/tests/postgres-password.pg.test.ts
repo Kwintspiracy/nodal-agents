@@ -135,12 +135,13 @@ async function stopCluster(install: Install): Promise<boolean> {
 // Released before use, so another process can take one in between (review of
 // #1251, pass 2). It is answered on its own signal, and on nothing else — no
 // general retry that would hide a real failure:
-//   - `up` refuses a port another process holds, by name ("Port conflict with
-//     a process that is not ours", naming the port): `runUps` moves the
-//     install to another port and runs again;
-//   - a cluster this file starts itself fails to start, the port is not
-//     bindable, and no postmaster of ours runs in the folder:
-//     `startOnFreePort` starts it on another one.
+//   - `up` refuses a port by name ("Port conflict with a process that is not
+//     ours", naming the port) AND that port is still held once what the test
+//     launched is stopped (`heldByStranger`): `runUps` moves the install to
+//     another port and runs again. A refused port found free fails the test;
+//   - a cluster this file starts itself fails to start and its port is held by
+//     a stranger (`heldByStranger` again): `startOnFreePort` starts it on
+//     another one.
 // Both at most three attempts, each move said on the test's output. What is
 // left is `up`'s own window between its probe and Postgres binding: the
 // product's, not the test's.
@@ -187,10 +188,21 @@ async function newInstall(name: string): Promise<Install> {
 }
 
 /**
+ * Is `port` held, NOW, by a process this test did not launch? Asked only once
+ * what the test launched is stopped (the launchers exited, the cluster it
+ * started stopped): then no postmaster of ours runs in `dataDir`, and a port
+ * that still cannot be bound belongs to another process. Never read from what
+ * a process SAID about the port: a refusal of a port that is free once our own
+ * processes are gone is a defect of the product, not a collision.
+ */
+async function heldByStranger(dataDir: string, port: number): Promise<boolean> {
+  return livePostmasterPid(dataDir) === null && !(await isPortBindable(port));
+}
+
+/**
  * Start a cluster this file runs itself on `port`. When the start fails
- * because another process holds that port — and only then: the port is not
- * bindable, and no postmaster of ours runs in `dataDir` — start it again on
- * another one, at most three attempts in all, each move said.
+ * because another process holds that port — and only then, `heldByStranger` —
+ * start it again on another one, at most three attempts in all, each move said.
  */
 async function startOnFreePort<T>(
   label: string,
@@ -202,8 +214,7 @@ async function startOnFreePort<T>(
     try {
       return { value: await start(port), port };
     } catch (err) {
-      const taken = livePostmasterPid(dataDir) === null && !(await isPortBindable(port));
-      if (!taken || attempt >= 3) throw err;
+      if (!(await heldByStranger(dataDir, port)) || attempt >= 3) throw err;
       const next = await freePort();
       console.warn(
         `[tests] ${label}: port ${port} was taken by another process when the cluster ` +
@@ -363,11 +374,15 @@ function launch(install: Install): Launched {
 async function runUps(
   install: Install,
   count: number,
-  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number } = {},
+  opts: {
+    watch?: () => Promise<void>;
+    until?: (outputs: readonly string[]) => Promise<boolean>;
+    timeoutMs?: number;
+  } = {},
 ): Promise<UpRun[]> {
   for (let attempt = 1; ; attempt++) {
     const runs = await runUpsOnce(install, count, opts);
-    const taken = takenPort(install, runs);
+    const taken = await takenPort(install, runs);
     if (taken === null || attempt >= 3) return runs;
     await moveOffTakenPort(install, taken, `\`up\` (attempt ${attempt + 1} of 3)`);
   }
@@ -375,10 +390,13 @@ async function runUps(
 
 /**
  * The port `up` refused because another process holds it, when that is why a
- * run stopped — `up`'s own named refusal, naming one of this install's ports,
- * still held now — and null otherwise.
+ * run stopped: `up`'s named refusal names one of this install's ports, AND
+ * that port is held by a stranger now that the runs are torn down
+ * (`heldByStranger`). Null when no run was refused. A refusal of a port that
+ * is free once this test's own processes are stopped is not retried: it
+ * fails here, with the run's output.
  */
-function takenPort(install: Install, runs: readonly UpRun[]): keyof Ports | null {
+async function takenPort(install: Install, runs: readonly UpRun[]): Promise<keyof Ports | null> {
   if (runs.some((r) => r.reached)) return null;
   for (const run of runs) {
     if (!run.output.includes('Port conflict with a process that is not ours')) continue;
@@ -387,7 +405,13 @@ function takenPort(install: Install, runs: readonly UpRun[]): keyof Ports | null
       const name = (Object.keys(install.ports) as (keyof Ports)[]).find(
         (k) => install.ports[k] === port,
       );
-      if (name !== undefined) return name;
+      if (name === undefined) continue;
+      if (await heldByStranger(install.dataDir, port)) return name;
+      throw new Error(
+        `\`up\` refused port ${port} (${name}) as held by another process, but nothing ` +
+          "holds it once this test's own processes are stopped: not retried.\n" +
+          run.output,
+      );
     }
   }
   return null;
@@ -410,7 +434,11 @@ async function moveOffTakenPort(install: Install, name: keyof Ports, what: strin
 async function runUpsOnce(
   install: Install,
   count: number,
-  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number },
+  opts: {
+    watch?: () => Promise<void>;
+    until?: (outputs: readonly string[]) => Promise<boolean>;
+    timeoutMs?: number;
+  },
 ): Promise<UpRun[]> {
   const entry = registerTestCluster({
     dataDir: install.dataDir,
@@ -426,7 +454,7 @@ async function runUpsOnce(
         const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
         while (launched.some((l) => l.exitCode() === undefined) && Date.now() < deadline) {
           await opts.watch?.();
-          if (opts.until && (await opts.until())) {
+          if (opts.until && (await opts.until(launched.map((l) => l.output())))) {
             reached = true;
             break;
           }
@@ -457,7 +485,11 @@ async function runUpsOnce(
 
 async function runUp(
   install: Install,
-  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number } = {},
+  opts: {
+    watch?: () => Promise<void>;
+    until?: (outputs: readonly string[]) => Promise<boolean>;
+    timeoutMs?: number;
+  } = {},
 ): Promise<UpRun> {
   const [run] = await runUps(install, 1, opts);
   return run!;
@@ -565,10 +597,18 @@ describe.skipIf(!setup.ok)(
       await makeShippedCluster(install);
       writeInstallConfig(install);
 
+      // Cut once `up` has said it is done with the password (its last line on
+      // it), not as soon as this test can log in: `up` checks the new password
+      // with a login of its own after ALTER ROLE, and a cut during that check
+      // is a cut start, which `up` reports as such.
       const run = await runUp(install, {
-        until: async () => {
+        until: async ([output]) => {
           const pw = configPassword(install);
-          return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
+          return (
+            output!.includes("Replaced the database's original password") &&
+            pw !== undefined &&
+            (await login(install.ports.postgres, pw)) === 'in'
+          );
         },
       });
 
