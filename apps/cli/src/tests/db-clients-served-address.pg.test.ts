@@ -21,7 +21,9 @@
 //
 // Skipped on a MEASURED answer, never on a system's name, with the answer in
 // the title: a machine that does not start a real cluster (asked by starting
-// one, `embedded-postgres-available.ts`; CI Windows today, #1260), or that has
+// one, `embedded-postgres-available.ts`; CI Windows today, #1260; where the
+// CI requires a real cluster, NODAL_REAL_POSTGRES=1 on Linux, a failed start
+// is an error at load, never a skip), or that has
 // no IPv6 loopback (asked by listening on ::1, `ipv6LoopbackNotice`, the
 // product's own measure). The probe's cluster is not this case's: the case
 // needs [::1] held BEFORE its first start, on its own folder, so the probe's
@@ -49,12 +51,22 @@ import {
 } from '../lib/postgres.ts';
 import { embeddedPostgres } from './embedded-postgres-available.ts';
 
+// The probe's cluster answered the question; this case starts its own. It is
+// stopped before this file opens anything of its own; a stop that fails ends
+// the file here, saying where a postmaster may still run (the probe's folder
+// is then kept: something may still be using it).
+try {
+  await embeddedPostgres.handle?.stop();
+} catch (err) {
+  throw new Error(
+    `the probe's cluster could not be stopped (${err instanceof Error ? err.message : String(err)}): ` +
+      `a postmaster may still be running against ${embeddedPostgres.root}`,
+  );
+}
+
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-served-'));
 const pgCtl = await resolvePgCtl();
 const PASSWORD = 'nodal-served-address-test-password';
-
-// The probe's cluster answered the question; this case starts its own.
-await embeddedPostgres.handle?.stop();
 
 /** The order `localhost` resolves in, before the case changes it. */
 const ORDER_AT_LOAD = dns.getDefaultResultOrder();

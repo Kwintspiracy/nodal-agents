@@ -1,5 +1,6 @@
-// turbo-test-env.mjs — what a `turbo run test` task must pass through so that a
-// test can read the real Windows process table (issue #1056).
+// turbo-test-env.mjs — what a `turbo run test` task must pass through, and why,
+// in one place: the Windows process table (issue #1056, below), and the
+// variable that says a real embedded cluster is required (#1258, at the end).
 //
 // turbo runs every task in strict environment mode: a task sees only the
 // variables its `passThroughEnv` (or `env`, or the global lists) names, plus a
@@ -35,11 +36,27 @@
 // PowerShell for the process table, and `scripts/verify-vc-runtime-signatures.mjs`
 // (which drops PSModulePath itself, 169f1ec12) does not run through turbo.
 
-/** What the `test` task must pass through, and why, in one place. */
-export const REQUIRED_TEST_ENV = Object.freeze(['PSModuleAnalysisCachePath']);
+// NODAL_REAL_POSTGRES. The CI sets it on the Linux test jobs: there a real
+// embedded cluster must start, and a test file whose probe fails is red, not
+// skipped (`apps/cli/src/tests/cluster-probe.ts`). A turbo task that dropped
+// it would turn that requirement back into a skip, without a word.
 
-/** The run that measured it. */
+/** The run that measured the process-table read. */
 export const EVIDENCE_RUN = '42995284264';
+
+/** What the `test` task must pass through, and what is lost without each. */
+export const REQUIRED_TEST_ENV_WHY = Object.freeze({
+  PSModuleAnalysisCachePath:
+    'Without it, Windows PowerShell 5.1 spawned by a test rebuilds its module discovery ' +
+    'and the process-table read times out at 20 s, so every real-table test on CI Windows ' +
+    `skips (CI Windows run ${EVIDENCE_RUN}, issue #1056).`,
+  NODAL_REAL_POSTGRES:
+    'Without it, a test file whose real-cluster probe fails is skipped where the CI ' +
+    'requires a real cluster, instead of failing (apps/cli/src/tests/cluster-probe.ts, #1258).',
+});
+
+/** What the `test` task must pass through. */
+export const REQUIRED_TEST_ENV = Object.freeze(Object.keys(REQUIRED_TEST_ENV_WHY));
 
 /**
  * Does one `passThroughEnv` entry let `name` through? Windows variable names are
@@ -97,8 +114,7 @@ export function describeTestEnvFinding(result) {
   if (result.ok) return '';
   return (
     `turbo.json: the \`test\` task must pass through ${result.missing.join(' and ')} ` +
-    `(${result.why}). Without it, Windows PowerShell 5.1 spawned by a test rebuilds its ` +
-    `module discovery and the process-table read times out at 20 s, so every real-table ` +
-    `test on CI Windows skips (CI Windows run ${EVIDENCE_RUN}, issue #1056).`
+    `(${result.why}).` +
+    result.missing.map((name) => ` ${name}: ${REQUIRED_TEST_ENV_WHY[name]}`).join('')
   );
 }

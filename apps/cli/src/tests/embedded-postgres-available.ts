@@ -26,15 +26,22 @@
 //
 // ## What keeps this honest
 //
-//   1. The behaviour is proven on EVERY CI run, on the Linux runner, where the
-//      cluster starts. `logging_collector` is not a Windows feature; what the
-//      postmaster does with it is the same everywhere.
+//   1. Where a real cluster is REQUIRED, a failed start is an error, not a
+//      skip: the CI sets `NODAL_REAL_POSTGRES=1` on the Linux jobs that run
+//      the CLI's tests, and there a start that fails turns this module, and
+//      every file importing it, red with the reason the start gave
+//      (`decideClusterProbe`, `cluster-probe.ts`). A regression that breaks
+//      the start cannot hide the proofs behind a skip.
 //   2. The SETTINGS are proven unconditionally and everywhere, by
 //      `pg-logging.test.ts` — nothing there skips.
-//   3. The skip announces itself, with the reason the start actually gave.
+//   3. Elsewhere the skip announces itself, with the reason the start
+//      actually gave.
+//   4. The cluster it starts is never lost: pg_ctl is resolved before the
+//      start, and anything that throws after a successful start stops that
+//      cluster before the answer is given (`probeCluster`).
 //
 // A silent skip would be the thing to fear here. This one says what it could
-// not do, and why.
+// not do, and why, and is refused where it must not happen.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,6 +49,7 @@ import { join } from 'node:path';
 import { registerTestCluster, withPostgresClusterStart } from '@nodal-agents/test-kit';
 import { resolvePgCtl, startEmbeddedPostgres, type PostgresHandle } from '../lib/postgres.ts';
 import { findFreePort } from '../lib/ports.ts';
+import { REAL_POSTGRES_REQUIRED_ENV, decideClusterProbe, probeCluster } from './cluster-probe.ts';
 
 export interface EmbeddedPostgresProbe {
   /** True when a cluster actually started. */
@@ -58,35 +66,34 @@ export interface EmbeddedPostgresProbe {
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-log-'));
 const logDir = join(root, 'logs', 'postgres');
+const dataDir = join(root, 'pg-data');
 
 async function probe(): Promise<EmbeddedPostgresProbe> {
-  const dataDir = join(root, 'pg-data');
-  try {
-    // SOUS LE VERROU DE LA MACHINE (issue #130) : `pnpm test` fait tourner un
-    // vitest par paquet, et trois d'entre eux démarrent de vrais clusters. Le
-    // `fileParallelism: false` de ce paquet ne voit pas les autres processus.
-    const handle = await withPostgresClusterStart('cli/embedded-postgres-available', async () => {
-      const port = await findFreePort('postgres', 25460);
-      const started = await startEmbeddedPostgres(dataDir, port, 'nodalai-test', logDir);
+  const outcome = await probeCluster<PostgresHandle>(
+    {
+      resolvePgCtl,
+      // SOUS LE VERROU DE LA MACHINE (issue #130) : `pnpm test` fait tourner un
+      // vitest par paquet, et trois d'entre eux démarrent de vrais clusters. Le
+      // `fileParallelism: false` de ce paquet ne voit pas les autres processus.
+      underStartLock: (fn) => withPostgresClusterStart('cli/embedded-postgres-available', fn),
+      pickPort: () => findFreePort('postgres', 25460),
+      start: (port) => startEmbeddedPostgres(dataDir, port, 'nodalai-test', logDir),
       // Inscrit : ce cluster vit jusqu'à l'`afterAll` du fichier, donc bien
       // au-delà de son démarrage, et un Ctrl+C entre-temps doit l'emporter.
-      registerTestCluster({
-        dataDir,
-        port,
-        pgCtl: await resolvePgCtl(),
-      });
-      return started;
-    });
-    return { available: true, reason: '', handle, logDir, root };
+      register: ({ port, pgCtl }) => registerTestCluster({ dataDir, port, pgCtl }),
+    },
+    root,
+  );
+  let decided: ReturnType<typeof decideClusterProbe<PostgresHandle>>;
+  try {
+    decided = decideClusterProbe(outcome, process.env[REAL_POSTGRES_REQUIRED_ENV] === '1');
   } catch (err) {
-    return {
-      available: false,
-      reason: err instanceof Error ? err.message : String(err),
-      handle: null,
-      logDir,
-      root,
-    };
+    rmSync(root, { recursive: true, force: true });
+    throw err;
   }
+  return decided.available
+    ? { available: true, reason: '', handle: decided.handle, logDir, root }
+    : { available: false, reason: decided.reason, handle: null, logDir, root };
 }
 
 export const embeddedPostgres: EmbeddedPostgresProbe = await probe();
