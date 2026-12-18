@@ -448,7 +448,19 @@ function notPrivate(target: string, err: unknown): StateFileError {
   );
 }
 
-/** Open the restricted, empty file for its first byte (Windows: alone). */
+/**
+ * Open the restricted, empty file for its first byte.
+ *
+ * Windows: ALONE (share mode none). A handle opened on the file before it was
+ * restricted keeps the access it was opened with; this open fails while one
+ * exists. An antivirus or the indexer opens every new file for a moment, so a
+ * held file is tried again for `RENAME_RETRY_MS`, then refused, named.
+ *
+ * POSIX: the flag does not exist (libuv ignores it there) and is not needed.
+ * The file was created by `open(O_CREAT | O_EXCL, 0600)`: from its first
+ * instant, only its owner (and root) could open it, so no other account can
+ * hold a handle on it. The mode read back by `assertOwnerOnly` is the proof.
+ */
 function openForFirstByte(path: string): number {
   if (!HOST_IS_WINDOWS) return openSync(path, constants.O_WRONLY);
   const deadline = Date.now() + RENAME_RETRY_MS;
@@ -460,7 +472,13 @@ function openForFirstByte(path: string): number {
       // EBUSY: a handle is open on it. A scanner looking at a file that was
       // just created lets go within milliseconds; a handle still there past
       // the budget is somebody keeping it, and the write stops.
-      if (errnoOf(err) !== 'EBUSY' || Date.now() >= deadline) throw err;
+      if (errnoOf(err) !== 'EBUSY') throw err;
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `another program kept it open for more than ${RENAME_RETRY_MS} ms (EBUSY), ` +
+            'so it could not be opened alone for its first byte',
+        );
+      }
       sleepSync(Math.min(wait, Math.max(1, deadline - Date.now())));
       wait = Math.min(wait * 2, 250);
     }

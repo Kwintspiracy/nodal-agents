@@ -546,9 +546,68 @@ function holdLocked(
   });
 }
 
+/**
+ * `holdLocked`, started from a SYNCHRONOUS seam (the empty file is held while
+ * the writer runs): the thread blocks until the other process has the file.
+ */
+function holdLockedSync(file: string, ms: number, share: 'Read' | 'None'): Promise<void> {
+  const marker = join(root, `locked-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  const script =
+    `$f = [System.IO.File]::Open('${file.replace(/'/g, "''")}', 'Open', 'Read', '${share}');` +
+    `[System.IO.File]::WriteAllText('${marker.replace(/'/g, "''")}', 'x');` +
+    `Start-Sleep -Milliseconds ${ms}; $f.Close()`;
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    stdio: 'ignore',
+  });
+  const released = new Promise<void>((resolve) => child.on('exit', () => resolve()));
+  const started = Date.now();
+  while (!existsSync(marker)) {
+    if (Date.now() - started > 20_000) throw new Error('the file was never held');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  }
+  return released;
+}
+
 describe.skipIf(process.platform !== 'win32')(
   'Windows: a file held open by another process @cap:installer-et-demarrer/moteur',
   () => {
+    it('a new file held a moment by another process (an antivirus, an indexer) is written once it lets go', async () => {
+      const file = join(dir, 'state.json');
+      replaceStateFile(file, '{"n":1}', NO_COPY);
+      let released: Promise<void> = Promise.resolve();
+      replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', NO_COPY, {
+        afterCreate: (tmp) => {
+          released = holdLockedSync(tmp, 600, 'Read');
+        },
+      });
+      await released;
+      expect(readFileSync(file, 'utf-8')).toBe('{"n":2,"secret":"s3cr3t"}');
+      expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    }, 30_000);
+
+    it('a new file another process keeps past the wait: refused, named, nothing written', async () => {
+      const file = join(dir, 'state.json');
+      replaceStateFile(file, '{"n":1}', NO_COPY);
+      let released: Promise<void> = Promise.resolve();
+      const err = catchError(() =>
+        replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', NO_COPY, {
+          afterCreate: (tmp) => {
+            released = holdLockedSync(tmp, RENAME_RETRY_MS + 4_000, 'Read');
+          },
+        }),
+      );
+      await released;
+      expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
+      expect(err.message).toContain(`kept it open for more than ${RENAME_RETRY_MS} ms`);
+      expect(err.message).toContain('Nothing secret was written');
+      expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
+      // The temporary file could not be removed while the other process held
+      // it: what is left of it is EMPTY, never a byte of the secret.
+      for (const left of readdirSync(dir).filter((f) => f.endsWith('.tmp'))) {
+        expect(statSync(join(dir, left)).size).toBe(0);
+      }
+    }, 30_000);
+
     it('is replaced once the other process lets go (bounded retry)', async () => {
       const file = join(dir, 'state.json');
       replaceStateFile(file, '{"n":1}', NO_COPY);
