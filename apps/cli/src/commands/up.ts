@@ -47,6 +47,7 @@ import {
 } from '../lib/ports.ts';
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
+import { acquireStartLock, type StartLock } from '../lib/start-lock.ts';
 import {
   confirmRecordedPid,
   formatRefusal,
@@ -231,7 +232,45 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     }
   }
 
-  // ── 1. Load config (write a no-friction default if missing) ───────────────
+  // ── 1. Open this instance's home (NODALAI_HOME) ──────────────────────────
+  // Every boot, not only the first: an existing config writes nothing, and the
+  // home must still be declared in the per-user registry before Postgres or
+  // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
+  // A failure stops `up`. Done first because the start lock below lives there.
+  ensureConfigDir();
+
+  // ── 1.1 One start at a time (lib/start-lock.ts) ───────────────────────────
+  // Taken BEFORE config.json is first read: everything `up` writes there — the
+  // default config, the migrated secrets `readConfig` adds, rotated ports, the
+  // database password — is a read-modify-write, and two starts interleaving
+  // them lose a write (two passwords minted, the cluster born with the one
+  // config.json no longer holds: review of #1251). A second start stops here
+  // with START_LOCK_HELD, before it has read, written or signalled anything.
+  //
+  // Held until the stack answers its health checks, not just until the
+  // database password is settled: until then the "already running" probe
+  // cannot recognise this start (it needs a healthy runner), and a second
+  // `up` would take this start's postmaster for an orphan and stop it. Once
+  // healthy, that probe is what turns a second `up` away.
+  const startLock = await acquireStartLock('up');
+  if (startLock.tookOver !== null) {
+    const t = startLock.tookOver;
+    console.log(
+      chalk.gray(
+        `  Took over the start lock left by \`nodal-agents ${t.command}\` (pid ${t.pid}, ` +
+          `since ${t.since}): that process has ended.`,
+      ),
+    );
+  }
+  try {
+    await startHoldingTheLock(opts, startLock);
+  } finally {
+    startLock.release();
+  }
+}
+
+async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Promise<void> {
+  // ── 1.2 Load config (write a no-friction default if missing) ──────────────
 
   let config = readConfig();
   if (!config) {
@@ -260,13 +299,6 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     writeConfig(defaultConfig);
     config = defaultConfig;
   }
-
-  // ── 1.1 Open this instance's home (NODALAI_HOME) ─────────────────────────
-  // Every boot, not only the first: an existing config writes nothing, and the
-  // home must still be declared in the per-user registry before Postgres or
-  // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
-  // A failure stops `up`.
-  ensureConfigDir();
 
   // Fail fast on a dangerous config combination (local-trust + LAN bind =
   // unauthenticated RCE surface) BEFORE starting Postgres or spawning any
@@ -778,7 +810,9 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   //
   // A cut after 1 leaves a password on disk the role may not have yet, and the
   // next start finishes the move. There is no state where the role has a
-  // password config.json does not hold, so nothing is ever reverted.
+  // password config.json does not hold, so nothing is ever reverted. Both
+  // writes happen under the start lock (1.1): no other start can mint a
+  // password of its own in between.
   let pgPassword = config.postgresPassword;
   if (pgPassword === undefined) {
     pgPassword = randomBytes(24).toString('base64url');
@@ -1062,6 +1096,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // where it can be read reliably. Ctrl+C tears the links down faster than a
     // shutdown handler can walk them (see recordServiceTree).
     reportUnidentified(await recordServiceTree({ runner: runnerPid, web: webPid }));
+    // From here a second `up` is turned away by the "already running" probe
+    // (a healthy runner next to our postmaster): the start lock has done its
+    // job. The failure path below keeps it until `runUp` lets it go.
+    startLock.release();
   } catch (err) {
     clearInterval(ticker);
     healthSpinner.fail(

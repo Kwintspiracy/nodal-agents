@@ -152,7 +152,7 @@ export function livePostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
  * Split out so a caller holding a pid can ask about THAT pid, instead of going
  * through `livePostmasterPid` and re-reading the lockfile underneath it.
  */
-function isPidRunning(pid: number): boolean {
+export function isPidRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

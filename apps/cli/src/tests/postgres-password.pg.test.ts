@@ -4,8 +4,8 @@
 // Every case runs the REAL `nodal-agents up` (`src/index.ts up`, through tsx)
 // in a child process, against a REAL embedded cluster, in a temporary
 // NODALAI_HOME with a temporary user profile (the per-user instance registry
-// lives under it). Ports are chosen free by the test, away from the owner's
-// stack. What is asserted is read from the outside: config.json on disk, a
+// lives under it). Ports are given by the system, never the local install's.
+// What is asserted is read from the outside: config.json on disk, a
 // login attempt on the cluster's port, the postmaster's own lockfile, whether
 // the runner and web ports are listening, the launcher's exit code.
 //
@@ -18,15 +18,22 @@
 //   5. a password in config.json, role on it ............. cut after ALTER ROLE
 // Each one is started here, and the next start must open the database with
 // the password config.json holds — never with the shipped one.
+//
+// And what could break that order from outside one start: two starts at the
+// same moment (the start lock, lib/start-lock.ts), a lock left by a start that
+// died, and `init` rewriting config.json over an install that already has its
+// database.
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import {
+  installedPorts,
+  pickFreePort,
   registerTestCluster,
   unregisterTestCluster,
   withPostgresClusterStart,
@@ -39,15 +46,27 @@ import {
   startEmbeddedPostgres,
   stopOrphanPostgres,
 } from '../lib/postgres.ts';
-import { findFreePort, isPortBindable } from '../lib/ports.ts';
+import { isPortBindable } from '../lib/ports.ts';
+import { isPidAlive, waitForPidDead } from '../lib/processes.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
+const lockFixture = fileURLToPath(
+  new URL('./fixtures/hold-start-lock.fixture.ts', import.meta.url),
+);
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-password-'));
 const pgCtl = await resolvePgCtl();
 
-afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
-});
+/**
+ * The pid written in an install's start lock (lib/start-lock.ts), or null when
+ * there is none. Read as a file, without importing the lock module, so that
+ * this file also runs on sources that do not have it: that is how its cases
+ * were seen red first.
+ */
+function lockHolderPid(install: Install): number | null {
+  const file = join(install.home, 'start.lock');
+  if (!existsSync(file)) return null;
+  return (JSON.parse(readFileSync(file, 'utf-8')) as { pid: number }).pid;
+}
 
 interface Install {
   home: string;
@@ -55,15 +74,59 @@ interface Install {
   ports: { web: number; runner: number; postgres: number };
 }
 
-let nextPort = 26300;
+/** Every install this file made, so that `afterAll` can prove its cluster is gone. */
+const installs: Install[] = [];
+
+/**
+ * The folder is removed only once no postmaster of ours runs out of it:
+ * stopped if one is left, and checked, never assumed. One still alive leaves
+ * the folder in place and fails the file loudly, naming it.
+ */
+afterAll(async () => {
+  const survivors: string[] = [];
+  for (const install of installs) {
+    if (!(await stopCluster(install))) survivors.push(install.dataDir);
+  }
+  if (survivors.length > 0) {
+    throw new Error(`postmaster still running, folder left in place: ${survivors.join(', ')}`);
+  }
+  rmSync(root, { recursive: true, force: true });
+}, 120_000);
+
+/** Stop the postmaster its lockfile names, if any; true when none is left running. */
+async function stopCluster(install: Install): Promise<boolean> {
+  const pid = livePostmasterPid(install.dataDir);
+  if (pid === null) return true;
+  await stopOrphanPostgres(pid, install.dataDir);
+  if (await waitForPidDead(pid, 15_000)) return true;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    /* gone in between */
+  }
+  return waitForPidDead(pid, 15_000);
+}
+
+// Ports given by the system (bound on 0, then released), never one of the
+// local install's, never one this file has already handed out — the way the
+// test kit's own clusters choose theirs.
+const handedOut: number[] = [];
+async function freePort(): Promise<number> {
+  const port = await pickFreePort([...installedPorts(), ...handedOut]);
+  handedOut.push(port);
+  return port;
+}
+
 async function newInstall(name: string): Promise<Install> {
   const home = join(root, name);
   mkdirSync(join(home, 'user'), { recursive: true });
-  const postgres = await findFreePort(nextPort);
-  const runner = await findFreePort(postgres + 1);
-  const web = await findFreePort(runner + 1);
-  nextPort = web + 1;
-  return { home, dataDir: join(home, 'pg-data'), ports: { web, runner, postgres } };
+  const install: Install = {
+    home,
+    dataDir: join(home, 'pg-data'),
+    ports: { postgres: await freePort(), runner: await freePort(), web: await freePort() },
+  };
+  installs.push(install);
+  return install;
 }
 
 function writeInstallConfig(install: Install, postgresPassword?: string): void {
@@ -141,32 +204,71 @@ async function makeShippedCluster(install: Install, prepare?: string): Promise<v
 }
 
 interface UpRun {
+  /** The launcher's pid: the `nodal-agents up` process itself. */
+  pid: number;
   exitCode: number | null;
   output: string;
-  /** True when `until` held before the launcher exited. */
+  /** True when `until` held before the launchers exited. */
   reached: boolean;
   /** True when anything listened on the runner or web port after the run. */
   servicesListened: boolean;
 }
 
-/**
- * Run `nodal-agents up` on this install. `watch` is called every 25 ms while it
- * runs. When `until` holds — or two seconds after the launcher said "Postgres
- * ready", whichever comes first — the cluster is stopped by its own lockfile
- * (`pg_ctl stop`), so the launcher fails at its next database step, the
- * migrations, and never reaches the runner or the web. A launcher still alive a
- * minute later is killed with its whole tree.
- */
-async function runUp(
-  install: Install,
-  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number } = {},
-): Promise<UpRun> {
+/** The environment of a CLI run on this install: its folder, its own user profile. */
+function installEnv(install: Install): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODALAI_')) env[k] = v;
   env['NODALAI_HOME'] = install.home;
   env['USERPROFILE'] = join(install.home, 'user');
   env['HOME'] = join(install.home, 'user');
+  return env;
+}
 
+interface Launched {
+  child: ChildProcess;
+  output: () => string;
+  exitCode: () => number | null | undefined;
+  exited: Promise<void>;
+}
+
+function launch(install: Install): Launched {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'up'], {
+    cwd: cliDir,
+    env: installEnv(install),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let output = '';
+  child.stdout?.on('data', (b: Buffer) => (output += b.toString()));
+  child.stderr?.on('data', (b: Buffer) => (output += b.toString()));
+  let exitCode: number | null | undefined;
+  const exited = new Promise<void>((resolve) =>
+    child.once('exit', (code) => {
+      exitCode = code;
+      resolve();
+    }),
+  );
+  return { child, output: () => output, exitCode: () => exitCode, exited };
+}
+
+/**
+ * Run `nodal-agents up` on this install, `count` launchers started at the same
+ * moment. `watch` is called every 25 ms while they run. When `until` holds —
+ * or two seconds after a launcher said "Postgres ready", whichever comes first
+ * — the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
+ * fails at its next database step, the migrations, and never reaches the
+ * runner or the web. A launcher still alive a minute later is killed with its
+ * whole tree.
+ *
+ * The teardown runs whatever happens in between (an assertion inside `watch`
+ * included): a postmaster is never left running over a folder `afterAll` is
+ * about to remove.
+ */
+async function runUps(
+  install: Install,
+  count: number,
+  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number } = {},
+): Promise<UpRun[]> {
   const entry = registerTestCluster({
     dataDir: install.dataDir,
     port: install.ports.postgres,
@@ -174,58 +276,87 @@ async function runUp(
   });
   try {
     return await withPostgresClusterStart('cli/postgres-password:up', async () => {
-      const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'up'], {
-        cwd: cliDir,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-      let output = '';
-      child.stdout.on('data', (b: Buffer) => (output += b.toString()));
-      child.stderr.on('data', (b: Buffer) => (output += b.toString()));
-      let exitCode: number | null | undefined;
-      const exited = new Promise<void>((resolve) =>
-        child.once('exit', (code) => {
-          exitCode = code;
-          resolve();
-        }),
-      );
-
+      const launched = Array.from({ length: count }, () => launch(install));
       let reached = false;
-      let readyAt: number | null = null;
-      const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
-      while (exitCode === undefined && Date.now() < deadline) {
-        await opts.watch?.();
-        if (opts.until && (await opts.until())) {
-          reached = true;
-          break;
+      try {
+        let readyAt: number | null = null;
+        const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
+        while (launched.some((l) => l.exitCode() === undefined) && Date.now() < deadline) {
+          await opts.watch?.();
+          if (opts.until && (await opts.until())) {
+            reached = true;
+            break;
+          }
+          if (
+            readyAt === null &&
+            launched.some((l) => l.output().includes('Postgres ready on port'))
+          )
+            readyAt = Date.now();
+          if (readyAt !== null && Date.now() - readyAt > 2_000) break;
+          await new Promise((r) => setTimeout(r, 25));
         }
-        if (readyAt === null && output.includes('Postgres ready on port')) readyAt = Date.now();
-        if (readyAt !== null && Date.now() - readyAt > 2_000) break;
-        await new Promise((r) => setTimeout(r, 25));
-      }
-
-      // Teardown: the cluster first, gracefully, then the launcher.
-      const pid = livePostmasterPid(install.dataDir);
-      if (pid !== null) await stopOrphanPostgres(pid, install.dataDir);
-      const settled = await Promise.race([
-        exited.then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 60_000)),
-      ]);
-      if (!settled) {
-        if (process.platform === 'win32' && child.pid !== undefined) {
-          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
-        } else {
-          child.kill('SIGKILL');
-        }
-        await exited;
+      } finally {
+        await teardown(install, launched);
       }
       const servicesListened =
         !(await isPortBindable(install.ports.runner)) || !(await isPortBindable(install.ports.web));
-      return { exitCode: exitCode ?? null, output, reached, servicesListened };
+      return launched.map((l) => ({
+        pid: l.child.pid ?? 0,
+        exitCode: l.exitCode() ?? null,
+        output: l.output(),
+        reached,
+        servicesListened,
+      }));
     });
   } finally {
     unregisterTestCluster(entry);
+  }
+}
+
+async function runUp(
+  install: Install,
+  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number } = {},
+): Promise<UpRun> {
+  const [run] = await runUps(install, 1, opts);
+  return run!;
+}
+
+/**
+ * The cluster first, gracefully, then the launchers; then the cluster again,
+ * since a launcher can start one after the first stop. Each step runs even if
+ * the one before it threw.
+ */
+async function teardown(install: Install, launched: readonly Launched[]): Promise<void> {
+  try {
+    await stopCluster(install);
+  } finally {
+    try {
+      for (const l of launched) {
+        const settled = await Promise.race([
+          l.exited.then(() => true),
+          new Promise<boolean>((r) => setTimeout(() => r(false), 60_000)),
+        ]);
+        if (!settled) {
+          killTree(l.child.pid);
+          await l.exited;
+        }
+      }
+    } finally {
+      expect(await stopCluster(install), `no postmaster left in ${install.dataDir}`).toBe(true);
+    }
+  }
+}
+
+function killTree(pid: number | undefined): void {
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+  } else {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      /* already gone */
+    }
   }
 }
 
@@ -384,8 +515,167 @@ describe.skipIf(!setup.ok)(
       expect(await isPortBindable(install.ports.web)).toBe(true);
       expect(await isPortBindable(install.ports.postgres)).toBe(true);
     }, 300_000);
+
+    for (const kind of ['fresh', 'shipped'] as const) {
+      const label =
+        kind === 'fresh' ? 'on a fresh install' : 'on an install created before the fix';
+      it(`two \`up\` at the same moment ${label}: one starts, the other stops on the lock, and the next start opens the database`, async () => {
+        const install = await newInstall(`race-${kind}`);
+        if (kind === 'shipped') await makeShippedCluster(install);
+        writeInstallConfig(install);
+
+        const runs = await runUps(install, 2, {
+          until: async () => {
+            const pw = configPassword(install);
+            return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
+          },
+        });
+        const all = runs.map((r) => r.output).join('\n----\n');
+
+        // What the lock is for, first: config.json and the role agree.
+        expect(runs[0]!.reached, all).toBe(true);
+        const password = configPassword(install)!;
+        const next = await runUp(install, {
+          until: async () => (await login(install.ports.postgres, password)) === 'in',
+        });
+        expect(next.reached, next.output).toBe(true);
+        expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
+        expect(configPassword(install)).toBe(password);
+        await withClusterAgain(install, async () => {
+          expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
+        });
+
+        // And how: one launcher went on to the database, the other stopped at
+        // once on the lock, naming the first, before it touched the database.
+        // (The one that went on is cut by the test while it starts, so it is
+        // told by what it reached, not by a ready line it may not print.)
+        const losers = runs.filter((r) => r.output.includes('START_LOCK_HELD'));
+        const winners = runs.filter((r) => !r.output.includes('START_LOCK_HELD'));
+        expect(losers, all).toHaveLength(1);
+        expect(winners, all).toHaveLength(1);
+        expect(winners[0]!.output).toContain('Starting embedded Postgres');
+        expect(losers[0]!.exitCode).toBe(1);
+        expect(losers[0]!.output).toContain(`pid ${winners[0]!.pid}`);
+        expect(losers[0]!.output).not.toContain('Starting embedded Postgres');
+        expect(runs.every((r) => !r.servicesListened)).toBe(true);
+      }, 400_000);
+    }
+
+    it('a start lock held by a live process: `up` stops at once and writes nothing', async () => {
+      const install = await newInstall('lock-held');
+      writeInstallConfig(install);
+      const before = readFileSync(join(install.home, 'config.json'), 'utf-8');
+      const holder = holdStartLock(install);
+      try {
+        const holderPid = await holder.held;
+        const run = await runUp(install);
+
+        expect(run.exitCode, run.output).toBe(1);
+        expect(run.output).toContain('START_LOCK_HELD');
+        expect(run.output).toContain(`pid ${holderPid}`);
+        expect(readFileSync(join(install.home, 'config.json'), 'utf-8')).toBe(before);
+        expect(existsSync(join(install.dataDir, 'PG_VERSION'))).toBe(false);
+        expect(livePostmasterPid(install.dataDir)).toBeNull();
+        expect(lockHolderPid(install)).toBe(holderPid);
+      } finally {
+        await holder.kill();
+      }
+    }, 120_000);
+
+    it('a start lock left by a process that died: the next `up` takes it over and starts', async () => {
+      const install = await newInstall('lock-dead');
+      writeInstallConfig(install);
+      const holder = holdStartLock(install);
+      const holderPid = await holder.held;
+      await holder.kill();
+      // Killed outright: the file still names it.
+      expect(lockHolderPid(install)).toBe(holderPid);
+
+      const run = await runUp(install, {
+        until: async () => {
+          const pw = configPassword(install);
+          return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
+        },
+      });
+
+      expect(run.reached, run.output).toBe(true);
+      expect(run.output).toContain(
+        `Took over the start lock left by \`nodal-agents fixture\` (pid ${holderPid}`,
+      );
+      // And the start released it on its way out.
+      expect(lockHolderPid(install)).toBeNull();
+    }, 300_000);
+
+    it('`init --force` on an install that has its database keeps the password: the next start opens it', async () => {
+      const install = await newInstall('init-force');
+      writeInstallConfig(install);
+      const first = await runUp(install, {
+        until: async () => {
+          const pw = configPassword(install);
+          return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
+        },
+      });
+      expect(first.reached, first.output).toBe(true);
+      const password = configPassword(install)!;
+
+      const init = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', 'src/index.ts', 'init', '--force', '--non-interactive'],
+        { cwd: cliDir, env: installEnv(install), encoding: 'utf-8', windowsHide: true },
+      );
+      expect(init.status, `${init.stdout}${init.stderr}`).toBe(0);
+      expect(configPassword(install)).toBe(password);
+
+      // `init` wrote its default settings (ports 3000/3001/25432, LAN): this
+      // install's own ports go back, as its owner would set them. The password
+      // is not touched.
+      const file = join(install.home, 'config.json');
+      const written = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
+      delete written['auth'];
+      writeFileSync(file, JSON.stringify({ ...written, ports: install.ports, bind: 'loopback' }));
+
+      const next = await runUp(install, {
+        until: async () => (await login(install.ports.postgres, password)) === 'in',
+      });
+      expect(next.reached, next.output).toBe(true);
+      expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
+      expect(configPassword(install)).toBe(password);
+    }, 400_000);
   },
 );
+
+/**
+ * A process that takes this install's start lock with the real OS probes and
+ * keeps it. `held` gives its pid once taken; `kill` ends it outright, so that
+ * nothing releases the file.
+ */
+function holdStartLock(install: Install): { held: Promise<number>; kill: () => Promise<void> } {
+  const child = spawn(process.execPath, ['--import', 'tsx', lockFixture, install.home, 'hold'], {
+    cwd: cliDir,
+    env: installEnv(install),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let output = '';
+  child.stderr.on('data', (b: Buffer) => (output += b.toString()));
+  const exited = new Promise<void>((r) => child.once('exit', () => r()));
+  const held = new Promise<number>((resolve, reject) => {
+    child.stdout.on('data', (b: Buffer) => {
+      output += b.toString();
+      const m = /HELD (\d+)/.exec(output);
+      if (m) resolve(Number(m[1]));
+    });
+    void exited.then(() => reject(new Error(`the lock holder ended first: ${output}`)));
+  });
+  return {
+    held,
+    kill: async () => {
+      killTree(child.pid);
+      await exited;
+      expect(isPidAlive(child.pid!)).toBe(false);
+    },
+  };
+}
 
 /**
  * Start the install's cluster again, in this process, with the password

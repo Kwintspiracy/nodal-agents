@@ -15,6 +15,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as BinariesModule from '../lib/embedded-postgres-binaries.ts';
 import type * as ConfigModule from '../lib/config.ts';
 
+// ── Un dossier Nodal et un profil à part (#1251) ─────────────────────────────
+//
+// Une installation saine passe le contrôle des binaires, puis `up` ouvre son
+// dossier et y prend le verrou de démarrage AVANT de lire la config : sans ceci,
+// ces deux gestes visaient le `~/.nodalai` et le registre de la machine qui
+// lance la suite. Posé avant le chargement de config.ts, qui lit le dossier une
+// fois.
+await vi.hoisted(async () => {
+  const { mkdtempSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'nodal-up-preflight-'));
+  mkdirSync(join(root, 'user'));
+  process.env['NODALAI_HOME'] = join(root, 'home');
+  process.env['USERPROFILE'] = join(root, 'user');
+  process.env['HOME'] = join(root, 'user');
+});
+
 // ── Mocks (hissés avant les imports) ─────────────────────────────────────────
 
 vi.mock('../lib/embedded-postgres-binaries.ts', async (importOriginal) => {

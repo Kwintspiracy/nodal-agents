@@ -148,7 +148,7 @@ export interface OwnershipInput {
  * refuse. Measured: a foreign process created 30 s after the claimed start was
  * accepted as ours.
  */
-const START_TIME_TOLERANCE_MS = 2_000;
+export const START_TIME_TOLERANCE_MS = 2_000;
 
 /**
  * What the evidence says about the pid a lockfile claims — THREE values, never
