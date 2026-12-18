@@ -1,0 +1,95 @@
+---
+title: Sandbox
+description: What Nodal's sandbox confines when an agent runs a command, on which systems, and what it does not stop.
+---
+
+When the sandbox is on, each command an agent runs through Nodal goes into a
+container of its own, and the operating system keeps what that command does
+inside it. The approval gate decides **whether** a command runs; the sandbox
+bounds **what it can do** once it runs.
+
+The state is shown in **Settings → Safety → Sandbox**, with a switch per
+workspace. Every command result says which way it ran: `sandbox.confined:
+true` with the folders it could write, or `sandbox.confined: false` with the
+reason.
+
+## Which commands go through it
+
+The commands Nodal runs for its own agents: `run_command`, `run_skill_script`,
+and the proof commands of `declare_verification`. An agent on another runtime
+(Claude Code, Codex, Gemini CLI…) runs its commands with that program's own
+tools, outside Nodal's sandbox; the Sandbox screen names those agents.
+
+## What it confines
+
+**Writes.** A command writes only in the agent's folders, the folders you
+allow, the workspace's shared folder, and a temporary folder of its own. A
+write anywhere else is refused, and the result lists it under
+`sandbox.refusedWrites`.
+
+**Reads.** A command reads your files as you can, except Nodal's data
+folder (its keys, its settings, its database files), which it cannot read.
+
+**Network.**
+
+- The internet is reached over HTTP and HTTPS only, through a proxy Nodal
+  runs on this computer. Nodal names it to every command in `HTTP_PROXY` and
+  `HTTPS_PROXY`, which curl, git, npm, pip and Node read. A direct connection
+  to the internet is refused.
+- This computer stays open to the command, directly, over any protocol: a
+  local tool (ComfyUI, Ollama), a development server, a database.
+- A server a command starts is reached by the later commands of the same run.
+
+## The price of an open computer
+
+A confined command talks to everything that listens on this computer, Nodal's
+own ports included. That is what lets an agent use your local tools; it is
+also what a command could misuse. What protects Nodal itself is not a network
+wall but proof: the runner's API serves no request without the install's key,
+the dashboard none without the session it issued, and the database none
+without its own password. All three live in Nodal's data folder, which no
+confined command can read. A local service of yours that asks for no password is open
+to a confined command, as it is to any program on this computer.
+
+## When it is available
+
+| System                        | Sandbox                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Windows 11, recent builds     | Yes: a Windows container (Microsoft MXC, the tier it calls `base-container`), no administrator rights needed |
+| Windows Server, older Windows | Unavailable: Windows does not offer the container tier Nodal accepts                                         |
+| macOS, Linux                  | Not yet                                                                                                      |
+
+Before it says **available**, Nodal checks on this machine, from inside a real
+container, each thing the sandbox promises: that a command runs, that the
+proxy answers, that a direct connection to the internet is refused, that
+Nodal's key files cannot be read, and that Nodal's database does not open
+with a password anyone could know. If one of them fails, the sandbox is
+**unavailable**, the screen says which, and commands run without confinement:
+each result then says `sandbox.confined: false` with the reason, and the
+dashboard shows a banner.
+
+## What it does not stop
+
+The Sandbox screen lists these limits by name, and the agent is told them:
+
+- **This computer is open** (`SANDBOX_NETWORK_LOCAL_OPEN`): see above.
+- **The internet goes through the proxy only**
+  (`SANDBOX_NETWORK_INTERNET_PROXY_ONLY`): a program that ignores
+  `HTTP_PROXY`, or a protocol other than HTTP (ssh, a raw TCP or UDP client),
+  has no route to the internet. Windows PowerShell 5.1 web cmdlets
+  (`Invoke-WebRequest`, `Invoke-RestMethod`) ignore the variable: pass
+  `-Proxy $env:HTTPS_PROXY`.
+- **A server stays within its run** (`SANDBOX_NETWORK_SERVER_SAME_JOB`): a
+  server a command starts is reached by the same run only, not by another run
+  and not by your browser. Windows lets nothing outside a container connect to
+  a listener inside it. To open a development server in your browser, turn the
+  sandbox off for that workspace.
+- **A new file in Nodal's data folder** (`SANDBOX_DATA_DIR_NEW_CHILD`): the
+  folder is refused entry by entry, computed when a container opens. A file
+  created there while a container runs is refused from the next one on. The
+  names of the folder's entries can be seen, not their content.
+
+## Related
+
+- [Shell commands](/docs/guides/shell-commands): the approval gate, and what
+  Nodal reads in a command before it runs.
