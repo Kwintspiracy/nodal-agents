@@ -420,8 +420,7 @@ export async function planInstallPorts(
     }
     if (ghostPorts.has(port)) continue;
     const probed: Array<{ address: LoopbackAddress; state: LoopbackAddressState }> = [];
-    for (const address of unrequiredLoopbackAddresses(name))
-      probed.push({ address, state: await probeLoopbackAddress(address, port) });
+    for (const address of unrequiredLoopbackAddresses(name)) void address;
     seen.push(...strangersSeenOn(name, port, await listenersOnPort(port), probed));
   }
   return { foreign, moves, seen };
