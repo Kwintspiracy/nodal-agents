@@ -266,15 +266,19 @@ export class NodalHomeNotPrivateError extends Error {
   constructor(cause: PrivateFolderError) {
     super(
       `${cause.code}: ${cause.message}\n` +
-        (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-          ? (cause.phase === 'setting'
+        (cause.code === 'PRIVATE_FOLDER_NOT_PRIVATE'
+          ? 'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
+            PRIVATE_FOLDER_ADVICE
+          : // Nodal could not read or set the permissions: nothing is said of
+            // the folder, and moving it would change nothing.
+            (cause.phase === 'setting'
               ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
               : 'Nodal did not start: it does not run from a folder it could not check.\n') +
-            'Try again once the machine is less busy. If every start stops here, check that ' +
-            'the tool named above starts and answers in a terminal: Nodal reads the ' +
-            "folder's permissions with it."
-          : 'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
-            PRIVATE_FOLDER_ADVICE),
+            (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+              ? 'Try again once the machine is less busy. '
+              : 'What the tool answered is quoted above. ') +
+            'If every start stops here, check that the tool named above starts and answers ' +
+            "in a terminal: Nodal reads and sets the folder's permissions with it."),
       { cause },
     );
     this.name = 'NodalHomeNotPrivateError';

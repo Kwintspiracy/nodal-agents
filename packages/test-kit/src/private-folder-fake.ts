@@ -33,13 +33,19 @@ import { mkdirSync } from 'node:fs';
  */
 export interface PrivacyAnswer {
   refusal: string | null;
-  code?: 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT';
+  code?:
+    | 'PRIVATE_FOLDER_NOT_PRIVATE'
+    | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+    | 'PRIVATE_FOLDER_TOOL_FAILED';
 }
 
 /** The parts of the real module the fake replaces, and the error it throws. */
 interface PrivateFolderModuleLike {
   readonly PrivateFolderError: new (
-    code: 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT',
+    code:
+      | 'PRIVATE_FOLDER_NOT_PRIVATE'
+      | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+      | 'PRIVATE_FOLDER_TOOL_FAILED',
     folder: string,
     reason: string,
   ) => Error;

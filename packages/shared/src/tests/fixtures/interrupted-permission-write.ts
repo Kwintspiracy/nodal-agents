@@ -4,21 +4,21 @@
 // replaces those two functions by pass-through spies (`vi.mock`) and hands them
 // here.
 //
-// Windows: the reading before and the reading after are the real tool. The call
-// that sets the permissions (the one that names the folder to set) is the real
-// tool too, but:
-//   - `fail`: run with the list of files emptied, so the folder really is set
-//     and its files are not, then stopped as a failed tool stops (an error with
-//     its stderr);
-//   - `skip`: run with the list of files emptied, and its answer returned: the
-//     reading after finds the files as they were;
-//   - `hang`: run with a 1 ms bound, so the real tool really is cut and Node
-//     answers ETIMEDOUT, as it does past the product's own bound. The cut may
-//     come before the script sets anything (the bound covers the start of
-//     PowerShell too): what it proves is what the call that sets the
-//     permissions gives when it does not answer within its bound, not a write
-//     cut halfway. A write stopped after the folder is set is proven by `fail`
-//     and `skip` only.
+// Windows: the readings (before, of the list file's folder, after) are the
+// real PowerShell. The write is icacls.exe: the folder's list by `/restore`
+// (run on the folder's parent), then each secret file by `/reset`. The
+// folder's `/restore` is the real tool, but:
+//   - `fail`: the first `/reset` of a file of the folder is not run, and
+//     stops as a failed tool stops (an error with its stderr): the folder
+//     really is set and its files are not;
+//   - `skip`: every `/reset` of a file of the folder is not run, and answers
+//     as if it had been: the reading after finds the files as they were;
+//   - `hang`: the folder's `/restore` runs with a 1 ms bound, so the real tool
+//     really is cut and Node answers ETIMEDOUT, as it does past the product's
+//     own bound. The cut may come before the tool sets anything: what it
+//     proves is what the call that sets the permissions gives when it does not
+//     answer within its bound, not a write cut halfway. A write stopped after
+//     the folder is set is proven by `fail` and `skip` only.
 // POSIX: the folder's chmod is the real one; the first chmod of a file inside
 // it throws (`fail`) or does nothing (`skip`). POSIX runs no tool: no `hang`.
 
@@ -52,18 +52,18 @@ export function interruptPermissionWrite(
     args: readonly string[],
     options: { env?: NodeJS.ProcessEnv; timeout?: number },
   ) => {
-    if (options?.env?.['NODAL_PRIVATE_FOLDER'] !== folder) {
-      return realExec(file, args, options as never);
+    const isIcacls = /(^|[\\/])icacls\.exe$/i.test(file);
+    const target = resolve(args[0] ?? '');
+    const restoresFolder = isIcacls && args[1] === '/restore' && target === dirname(folder);
+    const resetsAFile = isIcacls && args[1] === '/reset' && dirname(target) === folder;
+    if (restoresFolder) {
+      return realExec(file, args, (how === 'hang' ? { ...options, timeout: 1 } : options) as never);
     }
-    if (how === 'hang') return realExec(file, args, { ...options, timeout: 1 } as never);
-    const answer = realExec(file, args, {
-      ...options,
-      env: { ...options.env, NODAL_PRIVATE_RESET: '' },
-    } as never);
-    if (how === 'skip') return answer;
+    if (!resetsAFile || how === 'hang') return realExec(file, args, options as never);
+    if (how === 'skip') return `processed file: ${target}\r\nSuccessfully processed 1 files`;
     throw Object.assign(new Error(`Command failed: ${file}`), {
-      status: 1,
-      stderr: 'Exception calling "SetAccessControl": stopped by the test after the folder',
+      status: 5,
+      stderr: `${target}: stopped by the test after the folder`,
     });
   }) as ExecFileSyncFn);
 

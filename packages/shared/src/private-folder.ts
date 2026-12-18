@@ -32,25 +32,47 @@
 // ÉCRIRE LES DROITS, seulement quand il le faut, et jamais sur ce qui n'est pas
 // à ce compte : on lit d'abord (propriétaire et listes), on refuse un dossier ou
 // un fichier d'un autre compte sans rien y changer, puis on écrit les listes
-// voulues (Windows : un appel, la liste exacte du dossier posée d'un coup, pas
-// retirée puis remise, puis celle de chaque fichier secret ; POSIX : un chmod
-// par chemin). Ce qui a changé est rendu, avec ce qu'il y avait ; un refus venu
-// après le début de l'écriture dit ce qui était en train de changer.
+// voulues (Windows : la liste exacte du dossier posée d'un coup par icacls.exe,
+// pas retirée puis remise, puis chaque fichier secret rendu à ce qu'il hérite ;
+// POSIX : un chmod par chemin). Ce qui a changé est rendu, avec ce qu'il y
+// avait ; un refus venu après le début de l'écriture dit ce qui était en train
+// de changer.
+//
+// LES OUTILS, sous Windows : le compte par whoami.exe, les listes par Get-Acl
+// (Windows PowerShell 5.1), l'écriture par icacls.exe, tous par leur chemin
+// complet (windows-system-tools.ts). Aucun appel de méthode .NET : une machine
+// gérée peut imposer à PowerShell le mode de langage contraint, qui les refuse
+// (mesuré sur CI Windows, #1217) ; ces trois outils y répondent pareil.
 //
 // Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
-// 0,8 s froid ; une écriture, un second PowerShell, plus une passe sur tout ce
-// que le dossier contient (2,1 s pour 20 000 fichiers). Un dossier est lu UNE
-// fois par processus (`knownPrivate`, plus bas) : un démarrage le lit trois fois,
-// une par processus qui l'ouvre (`up`, le runner, le tableau de bord).
+// 0,8 s froid ; une écriture, une lecture de plus (le dossier où s'écrit la
+// liste), un icacls.exe par chemin, une passe sur tout ce que le dossier
+// contient (1,0 à 1,1 s pour 20 000 fichiers sur CI Windows), puis la lecture
+// d'après. Un dossier est lu UNE fois par processus (`knownPrivate`, plus bas) :
+// un démarrage le lit trois fois, une par processus qui l'ouvre (`up`, le
+// runner, le tableau de bord).
 //
-// Chaque outil a une borne (`SYSTEM_TOOL_TIMEOUT_MS`) ; la dépasser est une
-// erreur à part (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse
-// prise pour un oui. Une ouverture entière dure donc au plus deux bornes.
+// Une borne par phase (`SYSTEM_TOOL_TIMEOUT_MS`), la lecture, puis l'écriture
+// avec sa relecture ; la dépasser est une erreur à part
+// (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un
+// oui. Une ouverture entière dure donc au plus deux bornes. Un outil qui échoue
+// est une autre erreur (`PRIVATE_FOLDER_TOOL_FAILED`) : Nodal n'a pas pu lire
+// ou poser les droits, ce qui ne dit rien du dossier.
 
-import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { resolve, win32 } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve, win32 } from 'node:path';
 import { windowsPowerShellArgs, windowsPowerShellPath } from './windows-powershell';
+import { systemToolPath } from './windows-system-tools';
 
 /**
  * How long a system tool may run before its call is abandoned, in ms: one
@@ -73,9 +95,18 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
   toolTimeoutMs = ms ?? SYSTEM_TOOL_TIMEOUT_MS;
 }
 
-export type PrivateFolderErrorCode = 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT';
+/**
+ * Why a folder is refused: it is not private (the folder's fault: another
+ * owner, another account let in, a disk that keeps no per-user permissions),
+ * or Nodal could not read or set its permissions (a tool past its bound, a
+ * tool that failed), which says nothing of the folder.
+ */
+export type PrivateFolderErrorCode =
+  | 'PRIVATE_FOLDER_NOT_PRIVATE'
+  | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+  | 'PRIVATE_FOLDER_TOOL_FAILED';
 
-/** Whether a tool past its bound was reading the permissions, or setting them. */
+/** Whether a tool that failed or ran past its bound was reading the permissions, or setting them. */
 export type PrivateFolderPhase = 'checking' | 'setting';
 
 /** A folder that is not, or could not be made, private to the account running Nodal. */
@@ -92,7 +123,7 @@ export class PrivateFolderError extends Error {
     phase: PrivateFolderPhase = 'checking',
   ) {
     super(
-      code !== 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+      code === 'PRIVATE_FOLDER_NOT_PRIVATE'
         ? `The folder ${folder} is not private to the account running Nodal: ${reason}.`
         : phase === 'setting'
           ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
@@ -132,31 +163,48 @@ export function describePrivacyChange(change: PrivacyChange): string {
 
 const HOST_IS_WINDOWS = process.platform === 'win32';
 
-/** Run a system tool, bounded. A run past the bound is its own error. */
+/** The bound of a phase, in words. */
+function boundText(): string {
+  return toolTimeoutMs >= 1000 ? `${toolTimeoutMs / 1000} s` : `${toolTimeoutMs} ms`;
+}
+
+/**
+ * Run a system tool before `deadline` (the end of its phase's bound). A run
+ * past it is `PRIVATE_FOLDER_TOOL_TIMEOUT`; a tool that fails (does not start,
+ * exits with an error) is `PRIVATE_FOLDER_TOOL_FAILED`, with what it said,
+ * quoted as data.
+ */
 function runTool(
   folder: string,
   file: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   doing: string,
+  deadline: number,
 ): string {
+  const tool = win32.basename(file);
+  const timeout = deadline - Date.now();
+  const late = new PrivateFolderError(
+    'PRIVATE_FOLDER_TOOL_TIMEOUT',
+    folder,
+    `${tool} did not answer within ${boundText()} while ${doing}`,
+  );
+  if (timeout <= 0) throw late;
   try {
     return execFileSync(file, args, {
       encoding: 'utf-8',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: toolTimeoutMs,
+      timeout,
       env,
     });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
-      throw new PrivateFolderError(
-        'PRIVATE_FOLDER_TOOL_TIMEOUT',
-        folder,
-        `${win32.basename(file)} did not answer within ${toolTimeoutMs >= 1000 ? `${toolTimeoutMs / 1000} s` : `${toolTimeoutMs} ms`} while ${doing}`,
-      );
-    }
-    throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ETIMEDOUT') throw late;
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_TOOL_FAILED',
+      folder,
+      `${tool} failed while ${doing}: ${toolOutput(err)}`,
+    );
   }
 }
 
@@ -323,46 +371,29 @@ export interface Reading {
 }
 
 /**
- * PowerShell lines that print this account's SID, then one line per path in
- * NODAL_PRIVATE_PATHS: its SDDL, or `-` when nothing is there. Paths travel in
- * the environment: nothing in them is parsed as a command.
+ * The reader, one Windows PowerShell call: this account as whoami.exe prints
+ * it (`"host\name","S-1-…"`), then one line per path in NODAL_PRIVATE_PATHS:
+ * its SDDL, or `-` when nothing is there. Paths and the tool travel in the
+ * environment: nothing in them is parsed as a command. No .NET method call:
+ * the constrained language mode refuses them, and whoami.exe and Get-Acl
+ * answer the same in both modes (measured, #1217).
+ *
+ * `$ErrorActionPreference = 'Stop'` is this reader's own: a cmdlet's
+ * non-terminating error (a Get-Acl that cannot read) fails the whole read
+ * instead of leaving a line out. whoami.exe is a program, not a cmdlet: its
+ * exit code is checked.
  */
-const READ_LINES = [
-  '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+const READ_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$me = & $env:NODAL_WHOAMI /user /fo csv /nh; if ($LASTEXITCODE -ne 0) { throw ('whoami.exe exited with code ' + $LASTEXITCODE + ': ' + $me) }; $me",
   'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { "-" } }',
-];
-
-function powershell(
-  folder: string,
-  lines: readonly string[],
-  env: Record<string, string>,
-  doing: string,
-): string[] {
-  const out = runTool(
-    folder,
-    // The program, its arguments and the module path pinned first come from
-    // windows-powershell.ts, like every PowerShell Nodal runs. What is this
-    // reader's own: `$ErrorActionPreference = 'Stop'`, so that a cmdlet's
-    // non-terminating error (a Get-Acl that cannot read) fails the whole read
-    // instead of leaving a line out; the process-table reads judge their output
-    // themselves and do not need it.
-    windowsPowerShellPath(),
-    windowsPowerShellArgs(["$ErrorActionPreference = 'Stop'", ...lines].join('; ')),
-    { ...process.env, ...env },
-    doing,
-  );
-  return out.trim().split(/\r?\n/);
-}
+].join('; ');
 
 /** Turn the reader's lines into a Reading. */
 function windowsReading(files: readonly string[], lines: readonly string[]): Reading {
-  const [sid, folder, ...rest] = lines;
-  if (
-    sid === undefined ||
-    !/^S-1-[0-9-]+$/.test(sid.trim()) ||
-    folder === undefined ||
-    folder === '-'
-  ) {
+  const [account, folder, ...rest] = lines;
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(account ?? '')?.[1];
+  if (sid === undefined || folder === undefined || folder === '-') {
     throw new Error(`the permissions reader answered: ${lines.join(' | ') || 'nothing'}`);
   }
   const seen = new Map<string, Seen>();
@@ -370,17 +401,25 @@ function windowsReading(files: readonly string[], lines: readonly string[]): Rea
     const line = rest[i];
     if (line !== undefined && line !== '-') seen.set(f, { sddl: line.trim() });
   });
-  return { me: sid.trim(), folder: { sddl: folder.trim() }, files: seen };
+  return { me: sid, folder: { sddl: folder.trim() }, files: seen };
 }
 
-function readWindows(dir: string, files: readonly string[]): Reading {
-  const lines = powershell(
+function readWindows(dir: string, files: readonly string[], deadline: number): Reading {
+  const out = runTool(
     dir,
-    READ_LINES,
-    { NODAL_PRIVATE_PATHS: [dir, ...files].join('\n') },
+    // The program, its arguments and the module path pinned first come from
+    // windows-powershell.ts, like every PowerShell Nodal runs.
+    windowsPowerShellPath(),
+    windowsPowerShellArgs(READ_SCRIPT),
+    {
+      ...process.env,
+      NODAL_WHOAMI: systemToolPath('whoami.exe'),
+      NODAL_PRIVATE_PATHS: [dir, ...files].join('\n'),
+    },
     'reading the permissions',
+    deadline,
   );
-  return windowsReading(files, lines);
+  return windowsReading(files, out.trim().split(/\r?\n/));
 }
 
 function readPosix(dir: string, files: readonly string[]): Reading {
@@ -398,14 +437,27 @@ function readPosix(dir: string, files: readonly string[]): Reading {
   };
 }
 
-/** Read `dir` and the files named, or say why it could not be done. */
-function read(dir: string, files: readonly string[]): Reading | { readonly unreadable: string } {
+/**
+ * Read `dir` and the files named, within one bound. What could not be read is
+ * `PRIVATE_FOLDER_TOOL_FAILED` (or `_TOOL_TIMEOUT`): Nodal could not check,
+ * which is never "not private", nor a yes.
+ */
+function read(dir: string, files: readonly string[], deadline: number): Reading {
   try {
-    return HOST_IS_WINDOWS ? readWindows(dir, files) : readPosix(dir, files);
+    return HOST_IS_WINDOWS ? readWindows(dir, files, deadline) : readPosix(dir, files);
   } catch (err) {
     if (err instanceof PrivateFolderError) throw err;
-    return { unreadable: `its permissions could not be read (${toolOutput(err)})` };
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_TOOL_FAILED',
+      dir,
+      `its permissions could not be read: ${toolOutput(err)}`,
+    );
   }
+}
+
+/** The end of a phase's bound, starting now. */
+function boundFromNow(): number {
+  return Date.now() + toolTimeoutMs;
 }
 
 // ─── What to do about it ─────────────────────────────────────────────────────
@@ -472,15 +524,17 @@ function faultOf(dir: string, reading: Reading): string | null {
 }
 
 /**
- * Write the permissions of `change` (paths of `reading`), then read them again.
+ * Write the permissions of `change` (paths of `reading`), then read them again,
+ * all before `deadline` (one bound for the phase).
  *
- * Windows, in one PowerShell call: the folder's exact list set in one go
- * (`SetAccessControl` with the whole descriptor, nothing removed then added
- * back), then each secret file set back to what it inherits from the folder.
- * Inside the folder's own `SetAccessControl`, Windows passes the new list on to
- * what the folder holds first and sets the folder's own list last (measured on
- * 20,000 files: a call cut short leaves the folder's own list as it was), so a
- * pass cut short is seen as not private, and done again, at the next opening.
+ * Windows, with icacls.exe: the folder's exact list set in one go (`/restore`
+ * of a list file, the whole list, protection included, nothing removed then
+ * added back: `setFolderList`), then each secret file set back to what it
+ * inherits from the folder (`/reset`). Inside the folder's own call, Windows
+ * passes the new list on to what the folder holds first and sets the folder's
+ * own list last (measured on 20,000 files, for icacls and for .NET alike: a
+ * call cut short leaves the folder's own list as it was), so a pass cut short
+ * is seen as not private, and done again, at the next opening.
  *
  * POSIX: one `chmod` per path, the folder first.
  *
@@ -497,29 +551,77 @@ function writeAndRead(
   files: readonly string[],
   reading: Reading,
   change: readonly string[],
+  deadline: number,
 ): Reading {
   if (HOST_IS_WINDOWS) {
-    const sid = String(reading.me);
-    const resetFiles = change.filter((p) => p !== dir);
-    const lines = powershell(
-      dir,
-      [
-        'if ($env:NODAL_PRIVATE_ACL) { $a = [System.Security.AccessControl.DirectorySecurity]::new(); $a.SetSecurityDescriptorSddlForm($env:NODAL_PRIVATE_ACL, "Access"); [System.IO.DirectoryInfo]::new($env:NODAL_PRIVATE_FOLDER).SetAccessControl($a) }',
-        'foreach ($f in ($env:NODAL_PRIVATE_RESET -split "`n")) { if ($f) { $s = [System.Security.AccessControl.FileSecurity]::new(); $s.SetSecurityDescriptorSddlForm("D:AI", "Access"); [System.IO.FileInfo]::new($f).SetAccessControl($s) } }',
-        ...READ_LINES,
-      ],
-      {
-        NODAL_PRIVATE_FOLDER: dir,
-        NODAL_PRIVATE_ACL: change.includes(dir) ? privateFolderSddl(sid) : '',
-        NODAL_PRIVATE_RESET: resetFiles.join('\n'),
-        NODAL_PRIVATE_PATHS: [dir, ...files].join('\n'),
-      },
-      'setting the permissions',
-    );
-    return windowsReading(files, lines);
+    const icacls = systemToolPath('icacls.exe');
+    if (change.includes(dir)) setFolderList(dir, privateFolderSddl(String(reading.me)), deadline);
+    for (const file of change) {
+      if (file === dir) continue;
+      runTool(dir, icacls, [file, '/reset'], process.env, 'setting the permissions', deadline);
+    }
+    return readWindows(dir, files, deadline);
   }
   for (const p of change) chmodSync(p, p === dir ? 0o700 : 0o600);
   return readPosix(dir, files);
+}
+
+/**
+ * Set `dir`'s list to exactly `sddl`: icacls.exe `/restore`, run on the
+ * folder's parent, reads the name and the list from a file.
+ *
+ * WHERE THAT FILE IS WRITTEN: in a new folder of the temporary directory,
+ * which must itself be private, read like any folder before the file is
+ * written: a list file another account could change between its writing and
+ * icacls's reading would set that account's list on the parent's contents.
+ * A new folder takes its list from its parent when it is created, so a new
+ * folder found private was never open to another account. The file is
+ * created exclusively, holds no secret (a SID and a list), and the folder is
+ * removed on every path; a removal that fails after a successful write is a
+ * refusal, said with the folder's path.
+ */
+function setFolderList(dir: string, sddl: string, deadline: number): void {
+  const scratch = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
+  let failure: unknown = null;
+  try {
+    const where = read(scratch, [], deadline);
+    const fault = faultOf(scratch, where);
+    if (fault !== null) {
+      throw new PrivateFolderError(
+        'PRIVATE_FOLDER_TOOL_FAILED',
+        dir,
+        `the temporary folder ${scratch}, where Nodal writes the list it gives icacls.exe, ` +
+          `is not private to the account running Nodal: ${fault}`,
+      );
+    }
+    const list = join(scratch, 'list.txt');
+    writeFileSync(list, Buffer.from(`${win32.basename(dir)}\r\n${sddl}\r\n`, 'utf16le'), {
+      flag: 'wx',
+    });
+    runTool(
+      dir,
+      systemToolPath('icacls.exe'),
+      [win32.dirname(dir), '/restore', list],
+      process.env,
+      'setting the permissions',
+      deadline,
+    );
+  } catch (err) {
+    failure = err;
+  }
+  try {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (err) {
+    if (failure === null) {
+      throw new PrivateFolderError(
+        'PRIVATE_FOLDER_TOOL_FAILED',
+        dir,
+        `the temporary folder ${scratch}, where Nodal wrote the list it gave icacls.exe, ` +
+          `could not be removed: ${toolOutput(err)}`,
+      );
+    }
+  }
+  if (failure !== null) throw failure;
 }
 
 /**
@@ -591,8 +693,7 @@ export function assertPrivateFolder(dir: string, files: readonly string[] = []):
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
   if (alreadyPrivate(key, named)) return;
-  const reading = read(key, named);
-  const fault = 'unreadable' in reading ? reading.unreadable : faultOf(key, reading);
+  const fault = faultOf(key, read(key, named, boundFromNow()));
   if (fault !== null) throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, fault);
   rememberPrivate(key, named);
 }
@@ -614,9 +715,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
   const named = files.map((f) => resolve(f));
   mkdirSync(key, { recursive: true, mode: 0o700 });
   if (alreadyPrivate(key, named)) return [];
-  const before = read(key, named);
-  if ('unreadable' in before)
-    throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, before.unreadable);
+  const before = read(key, named, boundFromNow());
   const plan = planPrivacy(key, before);
   if ('refuse' in plan) {
     throw new PrivateFolderError(
@@ -634,15 +733,18 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
   const unfinished = unfinishedChange(key, before, plan.change);
   let after: Reading;
   try {
-    after = writeAndRead(key, named, before, plan.change);
+    after = writeAndRead(key, named, before, plan.change, boundFromNow());
   } catch (err) {
+    // A tool past its bound, a tool that failed (icacls.exe, or chmod on
+    // POSIX): Nodal could not set the permissions, which says nothing of the
+    // folder. Only the reading after the write judges the folder.
     if (err instanceof PrivateFolderError) {
       throw new PrivateFolderError(err.code, dir, `${err.reason}. ${unfinished}`, 'setting');
     }
     throw new PrivateFolderError(
-      'PRIVATE_FOLDER_NOT_PRIVATE',
+      'PRIVATE_FOLDER_TOOL_FAILED',
       dir,
-      `${plan.why}; setting its permissions failed (${toolOutput(err)}). ${unfinished}`,
+      `${plan.why}; setting its permissions failed: ${toolOutput(err)}. ${unfinished}`,
       'setting',
     );
   }

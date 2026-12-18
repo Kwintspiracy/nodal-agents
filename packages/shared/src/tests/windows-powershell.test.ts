@@ -16,7 +16,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { birthMark, birthMarkSync } from '../owned-lock';
@@ -26,6 +26,7 @@ import {
   windowsPowerShellArgs,
   windowsPowerShellPath,
 } from '../windows-powershell';
+import { systemToolPath } from '../windows-system-tools';
 
 const PID = 4242;
 const BIRTH_SCRIPT = `[System.Diagnostics.Process]::GetProcessById(${PID}).StartTime.ToFileTimeUtc()`;
@@ -68,26 +69,41 @@ describe('the start lock and the permission reader run the system Windows PowerS
   });
 
   it.skipIf(process.platform !== 'win32')(
-    "Windows: the permission reader and writer: every call runs the system's Windows PowerShell by its full path, the pin first",
+    'Windows: the permission reader and writer: every call runs a system tool by its full path, PowerShell with the pin first',
     () => {
-      const dir = mkdtempSync(join(tmpdir(), 'nodal-ps-program-'));
+      const parent = mkdtempSync(join(tmpdir(), 'nodal-ps-program-'));
+      const dir = join(parent, 'home');
       try {
+        mkdirSync(dir);
+        // Open to Users, so that the write is needed too.
+        execFileSync(systemToolPath('icacls.exe'), [dir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        vi.mocked(execFileSync).mockClear();
         _forgetPrivateFoldersForTests();
         makeFolderPrivate(dir);
         const calls = vi.mocked(execFileSync).mock.calls;
-        // At least the reading; a new folder under the temporary folder may
-        // also need the write, which is a second call of the same program.
-        expect(calls.length).toBeGreaterThan(0);
-        for (const [file, args] of calls) {
-          expect(file).toBe(windowsPowerShellPath());
+        const programs = calls.map((c) => c[0]);
+        // The reading, the list file's folder, the write, the reading after.
+        expect(programs).toEqual([
+          windowsPowerShellPath(),
+          windowsPowerShellPath(),
+          systemToolPath('icacls.exe'),
+          windowsPowerShellPath(),
+        ]);
+        for (const [file, args, options] of calls) {
+          if (file !== windowsPowerShellPath()) continue;
           const given = args as readonly string[];
           expect(given.slice(0, 3)).toEqual(windowsPowerShellArgs('').slice(0, 3));
           expect(given[3]?.startsWith(PIN_SYSTEM_MODULES)).toBe(true);
-          expect(given).toHaveLength(4);
+          expect((options as { env?: NodeJS.ProcessEnv }).env?.['NODAL_WHOAMI']).toBe(
+            systemToolPath('whoami.exe'),
+          );
         }
       } finally {
         _forgetPrivateFoldersForTests();
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(parent, { recursive: true, force: true });
       }
     },
   );

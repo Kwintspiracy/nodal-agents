@@ -385,10 +385,20 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
         process.env['SystemRoot'] = before;
       }
       expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
-      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
-      expect((err as Error).message).toContain('its permissions could not be read');
+      // Nodal could not check: said as such, the tool's answer quoted, never
+      // "not private" nor "move the folder".
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
+      expect((err as Error).message).toContain(`Could not check that the folder ${dir} is private`);
+      expect((err as Error).message).toContain(
+        'powershell.exe failed while reading the permissions',
+      );
       expect((err as Error).message).toContain('ENOENT');
-      expect((err as Error).message).toContain(dir);
+      expect((err as Error).message).toContain(
+        'Nodal did not start: it does not run from a folder it could not check.',
+      );
+      expect((err as Error).message).toContain('What the tool answered is quoted above.');
+      expect((err as Error).message).not.toContain('is not private');
+      expect((err as Error).message).not.toContain(PRIVATE_FOLDER_ADVICE);
     },
   );
 
@@ -503,13 +513,22 @@ describe('a change of permissions that does not finish says what it was changing
     expect(message).not.toContain('Could not check');
   }
 
-  it('a write that fails after the folder: the paths, what they were, and the folder already changed', () => {
+  it('a write that fails after the folder: the paths, what they were, the folder already changed, and the tool named, not the folder blamed', () => {
     const { dir, config } = wideHome();
     const err = refusalWith('fail', dir);
-    expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
-    expect(err.message).toContain('setting its permissions failed (');
+    expect(err.code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
+    expect(err.message).toContain(`Could not finish making the folder ${dir} private`);
+    expect(err.message).toContain(
+      process.platform === 'win32'
+        ? 'icacls.exe failed while setting the permissions: '
+        : 'setting its permissions failed: EPERM',
+    );
     expectTheUnfinishedChange(err.message, dir, config);
-    expect(err.message).toContain(PRIVATE_FOLDER_ADVICE);
+    expect(err.message).toContain(
+      'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.',
+    );
+    expect(err.message).not.toContain('is not private');
+    expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
     // Really half done: the folder is private, the config is not yet.
     if (process.platform === 'win32') {
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);

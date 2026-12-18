@@ -11,6 +11,7 @@
     "./rename-with-retry": "./src/rename-with-retry.ts",
     "./private-folder": "./src/private-folder.ts",
     "./windows-powershell": "./src/windows-powershell.ts",
+    "./windows-system-tools": "./src/windows-system-tools.ts",
     "./owned-lock": "./src/owned-lock.ts",
     "./place-then-judge": "./src/place-then-judge.ts",
     "./git-binary": "./src/git-binary.ts",

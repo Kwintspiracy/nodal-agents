@@ -22,7 +22,9 @@
 // proof is the CI run.
 //
 // The last block runs everywhere: one way to spawn PowerShell, and only one:
-// every call runs the system's Windows PowerShell by its full path (#1217).
+// every call runs the system's Windows PowerShell by its full path, and so
+// does every call of the other system tools the product runs this way,
+// whoami.exe and icacls.exe (#1217).
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -148,19 +150,22 @@ describe('one way to run PowerShell @cap:installer-et-demarrer/moteur', () => {
     );
   });
 
-  it("every call runs the system's Windows PowerShell by its full path: no product file spawns it by name", () => {
+  it("every call runs the system's tools by their full path: no product file spawns PowerShell, whoami or icacls by name", () => {
     const repo = resolve(__dirname, '..', '..', '..', '..');
     // Every app and package of the product.
     const roots = ['apps', 'packages']
       .flatMap((top) => readdirSync(join(repo, top)).map((name) => join(repo, top, name, 'src')))
       .filter((root) => existsSync(root));
     expect(roots).toContain(join(repo, 'packages', 'shared', 'src'));
-    // A literal `powershell` / `pwsh` as the program of a spawn call.
+    // A literal `powershell` / `pwsh` / `whoami` / `icacls` as the program of
+    // a spawn call.
     const SPAWN =
-      /\b(?:execa|execaSync|spawn|spawnSync|execFile|execFileSync)\(\s*['"`](?:powershell|pwsh)(?:\.exe)?['"`]/i;
+      /\b(?:execa|execaSync|spawn|spawnSync|execFile|execFileSync)\(\s*['"`](?:powershell|pwsh|whoami|icacls)(?:\.exe)?['"`]/i;
     // The pattern sees a spawn by name, across a line break too.
     expect(SPAWN.test("execFileSync('powershell', windowsBirthArgs(pid), {")).toBe(true);
     expect(SPAWN.test("await execa(\n    'powershell',\n    args,")).toBe(true);
+    expect(SPAWN.test("execFileSync('icacls', [path, '/grant'")).toBe(true);
+    expect(SPAWN.test('execFileSync("whoami.exe", ["/user"]')).toBe(true);
     // What git tracks as source, tests left out — never a list of build folders
     // of our own (test-kit `source-files.test.ts` refuses one).
     const files = roots.flatMap((root) =>

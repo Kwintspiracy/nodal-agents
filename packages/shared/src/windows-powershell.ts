@@ -6,7 +6,8 @@
 // reader (private-folder.ts, synchronous, bounded).
 //
 // WHICH PROGRAM: every call runs the system's Windows PowerShell 5.1 by its
-// full path, under %SystemRoot%.
+// full path, under %SystemRoot% (windows-system-tools.ts, the one definition
+// of a system tool's path).
 //
 // ARGUMENTS: `-NoProfile` (no profile of the person runs), `-NonInteractive`,
 // `-Command`. No `-ExecutionPolicy`: an inline command is not a script file,
@@ -47,14 +48,20 @@
 //   · the profile: `-NoProfile`.
 //   · paths travel in the environment, which Windows keeps in Unicode: a
 //     folder name with accents is read as it is.
-// Left as limits, not closed here: a language lockdown imposed by Group
-// Policy, AppLocker or WDAC (Constrained Language Mode refuses the .NET calls
-// the readers make, so a reader FAILS, loudly; not measured, the
-// `__PSLockdownPolicy` variable has no effect on this Windows), and the
-// console code page of the output (the readers print SIDs, SDDL and numbers,
-// all ASCII; only an error's text can come out with its accents mangled).
+//   · PowerShell's constrained language mode, which a managed machine imposes
+//     by policy: it refuses .NET method calls on all but a few core types
+//     (measured on CI Windows, the mode set for the machine: the permission
+//     reader's `WindowsIdentity` line was refused and every start with it).
+//     The permission reader and writer call none: whoami.exe, Get-Acl and
+//     icacls.exe answer the same in both modes (private-folder.ts), and a CI
+//     Windows job runs their tests in that mode. The CLI's process-table reads
+//     use cmdlets only and pass in it. The start lock's birth marks use .NET
+//     and give no mark in it (#1283, not changed here).
+// Left as a limit: the console code page of the output (the readers print
+// SIDs, SDDL and numbers, all ASCII; only an error's text can come out with
+// its accents mangled).
 
-import { win32 } from 'node:path';
+import { systemToolPath } from './windows-system-tools';
 
 /**
  * The first statement of every script: module discovery limited to the system
@@ -71,13 +78,7 @@ export const PIN_SYSTEM_MODULES = '$env:PSModulePath = "$PSHOME\\Modules"; ';
 export function windowsPowerShellPath(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  return win32.join(
-    env['SystemRoot'] ?? 'C:\\Windows',
-    'System32',
-    'WindowsPowerShell',
-    'v1.0',
-    'powershell.exe',
-  );
+  return systemToolPath('WindowsPowerShell\\v1.0\\powershell.exe', env);
 }
 
 /** The arguments Windows PowerShell is given for `script`, the pin first. */

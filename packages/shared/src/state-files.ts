@@ -154,6 +154,7 @@ export type StateFileErrorCode =
   | 'STATE_FILE_LAST_GOOD_STALE'
   | 'STATE_FILE_NOT_PRIVATE'
   | 'STATE_FILE_TOOL_TIMEOUT'
+  | 'STATE_FILE_TOOL_FAILED'
   | 'STATE_FILE_EXISTS';
 
 /**
@@ -300,7 +301,9 @@ export interface StateFileWriteSeams {
 // that folder, not the ones above it.
 //
 // A system tool that does not answer within its bound is its own error
-// (`STATE_FILE_TOOL_TIMEOUT`).
+// (`STATE_FILE_TOOL_TIMEOUT`), and so is one that fails
+// (`STATE_FILE_TOOL_FAILED`): Nodal could not check, which says nothing of the
+// folder.
 
 /**
  * The state files that carry a secret, where they live: the one list of them.
@@ -319,15 +322,18 @@ export function secretStateFiles(
 
 /** The refusal of a secret write: its folder is not private, or could not be checked. */
 function notPrivate(target: string, err: PrivateFolderError): StateFileError {
-  if (err.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT') {
+  if (err.code !== 'PRIVATE_FOLDER_NOT_PRIVATE') {
+    const late = err.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT';
     return new StateFileError(
-      'STATE_FILE_TOOL_TIMEOUT',
+      late ? 'STATE_FILE_TOOL_TIMEOUT' : 'STATE_FILE_TOOL_FAILED',
       target,
       (err.phase === 'setting'
         ? `Could not finish making the folder of ${target} private: ${err.reason}.\n`
         : `Could not check that the folder of ${target} is private: ${err.reason}.\n`) +
         'Nothing secret was written, and the file on disk is the one that was there before. ' +
-        'Try again; if the machine is busy, once it is not.',
+        (late
+          ? 'Try again; if the machine is busy, once it is not.'
+          : 'If it happens again, check that the tool named above starts and answers in a terminal.'),
     );
   }
   return new StateFileError(
