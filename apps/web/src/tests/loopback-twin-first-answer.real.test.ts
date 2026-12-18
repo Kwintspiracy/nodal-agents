@@ -1,22 +1,33 @@
-// loopback-twin-first-answer.real.test.ts — the REAL dashboard never answers
-// before it holds both loopback addresses of its port, in the three ways it is
-// launched: `next start`, the package's standalone `server.js`, `next dev`.
+// loopback-twin-first-answer.real.test.ts — the REAL dashboard answers no
+// request before it holds both loopback addresses of its port, in the three
+// ways it is launched: `next start`, the package's standalone `server.js`,
+// `next dev`.
 //
 // Next listens on its address BEFORE it calls `register()`, where the dashboard
 // takes the other loopback address (src/instrumentation.ts). So 127.0.0.1
-// accepts connections for a moment while [::1] is not held yet. What this test
-// proves on the real server, launched the way the CLI launches it (same
-// arguments, same PORT and HOSTNAME, a child process the test holds):
-//   - a request sent the instant 127.0.0.1 first accepts is answered only once
-//     [::1] answers too;
-//   - then the same request answers the same, status, type and body, whether
-//     it comes by 127.0.0.1 or by [::1];
+// accepts connections for a moment while [::1] is not held yet. Next's
+// documented contract (instrumentation.md, Next 16.5): `register` "is called
+// **once** when a new Next.js server instance is initiated, and must complete
+// before the server is ready to handle requests".
+//
+// What this test proves on the real server, launched the way the CLI launches
+// it (same arguments, same PORT and HOSTNAME, the install's door set, a child
+// process the test holds):
+//   - from the launch, a connection to 127.0.0.1 is tried every 2 ms; the FIRST
+//     one it accepts carries the first request, written at its `connect`
+//     event, and every other kind of request the dashboard serves follows at
+//     once on its own connection: a page, an API route, a built static file,
+//     a public file, a WebSocket upgrade. None gets a byte, or is closed,
+//     before [::1] is seen accepting (also tried every 2 ms);
+//   - then the same API request gets the same status, type and body by
+//     127.0.0.1 and by [::1];
 //   - with another program already on [::1], the dashboard exits
-//     LOOPBACK_TWIN_IN_USE and that request is never answered;
+//     LOOPBACK_TWIN_IN_USE and none of those requests gets a byte;
 //   - the server listens on 127.0.0.1 and [::1] of its port and on no other
 //     address of the machine.
-// It rests on Next's contract that requests wait for `register()`: a Next
-// update that broke it turns this red.
+// It rests on Next's contract above: a Next update that broke it turns this
+// red. Polling bounds the instants to about 2 ms; an answer inside that
+// margin reads as an answer before [::1], so the test can only err red.
 //
 // It needs a build (`next build`, standalone output) and a machine where a
 // server may run: it runs in the CI's e2e job (NODAL_REAL_WEB_BUILD=1, after
@@ -24,10 +35,11 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { request } from 'node:http';
-import { connect, createServer } from 'node:net';
+import { connect, createServer, type Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -74,24 +86,6 @@ function accepts(host: string, port: number): Promise<boolean> {
       r(true);
     });
     s.once('error', () => r(false));
-  });
-}
-
-/** One GET; resolves with the status, or `ERR <code>` when no answer came. */
-function get(host: string, port: number): Promise<string> {
-  return new Promise((done) => {
-    const q = request(
-      { host, port, path: '/api/health', agent: false, headers: { host: `localhost:${port}` } },
-      (res) => {
-        res.resume();
-        res.on('end', () => done(String(res.statusCode)));
-      },
-    );
-    q.on('error', (e: NodeJS.ErrnoException) => done(`ERR ${e.code ?? e.message}`));
-    q.setTimeout(240_000, () =>
-      q.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })),
-    );
-    q.end();
   });
 }
 
@@ -163,47 +157,135 @@ function launch(form: Form, port: number): { child: ChildProcess; output: () => 
   return { child, output: () => out };
 }
 
+/** A built file the server serves from `/_next/static`. */
+function builtStaticPath(): string {
+  const chunks = join(WEB, '.next', 'static', 'chunks');
+  const file = existsSync(chunks) ? readdirSync(chunks).find((f) => f.endsWith('.js')) : undefined;
+  if (file === undefined) throw new Error(`no built chunk under ${chunks}: nothing to request`);
+  return `/_next/static/chunks/${file}`;
+}
+
+type Kind = 'page' | 'API route' | 'built static file' | 'public file' | 'WebSocket upgrade';
+const KINDS: readonly Kind[] = [
+  'page',
+  'API route',
+  'built static file',
+  'public file',
+  'WebSocket upgrade',
+];
+
+/** The bytes of one request of `kind`, as a browser sends it for `localhost`. */
+function requestOf(kind: Kind, port: number): string {
+  const host = `Host: localhost:${port}\r\n`;
+  const get = (path: string, accept: string): string =>
+    `GET ${path} HTTP/1.1\r\n${host}Accept: ${accept}\r\nConnection: close\r\n\r\n`;
+  switch (kind) {
+    case 'page':
+      return get('/', 'text/html');
+    case 'API route':
+      return get('/api/health', 'application/json');
+    case 'built static file':
+      return get(builtStaticPath(), '*/*');
+    case 'public file':
+      return get('/logo-128.png', 'image/png');
+    case 'WebSocket upgrade':
+      // The dashboard's own WebSocket (the reload socket of `next dev`).
+      return (
+        `GET /_next/webpack-hmr HTTP/1.1\r\n${host}Connection: Upgrade\r\nUpgrade: websocket\r\n` +
+        `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n\r\n`
+      );
+  }
+}
+
+interface Outcome {
+  readonly kind: Kind;
+  /** ms from the launch: the first byte of the answer, or the end of the connection. */
+  readonly at: number | null;
+  /** The first line received; empty when the connection ended without a byte. */
+  readonly head: string;
+  readonly error: string | null;
+}
+
+/** A connection to `host:port`, or null when it is refused. */
+function tryConnect(host: string, port: number): Promise<Socket | null> {
+  return new Promise((done) => {
+    const s = connect({ host, port });
+    s.once('connect', () => done(s));
+    s.once('error', () => done(null));
+  });
+}
+
+/** Writes `bytes` on `socket`; resolves at the first byte back or at its end. */
+function send(socket: Socket, kind: Kind, bytes: string, t0: number): Promise<Outcome> {
+  return new Promise((done) => {
+    let settled = false;
+    let error: string | null = null;
+    const finish = (head: string): void => {
+      if (settled) return;
+      settled = true;
+      done({ kind, at: Math.round(performance.now() - t0), head, error });
+      socket.destroy();
+    };
+    socket.once('data', (c: Buffer) => finish(c.toString('latin1').split('\r\n')[0] ?? ''));
+    socket.once('error', (e: NodeJS.ErrnoException) => {
+      error = e.code ?? e.message;
+    });
+    socket.once('close', () => finish(''));
+    socket.setTimeout(240_000, () => {
+      error = 'TIMEOUT';
+      finish('');
+    });
+    socket.write(bytes);
+  });
+}
+
 /**
- * From the launch on, every 2 ms: when 127.0.0.1 first accepts, a request is
- * sent at once; the instant [::1] first accepts is noted. Returns when the
- * request has its answer (or its error) and [::1] was seen, or the server exited.
+ * From the launch: every 2 ms a connection to 127.0.0.1 is tried, and the
+ * first one accepted carries the page request; every other kind follows at
+ * once, each on its own connection. Meanwhile (when `watchV6`), every 2 ms a
+ * connection to [::1] is tried, and the first instant it accepts is noted.
+ * Returns once every request has its outcome and [::1] was seen, or the
+ * server exited.
  */
-async function firstAnswer(
+async function requestsInTheWindow(
   child: ChildProcess,
   port: number,
   watchV6: boolean,
-): Promise<{
-  v4: number | null;
-  v6: number | null;
-  answeredAt: number | null;
-  answer: string | null;
-}> {
-  const t0 = Date.now();
-  let v4: number | null = null;
-  let v6: number | null = null;
-  let answeredAt: number | null = null;
-  let answer: string | null = null;
+): Promise<{ v4: number | null; v6: number | null; outcomes: Outcome[] }> {
+  const t0 = performance.now();
   const deadline = t0 + 240_000;
-  while (Date.now() < deadline) {
-    if (v4 === null && (await accepts('127.0.0.1', port))) {
-      v4 = Date.now() - t0;
-      void get('127.0.0.1', port).then((a) => {
-        answeredAt = Date.now() - t0;
-        answer = a;
-      });
+  const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  const pause = (): Promise<void> => new Promise((r) => setTimeout(r, 2));
+  let v6: number | null = null;
+  const v6Watch = (async (): Promise<void> => {
+    while (watchV6 && v6 === null && performance.now() < deadline && !exited()) {
+      if (await accepts('::1', port)) v6 = Math.round(performance.now() - t0);
+      else await pause();
     }
-    if (watchV6 && v6 === null && (await accepts('::1', port))) v6 = Date.now() - t0;
-    if (answer !== null && (v6 !== null || !watchV6)) break;
-    // Exited: done once the request sent has its outcome, or when none was sent.
-    if (
-      (child.exitCode !== null || child.signalCode !== null) &&
-      (v4 === null || answer !== null)
-    ) {
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 2));
+  })();
+  let first: Socket | null = null;
+  let v4: number | null = null;
+  while (first === null && performance.now() < deadline && !exited()) {
+    first = await tryConnect('127.0.0.1', port);
+    if (first !== null) v4 = Math.round(performance.now() - t0);
+    else await pause();
   }
-  return { v4, v6, answeredAt, answer };
+  if (first === null) {
+    await v6Watch;
+    return { v4, v6, outcomes: [] };
+  }
+  const [firstKind, ...others] = KINDS;
+  const outcomes = await Promise.all([
+    send(first, firstKind!, requestOf(firstKind!, port), t0),
+    ...others.map(async (kind): Promise<Outcome> => {
+      const s = await tryConnect('127.0.0.1', port);
+      return s === null
+        ? { kind, at: Math.round(performance.now() - t0), head: '', error: 'REFUSED' }
+        : send(s, kind, requestOf(kind, port), t0);
+    }),
+  ]);
+  await v6Watch;
+  return { v4, v6, outcomes };
 }
 
 /** Every non-loopback address of this machine. */
@@ -220,16 +302,22 @@ describe.skipIf(!RUN)(
   `the real dashboard answers only once it holds both loopback addresses${skipped} @cap:installer-et-demarrer/moteur`,
   () => {
     for (const form of FORMS) {
-      it(`${form}: the first request is answered after [::1] answers, and it listens on the two loopback addresses only`, async () => {
+      it(`${form}: no kind of request is answered before [::1] answers, and it listens on the two loopback addresses only`, async () => {
         const port = await freePort();
         const { child, output } = launch(form, port);
-        const seen = await firstAnswer(child, port, true);
+        const seen = await requestsInTheWindow(child, port, true);
         console.warn(`[first-answer] ${form} ${JSON.stringify(seen)}`);
         expect(child.exitCode, output()).toBeNull();
         expect(seen.v4, output()).not.toBeNull();
         expect(seen.v6, output()).not.toBeNull();
-        expect(seen.answer, output()).toMatch(/^\d{3}$/);
-        expect(seen.v6!).toBeLessThanOrEqual(seen.answeredAt!);
+        expect(seen.outcomes.map((o) => o.kind)).toEqual(KINDS);
+        // Every HTTP request is answered, with a status line.
+        for (const o of seen.outcomes.filter((x) => x.kind !== 'WebSocket upgrade')) {
+          expect(o.head, `${o.kind} ${output()}`).toMatch(/^HTTP\/1\.1 \d{3} /);
+        }
+        // Nothing, not a byte and not a close, before [::1] accepted.
+        const early = seen.outcomes.filter((o) => o.at === null || o.at < seen.v6!);
+        expect(early, output()).toEqual([]);
         expect(output()).toContain(
           `[loopback-twin] web LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
         );
@@ -245,7 +333,7 @@ describe.skipIf(!RUN)(
         }
       }, 300_000);
 
-      it(`${form}: with another program on [::1], it exits LOOPBACK_TWIN_IN_USE and answers nothing`, async () => {
+      it(`${form}: with another program on [::1], it exits LOOPBACK_TWIN_IN_USE and answers no request`, async () => {
         const port = await freePort();
         const squatter = createServer((c) => c.end('squatter\n'));
         await new Promise<void>((r) =>
@@ -254,11 +342,18 @@ describe.skipIf(!RUN)(
         cleanups.push(() => new Promise<void>((r) => squatter.close(() => r())));
         const { child, output } = launch(form, port);
         const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
-        const seen = await firstAnswer(child, port, false);
+        const seen = await requestsInTheWindow(child, port, false);
         const code = await exited;
         console.warn(`[first-answer] ${form} squatted ${JSON.stringify(seen)} exit=${code}`);
         expect(code, output()).toBe(LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE);
-        expect(seen.answer ?? 'none', output()).not.toMatch(/^\d{3}$/);
+        // The window was open (127.0.0.1 accepted) and the requests were sent
+        // in it: none got a byte.
+        expect(seen.v4, output()).not.toBeNull();
+        expect(seen.outcomes.map((o) => o.kind)).toEqual(KINDS);
+        expect(
+          seen.outcomes.filter((o) => o.head !== ''),
+          output(),
+        ).toEqual([]);
         expect(output()).toContain(`[loopback-twin] web LOOPBACK_TWIN_IN_USE [::1]:${port}`);
       }, 300_000);
     }
