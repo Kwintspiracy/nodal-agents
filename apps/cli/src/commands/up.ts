@@ -288,6 +288,14 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // password is changed, all of them secrets. Under the lock: a start that
   // loses it writes none of this. Before it, only the folder and the lock
   // file exist; the lock holds no secret (who took it, and since when).
+  //
+  // A double guard, and said as one: every config write below opens the
+  // folder too (`updateConfig` / `createConfig` → `ensureConfigDir`), and so
+  // does the key's creation. Today no test can tell this opening from those,
+  // since each refuses before anything starts or a secret is written. This
+  // one fixes the order for the day a writer no longer opens the folder. The
+  // folder is read once per process (private-folder.ts): the later openings
+  // read nothing.
   ensureConfigDir();
 
   // ── 1.2 Load config (write a no-friction default if missing) ──────────────
