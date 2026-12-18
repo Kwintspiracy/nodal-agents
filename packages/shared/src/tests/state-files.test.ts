@@ -26,6 +26,7 @@ import {
   RENAME_RETRY_MS,
   StateFileError,
   createStateFile,
+  isOwnerOnlyDacl,
   lastGoodCopyPath,
   masterKeyFilePath,
   nodalConfigPath,
@@ -439,6 +440,30 @@ describe('every file written is private to its owner BEFORE its first byte @cap:
       expect(aclOf(lastGoodCopyPath(replaced)).map((e) => e.toLowerCase())).toEqual(owner);
     },
   );
+
+  it('the Windows check reads the owner in either form SDDL gives it: the SID, or the alias of a well-known account', () => {
+    const user = 'S-1-5-21-1111-2222-3333-1001';
+    const builtinAdmin = 'S-1-5-21-1111-2222-3333-500';
+    // The SID itself, with full control spelled either way.
+    expect(isOwnerOnlyDacl(`D:PAI(A;;FA;;;${user})`, user)).toBe(true);
+    expect(isOwnerOnlyDacl(`D:P(A;;0x1f01ff;;;${user})`, user)).toBe(true);
+    // The aliases SDDL writes for the accounts a process can run as.
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LA)', builtinAdmin)).toBe(true);
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LG)', 'S-1-5-21-1111-2222-3333-501')).toBe(true);
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;SY)', 'S-1-5-18')).toBe(true);
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LS)', 'S-1-5-19')).toBe(true);
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;NS)', 'S-1-5-20')).toBe(true);
+    // An alias is this user only when it IS this user.
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LA)', user)).toBe(false);
+    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;SY)', user)).toBe(false);
+    // Anything else than one entry, protected, full control, is refused.
+    expect(isOwnerOnlyDacl(`D:PAI(A;;FA;;;${user})(A;;FA;;;SY)`, user)).toBe(false);
+    expect(isOwnerOnlyDacl(`D:AI(A;;FA;;;${user})`, user)).toBe(false);
+    expect(isOwnerOnlyDacl(`D:PAI(A;;0x1200a9;;;${user})`, user)).toBe(false);
+    expect(isOwnerOnlyDacl(`D:PAI(A;ID;FA;;;${user})`, user)).toBe(false);
+    expect(isOwnerOnlyDacl('D:PAI', user)).toBe(false);
+    expect(isOwnerOnlyDacl('', user)).toBe(false);
+  });
 
   it('a restriction that returns without making the file private is caught: nothing is written', () => {
     const file = join(dir, 'state.json');

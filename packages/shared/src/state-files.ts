@@ -379,17 +379,43 @@ function windowsDacl(path: string): string {
  * Check that `path` is readable and writable by its owner only. Throws when it
  * is not: the caller writes nothing secret then.
  */
+/**
+ * The names SDDL can give the account `sid`: the SID itself and, for the
+ * well-known accounts a process can run as, the alias SDDL writes instead
+ * ("SID strings", Microsoft's SDDL reference): LocalSystem, LocalService,
+ * NetworkService, and a machine's built-in Administrator (RID 500) or Guest
+ * (RID 501). A CI runner, or a server, can run Nodal as one of those.
+ */
+function sddlNamesOf(sid: string): string[] {
+  const names = [sid];
+  const wellKnown: Record<string, string> = {
+    'S-1-5-18': 'SY',
+    'S-1-5-19': 'LS',
+    'S-1-5-20': 'NS',
+  };
+  const alias = wellKnown[sid];
+  if (alias !== undefined) names.push(alias);
+  if (/^S-1-5-21-\d+-\d+-\d+-500$/.test(sid)) names.push('LA');
+  if (/^S-1-5-21-\d+-\d+-\d+-501$/.test(sid)) names.push('LG');
+  return names;
+}
+
+/**
+ * Whether `dacl` (SDDL, as `icacls /save` writes it) gives the account `sid`
+ * full control and nobody anything: protected from inheritance, one entry.
+ */
+export function isOwnerOnlyDacl(dacl: string, sid: string): boolean {
+  const flags = /^D:([A-Z]*)/.exec(dacl)?.[1] ?? '';
+  const entries = [...dacl.matchAll(/\(([^)]*)\)/g)].map((m) => m[1]);
+  if (!flags.includes('P') || entries.length !== 1) return false;
+  const owner = /^A;;(?:FA|0x1f01ff);;;([^;]+)$/.exec(entries[0] ?? '')?.[1];
+  return owner !== undefined && sddlNamesOf(sid).includes(owner);
+}
+
 function assertOwnerOnly(path: string): void {
   if (HOST_IS_WINDOWS) {
     const dacl = windowsDacl(path);
-    const flags = /^D:([A-Z]*)/.exec(dacl)?.[1] ?? '';
-    const entries = [...dacl.matchAll(/\(([^)]*)\)/g)].map((m) => m[1]);
-    const sid = windowsUserSid();
-    const ownerOnly =
-      flags.includes('P') &&
-      entries.length === 1 &&
-      (entries[0] === `A;;FA;;;${sid}` || entries[0] === `A;;0x1f01ff;;;${sid}`);
-    if (!ownerOnly) {
+    if (!isOwnerOnlyDacl(dacl, windowsUserSid())) {
       throw new Error(
         `its access list is not its owner's alone (${dacl || 'unreadable'}): ` +
           'the disk does not keep per-user permissions, or they could not be set',
