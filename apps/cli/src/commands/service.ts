@@ -71,8 +71,11 @@ export async function runService(
   // in the Nodal folder): the folder is checked first, as `up` checks it, before
   // anything is written or registered (lib/start-lock.ts). `uninstall` and
   // `status` are not: they must still remove, or read, what a start would
-  // refuse.
-  if (action === 'install') checkNodalFolder(process.env);
+  // refuse. With `--json`, stdout is the one document: the step is said on
+  // stderr.
+  if (action === 'install') {
+    checkNodalFolder(process.env, opts.json === true ? process.stderr : process.stdout);
+  }
   const fx = effects();
   const status =
     action === 'install'

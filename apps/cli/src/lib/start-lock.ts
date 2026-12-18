@@ -101,15 +101,27 @@ export function _forgetSaidCheckingForTests(): void {
   saidChecking.clear();
 }
 
+/** Where a step line is said: the command's stdout, or its stderr. */
+export interface StepOutput {
+  write(text: string): unknown;
+}
+
 /**
- * Check the Nodal folder: said on stdout (once per process and folder, see
+ * Check the Nodal folder: said as a step (once per process and folder, see
  * `saidChecking`), then the folder created and made private, or refused
  * (`NodalHomeNotPrivateError`). Returns the folder.
  *
- * The rule: a command that starts Nodal, installs its start or writes its
- * configuration calls it before anything in the Nodal folder is read or
- * written, and before any question: `up`, `init`, `reset` and
- * `service install`. It is not always their very first step: `up` looks for
+ * The step is said on `out`, stdout by default. A command whose stdout is a
+ * document (`--json`) says its step lines on stderr and passes
+ * `process.stderr`: its stdout stays that one document.
+ *
+ * The rule: a command that starts Nodal, installs its start or what it runs,
+ * or writes its configuration calls it before anything in the Nodal folder is
+ * read or written, and before any question: `up`, `init`, `reset`,
+ * `service install` and `renderer install`. The last one checks the Nodal
+ * folder even when NODALAI_RENDERER_DIR puts the renderer elsewhere; a
+ * renderer folder chosen elsewhere is not checked by Nodal. It is not always
+ * their very first step: `up` looks for
  * the database's programs first, and places what they need beside them, in
  * the package, not in the folder; `reset` looks whether the folder exists at
  * all, before the check creates it.
@@ -126,11 +138,14 @@ export function _forgetSaidCheckingForTests(): void {
  * folder again (private-folder.ts keeps it once per process) nor says the
  * line again.
  */
-export function checkNodalFolder(env: Readonly<Record<string, string | undefined>>): string {
+export function checkNodalFolder(
+  env: Readonly<Record<string, string | undefined>>,
+  out: StepOutput = process.stdout,
+): string {
   const home = nodalHome(env);
   if (!saidChecking.has(home)) {
     saidChecking.add(home);
-    process.stdout.write(chalk.gray(`  Checking that the Nodal folder ${home} is private…\n`));
+    out.write(chalk.gray(`  Checking that the Nodal folder ${home} is private…\n`));
   }
   return makeNodalHomePrivate(env).dir;
 }

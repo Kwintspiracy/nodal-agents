@@ -125,14 +125,19 @@ afterAll(() => {
   rmSync(paths.root, { recursive: true, force: true });
 });
 
-/** What `service` wrote on the real stdout, and how it ended. */
+/** What `service` wrote on the real stdout and stderr, and how it ended. */
 async function run(
   action: 'install' | 'uninstall',
   opts: { json?: boolean } = {},
-): Promise<{ out: string; err: unknown }> {
+): Promise<{ out: string; errOut: string; err: unknown }> {
   let out = '';
+  let errOut = '';
   const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
     out += String(chunk);
+    return true;
+  });
+  const spyErr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+    errOut += String(chunk);
     return true;
   });
   const log = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
@@ -143,9 +148,10 @@ async function run(
       () => null,
       (e: unknown) => e,
     );
-    return { out, err };
+    return { out, errOut, err };
   } finally {
     spy.mockRestore();
+    spyErr.mockRestore();
     log.mockRestore();
   }
 }
@@ -186,6 +192,31 @@ describe.skipIf(!supported)(
       expect(err).toBeNull();
       expect(out).not.toContain(LINE());
       expect(out).toContain('Nodal does not start with this machine');
+      expect(registeredStart()).toEqual({ files: [], registered: false });
+    });
+  },
+);
+
+// A command whose stdout is a document says its step lines on stderr: the
+// dashboard and any other caller read stdout as one JSON document.
+describe.skipIf(!supported)(
+  'service install --json: stdout is one document, the step is said on stderr @cap:installer-et-demarrer/moteur',
+  () => {
+    it('a private folder: the whole stdout parses as one JSON document; the step line is on stderr', async () => {
+      const { out, errOut, err } = await run('install', { json: true });
+      expect(err).toBeNull();
+      expect(JSON.parse(out)).toMatchObject({ state: 'at_login' });
+      expect(out).not.toContain('Checking that the Nodal folder');
+      expect(errOut).toContain(LINE());
+      expect(registeredStart().registered).toBe(true);
+    });
+
+    it('a folder that cannot be private: refused, nothing on stdout (no partial document), the step on stderr', async () => {
+      privacy.refusal = 'its owner is another account';
+      const { out, errOut, err } = await run('install', { json: true });
+      expect((err as { code?: string }).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+      expect(out).toBe('');
+      expect(errOut).toContain(LINE());
       expect(registeredStart()).toEqual({ files: [], registered: false });
     });
   },
