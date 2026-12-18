@@ -637,8 +637,13 @@ jobs:
       # est devenu rouge (`Cannot find module '...\vitest\vitest.mjs'`, le parent
       # du dépôt) parce que npm 11.21.3 lance mal les lanceurs `.CMD` de pnpm sous
       # Windows ; npm 11.20.0 les lançait bien.
+      # Ce job DÉCLARE jouer le vrai MXC : une preuve dont la condition de
+      # machine manque y ÉCHOUE au lieu de se sauter (mxc-tier.ts,
+      # realMxcPreconditionMissing), pour qu'aucune ne disparaisse d'un job vert.
       - name: Sandbox suites
         timeout-minutes: 10
+        env:
+          NODAL_REAL_MXC_REQUIRED: '1'
         run: >-
           pnpm exec vitest run
           packages/sandbox

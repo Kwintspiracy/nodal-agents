@@ -32,7 +32,7 @@ import {
 import { createSandbox } from '../status';
 import { mxcBackend, type ProbeMeasure } from '../windows-mxc';
 import type { SandboxStatus } from '../types';
-import { tier } from './mxc-tier';
+import { realMxc, realMxcPreconditionMissing } from './mxc-tier';
 
 const isWindows = process.platform === 'win32';
 
@@ -119,7 +119,7 @@ describe.runIf(isWindows)(
   },
 );
 
-describe.runIf(isWindows && tier === 'base-container')(
+describe.runIf(realMxc)(
   'a probe that hangs on the real MXC: at the deadline its command is gone (#1243, base-container tier) @cap:executer-une-commande/moteur',
   () => {
     it('SANDBOX_PROBE_TIMEOUT, then the hanging command no longer runs on this machine; nothing left to report', async (ctx) => {
@@ -154,9 +154,10 @@ describe.runIf(isWindows && tier === 'base-container')(
         if (status.state === 'unavailable' && status.code === 'SANDBOX_PROXY_UNREACHABLE') {
           // La machine jette les paquets du conteneur vers la boucle locale : la
           // sonde s'arrête avant ses mesures, rien ne fige. Dit, jamais vert.
-          const missing = `precondition missing: the container does not reach the host loopback here (${status.reason})`;
-          console.warn(`SKIPPED probe abandon on the real MXC: ${missing}`);
-          ctx.skip(missing);
+          realMxcPreconditionMissing(
+            ctx,
+            `the container does not reach the host loopback here (${status.reason})`,
+          );
           return;
         }
         expect(status, JSON.stringify(status)).toMatchObject({

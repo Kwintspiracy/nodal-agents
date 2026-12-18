@@ -85,6 +85,14 @@ const stop = (c) => { try { c.p.kill(); } catch {} };
 // Sa sortie DIT comment il part : 0 quand il ne restait rien, ${BROKER_EXIT_LEFT_OPEN} quand il part
 // à sa borne avec un conteneur encore ouvert ou une ouverture en vol (nommés
 // sur sa sortie juste avant, quand quelqu'un l'écoute encore).
+// Avec un conteneur du vrai MXC encore ouvert, ce départ n'ABOUTIT PAS : le
+// SDK lit les sorties de l'hôte par des lectures bloquantes du pool de
+// threads de Node (fs.createReadStream sur le handle natif, native-stdio.js),
+// et un process.exit() dont un fil du pool est bloqué dans une lecture ne
+// finit jamais (mesuré, Node 26.4, Windows : un fs.read sur un tube vide, puis
+// process.exit(3) ; le processus vit jusqu'à ce qu'on le tue). Le runner
+// l'arrête alors par sa poignée à la fin de sa grâce, et le dit
+// (SANDBOX_BROKER_STOPPED, avec ces derniers mots).
 const leaveWhenDrained = () => {
   if (ending && opening.size === 0 && procs.size === 0) process.exit(0);
 };
@@ -269,23 +277,49 @@ interface Pending {
 /**
  * Combien de temps un courtier qu'on ferme a pour arrêter ses conteneurs et
  * sortir de lui-même (`BROKER_DRAIN_MS` au plus) avant d'être arrêté par la
- * poignée que Nodal tient sur lui. Mesuré sur le vrai MXC (Windows
- * 10.0.26300, palier base-container) : un courtier arrêté ainsi emporte
- * l'hôte de son conteneur ouvert (mort 29 à 39 ms après lui) et sa commande
- * (broker-hard-stop-windows.test.ts).
+ * poignée que Nodal tient sur lui.
+ *
+ * LA PROPRIÉTÉ DE MXC SUR LAQUELLE REPOSE TOUT ARRÊT DU COURTIER, dite ici et
+ * nulle part ailleurs : l'hôte d'un conteneur ne survit pas à son courtier,
+ * quelle que soit la façon dont le courtier meurt. Ce n'est pas le code de
+ * Nodal qui l'assure : c'est MXC, et trois tests la prouvent sur le vrai MXC
+ * (palier base-container, broker-hard-stop-windows.test.ts), un par façon de
+ * mourir :
+ *   - tué par sa poignée : « an open container with a running command: the
+ *     host and the command die with the broker » (l'hôte meurt 29 à 39 ms
+ *     après lui, mesuré sur Windows 10.0.26300) ;
+ *   - parti à sa borne avec un hôte qu'il n'a pas pu arrêter : « it names the
+ *     host, the release says so once, and the host does not outlive the
+ *     release » ;
+ *   - Nodal mort : « the Nodal process dies outright while a command runs in a
+ *     container: the command goes with it ».
+ * Si l'arrêt par la poignée échouait lui aussi, `close()` attendrait la fin
+ * du courtier sans borne ; c'est la relâche du backend (`releaseWithin`) qui
+ * borne alors l'attente, rend la main à sa borne et nomme le courtier comme
+ * non fini. Le courtier et son hôte resteraient en vie.
  */
 export const BROKER_STOP_GRACE_MS = BROKER_DRAIN_MS + 1_000;
 
+/**
+ * Ce qui appartient à UN processus courtier, créé avec lui : le processus, et
+ * ses derniers mots (ce qu'il dit laisser ouvert en partant à sa borne). Rien
+ * d'un courtier n'est lu pour le suivant : un courtier relancé a les siens.
+ */
+interface BrokerProcess {
+  readonly child: ChildProcess;
+  leftOpen: LeftOpen | undefined;
+  /** Résolue quand il a dit ses derniers mots. */
+  readonly lastWords: Promise<void>;
+}
+
 /** Le client du courtier, côté runner. Un par processus, relancé s'il meurt. */
 export class MxcBroker {
-  private child: ChildProcess | null = null;
+  /** Le courtier en service, ou `null`. */
+  private proc: BrokerProcess | null = null;
   private nextId = 0;
   private readonly pending = new Map<number, Pending>();
   /** Fermé (`close`) : plus aucun courtier n'est lancé. */
   private closed = false;
-  /** Ce que le courtier a dit laisser ouvert en partant à sa borne. */
-  private leftOpen: LeftOpen | undefined;
-  private leftOpenSaid: (() => void) | undefined;
 
   /**
    * `resolveFrom` : le fichier depuis lequel le courtier résout le SDK.
@@ -301,7 +335,7 @@ export class MxcBroker {
 
   /** Le courtier vivant, ou `null` — sans jamais en lancer un. */
   private live(): ChildProcess | null {
-    const c = this.child;
+    const c = this.proc?.child;
     return c && c.exitCode === null && !c.killed ? c : null;
   }
 
@@ -345,6 +379,12 @@ export class MxcBroker {
       );
       return null;
     }
+    let heard!: () => void;
+    const proc: BrokerProcess = {
+      child,
+      leftOpen: undefined,
+      lastWords: new Promise<void>((r) => (heard = r)),
+    };
     let buffer = '';
     let stderr = '';
     child.stdout?.setEncoding('utf8');
@@ -354,11 +394,17 @@ export class MxcBroker {
       while ((at = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, at);
         buffer = buffer.slice(at + 1);
+        let m: BrokerMessage | { leftOpen: LeftOpen };
         try {
-          this.handle(JSON.parse(line) as BrokerMessage);
+          m = JSON.parse(line) as BrokerMessage | { leftOpen: LeftOpen };
         } catch {
-          /* ligne illisible : ignorée */
+          continue; // ligne illisible : ignorée
         }
+        if ('leftOpen' in m) {
+          // Ses derniers mots, gardés avec LUI.
+          proc.leftOpen = m.leftOpen;
+          heard();
+        } else this.handle(m);
       }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -382,7 +428,7 @@ export class MxcBroker {
     // Le runner ne reste pas en vie pour son courtier sans conteneur : voir hold().
     (child.stderr as unknown as { unref?: () => void } | null)?.unref?.();
     (child.stdin as unknown as { unref?: () => void } | null)?.unref?.();
-    this.child = child;
+    this.proc = proc;
     this.hold();
     return child;
   }
@@ -393,7 +439,7 @@ export class MxcBroker {
    * relance un courtier neuf au lieu d'écrire à celui-ci.
    */
   private failAll(child: ChildProcess, why: string, reasonCode?: SandboxUnavailableCode): void {
-    if (this.child === child) this.child = null;
+    if (this.proc?.child === child) this.proc = null;
     this.rejectPending(why, reasonCode);
     this.hold();
   }
@@ -414,7 +460,7 @@ export class MxcBroker {
    * le runner, ou un CLI qui a fini, s'arrête sans lui.
    */
   private hold(): void {
-    const child = this.child;
+    const child = this.proc?.child;
     if (!child) return;
     const out = child.stdout as unknown as { ref?: () => void; unref?: () => void } | null;
     if (this.pending.size > 0) {
@@ -426,12 +472,7 @@ export class MxcBroker {
     }
   }
 
-  private handle(m: BrokerMessage | { leftOpen: LeftOpen }): void {
-    if ('leftOpen' in m) {
-      this.leftOpen = m.leftOpen;
-      this.leftOpenSaid?.();
-      return;
-    }
+  private handle(m: BrokerMessage): void {
     const p = this.pending.get(m.id);
     if (!p) return;
     if (m.error !== undefined) {
@@ -532,8 +573,10 @@ export class MxcBroker {
   async close(graceMs: number = BROKER_STOP_GRACE_MS): Promise<void> {
     this.closed = true;
     this.rejectPending('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
-    const child = this.child;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const proc = this.proc;
+    if (!proc) return;
+    const child = proc.child;
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const exited = new Promise<number | null>((resolve) =>
       child.once('exit', (code: number | null) => resolve(code)),
     );
@@ -557,20 +600,18 @@ export class MxcBroker {
         `SANDBOX_BROKER_STOPPED: the sandbox broker did not leave within its ${String(
           graceMs / 1000,
         )} s grace and was stopped through its handle${
-          this.leftOpen ? `; it had said: ${leftOpenText(this.leftOpen)}` : ''
+          proc.leftOpen ? `; it had said: ${leftOpenText(proc.leftOpen)}` : ''
         }`,
       );
     }
     if (code === BROKER_EXIT_LEFT_OPEN) {
       // Ses derniers mots arrivent par sa sortie, qui peut être lue après
       // l'événement `exit` : attendus un court instant, jamais plus.
-      if (!this.leftOpen) {
-        await new Promise<void>((resolve) => {
-          this.leftOpenSaid = resolve;
-          setTimeout(resolve, 500).unref?.();
-        });
-      }
-      throw new Error(leftOpenText(this.leftOpen));
+      await Promise.race([
+        proc.lastWords,
+        new Promise<void>((resolve) => setTimeout(resolve, 500).unref?.()),
+      ]);
+      throw new Error(leftOpenText(proc.leftOpen));
     }
   }
 }

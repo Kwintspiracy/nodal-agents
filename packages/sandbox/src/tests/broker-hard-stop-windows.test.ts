@@ -29,7 +29,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mustDie, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import { mxcBackend } from '../windows-mxc';
-import { tier } from './mxc-tier';
+import { realMxc } from './mxc-tier';
 
 interface Row {
   ProcessId: number;
@@ -82,7 +82,7 @@ const env = (): Record<string, string | undefined> =>
 
 const AFTER = 'the hard stop of their broker';
 
-describe.runIf(process.platform === 'win32' && tier === 'base-container')(
+describe.runIf(realMxc)(
   'a broker stopped hard on the real MXC takes its containers with it (#1243, base-container tier) @cap:executer-une-commande/moteur',
   () => {
     it('an open container with a running command: the host and the command die with the broker', async () => {
@@ -150,7 +150,7 @@ function pidFrom(stream: NodeJS.ReadableStream | null | undefined): Promise<numb
 // mxc-broker.ts). Sur le faux SDK, il n'y a pas de conteneur : une commande
 // lancée par l'hôte lui survit quoi qu'on fasse (essayé). Seul le vrai MXC le
 // prouve.
-describe.runIf(process.platform === 'win32' && tier === 'base-container')(
+describe.runIf(realMxc)(
   'a command running in a container of the real MXC ends when the sandbox stops in order (#1243, base-container tier) @cap:executer-une-commande/moteur',
   () => {
     it("the release (the broker's close, the end of its input): the broker stops the container, the command goes with it, and the broker leaves with nothing open", async () => {
@@ -214,6 +214,107 @@ describe.runIf(process.platform === 'win32' && tier === 'base-container')(
         command?.kill();
         command?.release();
         rmSync(dir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  },
+);
+
+/**
+ * Un module préchargé dans le COURTIER (`NODE_OPTIONS`, `--import`) qui rend
+ * l'arrêt d'un conteneur sans effet : `MxcProcess.prototype.kill`, celui du
+ * SDK que le courtier charge (même fichier, donc même module), ne fait plus
+ * rien. Le code du courtier n'est pas touché. Le courtier est lancé par
+ * l'ouverture, plus tard : le module est nommé dans l'environnement de ce
+ * processus de `set` à `restore`, et seul le courtier lancé entre les deux en
+ * hérite (le conteneur reçoit l'environnement que Nodal lui nomme, sans lui).
+ */
+function killIgnoredInBroker(): { set: () => void; restore: () => void; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'nodal-kill-ignored-'));
+  const preload = join(dir, 'kill-ignored.mjs');
+  writeFileSync(
+    preload,
+    [
+      `import { createRequire } from 'node:module';`,
+      `import { pathToFileURL } from 'node:url';`,
+      // The broker resolves the SDK from argv[2], the same way (mxc-broker.ts).
+      `const v1 = await import(pathToFileURL(createRequire(process.argv[2]).resolve('@microsoft/mxc-sdk/v1')).href);`,
+      `v1.MxcProcess.prototype.kill = function () {};`,
+      '',
+    ].join('\n'),
+  );
+  const before = process.env['NODE_OPTIONS'];
+  const restore = (): void => {
+    if (before === undefined) delete process.env['NODE_OPTIONS'];
+    else process.env['NODE_OPTIONS'] = before;
+  };
+  return {
+    set: () => {
+      process.env['NODE_OPTIONS'] =
+        `${before ?? ''} --import=${pathToFileURL(preload).href}`.trim();
+    },
+    restore,
+    cleanup: () => {
+      restore();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+// Le courtier qui part à sa BORNE avec un hôte qu'il n'a pas pu arrêter. Que
+// cet hôte ne lui survive pas est une propriété de MXC, pas du code de Nodal
+// (mxc-broker.ts, `BROKER_STOP_GRACE_MS`, la dit une fois pour les trois
+// façons de mourir) : ce test la prouve pour celle-ci.
+describe.runIf(realMxc)(
+  'a broker of the real MXC that reaches its bound with a container it could not stop (#1243, base-container tier) @cap:executer-une-commande/moteur',
+  () => {
+    it('it names the host, the release says so once, and the host does not outlive the release', async () => {
+      const backend = mxcBackend(undefined, 'deny-all');
+      const preload = killIgnoredInBroker();
+      const watches: ProcessWatch[] = [];
+      try {
+        // The broker is spawned by the opening, asynchronously: the module
+        // stays named until it exists.
+        preload.set();
+        const opening = backend.openContainer([], env());
+        opening.catch(() => undefined);
+        let broker: ProcessWatch;
+        try {
+          broker = await watchProcess((await ourBroker(60_000)).ProcessId);
+        } finally {
+          preload.restore();
+        }
+        watches.push(broker);
+        await opening;
+        const hosts = await hostsOf(broker.pid);
+        expect(hosts).toHaveLength(1);
+        const host = await watchProcess(hosts[0]!);
+        watches.push(host);
+
+        const logged: { code: string; fields: Record<string, unknown> }[] = [];
+        await backend.release((code, fields) => logged.push({ code, fields }));
+        expect(logged.map((l) => l.code)).toEqual(['SANDBOX_RELEASE_FAILED']);
+        const remaining = logged[0]!.fields['remaining'] as string[];
+        expect(remaining).toHaveLength(1);
+        // Named, with the host's pid: by the broker at its bound, and by the
+        // runner if it had to stop it through its handle.
+        expect(remaining[0]).toMatch(
+          new RegExp(
+            `^the sandbox broker: (SANDBOX_BROKER_STOPPED: .*; it had said: )?SANDBOX_BROKER_LEFT_OPEN: the sandbox broker reached its 3 s bound with container host\\(s\\) still running \\(pid ${String(host.pid)}\\)$`,
+          ),
+        );
+        await mustDie(broker, 'the broker', 'its bound');
+        await mustDie(
+          host,
+          'the container host its broker could not stop',
+          'the end of its broker',
+        );
+      } finally {
+        for (const w of watches) {
+          w.kill();
+          w.release();
+        }
+        await backend.release(() => undefined);
+        preload.cleanup();
       }
     }, 120_000);
   },

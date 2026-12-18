@@ -6,7 +6,7 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import { createServer, request as httpRequest, type Server } from 'node:http';
-import { connect, createServer as createNetServer } from 'node:net';
+import { connect, createServer as createNetServer, Socket } from 'node:net';
 import { once } from 'node:events';
 import { startNodalProxy, localAddresses, isPublicAddress, type NodalProxy } from '../proxy';
 
@@ -396,4 +396,172 @@ describe('startNodalProxy — the life of whoever starts it (#1243) @cap:execute
       await proxy.close();
     }
   });
+});
+
+describe('startNodalProxy — one way to close, at any moment of its life (#1243, pass 7) @cap:executer-une-commande/moteur', () => {
+  /** Un amont qui compte qui le joint et tient chaque connexion ouverte. */
+  async function upstream(): Promise<{
+    port: number;
+    reached: () => number;
+    sockets: Socket[];
+  }> {
+    const sockets: Socket[] = [];
+    const server = createNetServer((s) => {
+      s.on('error', () => undefined);
+      // Lit ce qui arrive, comme un vrai service : un flux en pause ne voit
+      // jamais la fin de l'autre côté.
+      s.resume();
+      sockets.push(s);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    closers.push(
+      () =>
+        new Promise<void>((r) => {
+          for (const s of sockets) s.destroy();
+          server.close(() => r());
+        }),
+    );
+    return {
+      port: (server.address() as { port: number }).port,
+      reached: () => sockets.length,
+      sockets,
+    };
+  }
+
+  /** Une connexion brute au proxy : ce qu'elle reçoit, et sa fin. */
+  async function client(proxy: NodalProxy, request: string) {
+    const sock = connect(Number(new URL(proxy.url).port), '127.0.0.1');
+    sock.on('error', () => undefined);
+    let received = '';
+    sock.on('data', (d) => (received += String(d)));
+    const ended = once(sock, 'close').then(() => undefined);
+    await once(sock, 'connect');
+    sock.write(request);
+    closers.push(() => void sock.destroy());
+    return { sock, received: () => received, ended };
+  }
+
+  const requests = {
+    'a request': (host: string) => `GET http://${host}/ HTTP/1.1\r\nHost: ${host}\r\n\r\n`,
+    'a CONNECT tunnel': (host: string) => `CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`,
+    'a websocket upgrade': (host: string) =>
+      `GET http://${host}/ HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+  } as const;
+  const ways = ['close()', 'the signal'] as const;
+  const cases = Object.keys(requests).flatMap((r) =>
+    ways.map((w) => [r as keyof typeof requests, w] as const),
+  );
+
+  it.each(cases)(
+    '%s held in its name resolution when the proxy is closed by %s: nothing reaches upstream, nothing is written, the client is cut',
+    async (kind, way) => {
+      const up = await upstream();
+      let release!: (addrs: string[]) => void;
+      let asked!: () => void;
+      const resolving = new Promise<void>((r) => (asked = r));
+      const abort = new AbortController();
+      const proxy = await startNodalProxy([], {
+        signal: abort.signal,
+        lookup: () => {
+          asked();
+          return new Promise<string[]>((r) => (release = r));
+        },
+      });
+      const c = await client(proxy, requests[kind](`held.test:${up.port}`));
+      await resolving;
+
+      const closing =
+        way === 'close()' ? proxy.close() : (abort.abort(new Error('released')), undefined);
+      await c.ended;
+      // The name resolves AFTER the close: what arrives is tidied on arrival.
+      release(['127.0.0.1']);
+      await closing;
+      await new Promise((r) => setTimeout(r, 200));
+      expect(up.reached()).toBe(0);
+      expect(c.received()).toBe('');
+    },
+  );
+
+  it.each(Object.keys(requests) as (keyof typeof requests)[])(
+    '%s held in its name resolution, then refused by its address after the close: nothing is counted, nothing is written',
+    async (kind) => {
+      let release!: (addrs: string[]) => void;
+      let asked!: () => void;
+      const resolving = new Promise<void>((r) => (asked = r));
+      const proxy = await startNodalProxy(
+        [],
+        {
+          lookup: () => {
+            asked();
+            return new Promise<string[]>((r) => (release = r));
+          },
+        },
+        { publicOnly: true },
+      );
+      const c = await client(proxy, requests[kind]('held.test:80'));
+      await resolving;
+      await proxy.close();
+      await c.ended;
+      // A local address: refused, were the proxy still open.
+      release(['127.0.0.1']);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(proxy.refusedCount()).toBe(0);
+      expect(c.received()).toBe('');
+    },
+  );
+
+  it.each(cases)(
+    '%s held in its connection to the first address when the proxy is closed by %s: no other address is tried, nothing reaches upstream',
+    async (kind, way) => {
+      const up = await upstream();
+      const tried: string[] = [];
+      let connecting!: () => void;
+      const inFlight = new Promise<void>((r) => (connecting = r));
+      const abort = new AbortController();
+      const proxy = await startNodalProxy([], {
+        signal: abort.signal,
+        lookup: async () => ['192.0.2.1', '127.0.0.1'],
+        connect: (port, address) => {
+          tried.push(address);
+          if (address === '127.0.0.1') return connect(port, address);
+          // An attempt that never answers: it is in flight until destroyed.
+          connecting();
+          return new Socket();
+        },
+      });
+      const c = await client(proxy, requests[kind](`held.test:${up.port}`));
+      await inFlight;
+
+      if (way === 'close()') await proxy.close();
+      else abort.abort(new Error('released'));
+      await c.ended;
+      await new Promise((r) => setTimeout(r, 200));
+      expect(tried).toEqual(['192.0.2.1']);
+      expect(up.reached()).toBe(0);
+      expect(c.received()).toBe('');
+    },
+  );
+
+  it.each(cases)(
+    '%s already open is cut when the proxy is closed by %s, on both sides',
+    async (kind, way) => {
+      const up = await upstream();
+      const abort = new AbortController();
+      const proxy = await startNodalProxy([], { signal: abort.signal });
+      const c = await client(proxy, requests[kind](`127.0.0.1:${up.port}`));
+      // The proxy reached upstream: the connection is open through it.
+      for (let i = 0; i < 100 && up.reached() === 0; i++)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(up.reached()).toBe(1);
+      const upstreamSide = once(up.sockets[0]!, 'close');
+
+      if (way === 'close()') await proxy.close();
+      else abort.abort(new Error('released'));
+      await c.ended;
+      await upstreamSide;
+      expect(c.sock.destroyed).toBe(true);
+      expect(up.sockets[0]!.destroyed).toBe(true);
+    },
+  );
 });

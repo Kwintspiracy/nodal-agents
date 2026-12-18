@@ -92,6 +92,11 @@ export interface NodalProxy {
   readonly url: string;
   /** Combien de connexions ont été refusées (pour les tests/journaux). */
   readonly refusedCount: () => number;
+  /**
+   * La fermeture du proxy, la même que celle du signal de qui l'a démarré
+   * (`NodalProxyDeps.signal`) : chaque connexion qu'il tient est coupée et
+   * l'écouteur est fermé. Rendue quand l'écouteur l'est.
+   */
   close(): Promise<void>;
 }
 
@@ -168,11 +173,13 @@ export interface NodalProxyDeps {
   readonly localAddresses?: () => Set<string>;
   /** Toutes les adresses d'un nom, dans l'ordre du résolveur. */
   readonly lookup?: (host: string) => Promise<string[]>;
+  /** Ouvre une connexion vers l'amont (`net.connect` ; un test la tient ouverte). */
+  readonly connect?: (port: number, address: string) => Socket;
   /**
-   * La vie de celui qui démarre le proxy (#1243). Abattu, le proxy n'écoute
-   * jamais : il ne commence pas, et une écoute déjà en vol est refermée dans
-   * son propre rappel, avant de rendre la main (le démarrage rejette avec la
-   * raison du signal).
+   * La vie de celui qui démarre le proxy (#1243), à n'importe quel moment de
+   * la sienne. Abattu avant le démarrage : le proxy ne commence pas. Abattu
+   * pendant le démarrage : le démarrage rejette avec la raison du signal, et
+   * l'écouteur est fermé. Abattu ensuite : c'est `close()`.
    */
   readonly signal?: AbortSignal;
 }
@@ -182,6 +189,24 @@ const systemLookup = async (host: string): Promise<string[]> =>
 
 /** Le code du refus quand un nom ne se résout pas : le nom n'est jamais joint. */
 export const PROXY_UNRESOLVED = 'SANDBOX_PROXY_UNRESOLVED';
+
+/**
+ * Ce qu'une connexion vers l'amont rejette quand le proxy est fermé pendant
+ * qu'elle s'ouvrait. Jamais écrit à un client : il n'y en a plus.
+ */
+const PROXY_CLOSED = 'SANDBOX_PROXY_CLOSED';
+
+/** Ce que le proxy tient en vie, et s'il est fermé. */
+interface ProxyLife {
+  readonly closed: () => boolean;
+  /** Ouvre une connexion vers l'amont. */
+  readonly connect: (port: number, address: string) => Socket;
+  /**
+   * Tient `s` jusqu'à sa fin, pour que la fermeture le coupe. Proxy déjà
+   * fermé : `s` est détruit à l'arrivée.
+   */
+  readonly hold: (s: Socket) => void;
+}
 
 /** Ce que le proxy décide pour une destination. */
 type Decision =
@@ -195,26 +220,39 @@ type Decision =
  * un hôte double pile dont l'AAAA est cassé passe par son A, le repli que Node
  * faisait quand on lui donnait le nom (#628, passe 4). Chaque adresse est déjà
  * classée non refusée ; aucune n'est re-résolue.
+ *
+ * Chaque tentative est tenue par le proxy (`life.hold`) : la fermeture coupe
+ * aussi celle qui s'ouvre, et aucune adresse suivante n'est essayée une fois
+ * le proxy fermé.
  */
-function connectFirst(addrs: readonly string[], port: number): Promise<Socket> {
+function connectFirst(addrs: readonly string[], port: number, life: ProxyLife): Promise<Socket> {
   return new Promise((resolve, reject) => {
     let i = 0;
     let last: unknown = new Error('no address to connect to');
     const next = (): void => {
+      if (life.closed()) {
+        reject(new Error(PROXY_CLOSED));
+        return;
+      }
       const addr = addrs[i++];
       if (addr === undefined) {
         reject(last);
         return;
       }
-      const sock = netConnect(port, addr);
+      const sock = life.connect(port, addr);
+      life.hold(sock);
+      // Une tentative qui échoue émet `error` puis `close` ; une tentative
+      // coupée par la fermeture du proxy n'émet que `close`. Les deux passent
+      // à la suite par `close`.
       const onError = (e: unknown): void => {
         last = e;
-        sock.destroy();
-        next();
       };
+      const onClose = (): void => next();
       sock.once('error', onError);
+      sock.once('close', onClose);
       sock.once('connect', () => {
         sock.off('error', onError);
+        sock.off('close', onClose);
         // Le socket est désormais au proxy, pas à l'appelant : un RST de
         // l'amont (service local qui plante, conteneur qui s'arrête) après la
         // réponse arrive quand l'écouteur du client HTTP est déjà retiré, et
@@ -241,7 +279,33 @@ export async function startNodalProxy(
   const readLocals = deps.localAddresses ?? localAddresses;
   const resolveAll = deps.lookup ?? systemLookup;
   const deniedPorts = new Set(denied.map((d) => d.port));
+  const signal = deps.signal;
   let refused = 0;
+
+  // UNE fermeture (`stop`), celle que rend `close()` et celle du signal de qui
+  // l'a démarré, à n'importe quel moment de sa vie : elle marque le proxy
+  // fermé, coupe chaque connexion qu'il tient (acceptée, ou ouverte vers
+  // l'amont) et ferme l'écouteur. Chaque gestionnaire relit `closed` après
+  // chacune de ses attentes : ce qui arrive après la fermeture (une
+  // résolution, une connexion amont) est rangé à l'arrivée, et rien n'est
+  // écrit. Ce qui arrive après l'abandon est rangé à l'arrivée, par celui qui
+  // le reçoit (#1243).
+  const held = new Set<Socket>();
+  let closed = false;
+  let stopped: Promise<void> | undefined;
+  let startStopped: (() => void) | undefined;
+  const life: ProxyLife = {
+    closed: () => closed,
+    connect: deps.connect ?? ((port, address) => netConnect(port, address)),
+    hold: (s) => {
+      if (closed) {
+        s.destroy();
+        return;
+      }
+      held.add(s);
+      s.once('close', () => held.delete(s));
+    },
+  };
 
   /**
    * Résout l'hôte UNE fois et décide sur ses adresses. Les adresses locales
@@ -295,6 +359,7 @@ export async function startNodalProxy(
       }
       const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
       const d = await classify(target.hostname, port);
+      if (closed) return;
       if (d.kind === 'nodal') {
         refused++;
         res.writeHead(403).end('nodal endpoint refused by the sandbox');
@@ -311,9 +376,13 @@ export async function startNodalProxy(
       }
       let sock: Socket;
       try {
-        sock = await connectFirst(d.addrs, port);
+        sock = await connectFirst(d.addrs, port, life);
       } catch {
-        res.writeHead(502).end();
+        if (!closed) res.writeHead(502).end();
+        return;
+      }
+      if (closed) {
+        sock.destroy();
         return;
       }
       const up = httpRequest(
@@ -348,15 +417,20 @@ export async function startNodalProxy(
       const host = url.slice(0, i);
       const port = Number(url.slice(i + 1)) || 443;
       const d: Decision = host ? await classify(host, port) : { kind: 'unresolved' };
+      if (closed) return;
       if (d.kind !== 'forward') {
         clientSocket.end(tunnelRefusal(d, host));
         return;
       }
       let up: Socket;
       try {
-        up = await connectFirst(d.addrs, port);
+        up = await connectFirst(d.addrs, port, life);
       } catch {
-        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        if (!closed) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        return;
+      }
+      if (closed) {
+        up.destroy();
         return;
       }
       up.on('error', () => clientSocket.destroy());
@@ -381,15 +455,20 @@ export async function startNodalProxy(
       }
       const port = Number(target.port) || 80;
       const d = await classify(target.hostname, port);
+      if (closed) return;
       if (d.kind !== 'forward') {
         clientSocket.end(tunnelRefusal(d, target.hostname));
         return;
       }
       let up: Socket;
       try {
-        up = await connectFirst(d.addrs, port);
+        up = await connectFirst(d.addrs, port, life);
       } catch {
         clientSocket.destroy();
+        return;
+      }
+      if (closed) {
+        up.destroy();
         return;
       }
       up.on('error', () => clientSocket.destroy());
@@ -409,23 +488,43 @@ export async function startNodalProxy(
     })();
   });
 
-  const signal = deps.signal;
+  // Chaque connexion acceptée est tenue dès son arrivée : HTTP, et la même
+  // socket quand elle devient un tunnel (CONNECT, upgrade), que
+  // `closeAllConnections` ne coupe pas (mesuré, Node 26 : le tunnel reste
+  // ouvert et le rappel de `close` l'attend).
+  server.on('connection', (s: Socket) => life.hold(s));
+
+  const onAbort = (): void => void stop();
+  const stop = (): Promise<void> =>
+    (stopped ??= new Promise<void>((resolve) => {
+      closed = true;
+      signal?.removeEventListener('abort', onAbort);
+      for (const s of held) s.destroy();
+      held.clear();
+      startStopped?.();
+      // Un écouteur fermé avant d'être lié ne l'est jamais ensuite : Node rend
+      // ERR_SERVER_NOT_RUNNING au rappel et n'émet pas `listening` (mesuré,
+      // Node 26). Le rappel arrive dans les deux cas.
+      server.close(() => resolve());
+    }));
+
   if (signal?.aborted) throw signal.reason;
-  await new Promise<void>((resolve, reject) =>
-    server.listen(0, '127.0.0.1', () => {
-      // Arrivé après l'abandon : rangé à l'arrivée, par lui-même.
-      if (signal?.aborted) server.close(() => reject(signal.reason));
-      else resolve();
-    }),
-  );
+  signal?.addEventListener('abort', onAbort, { once: true });
+  await new Promise<void>((resolve, reject) => {
+    // Seul le signal peut fermer le proxy avant qu'il ne soit rendu.
+    startStopped = () => reject(signal?.reason);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  startStopped = undefined;
+  // Abattu entre l'écoute et ici : fermé, et le démarrage le dit.
+  if (closed) {
+    await stopped;
+    throw signal?.reason;
+  }
   const port = (server.address() as AddressInfo).port;
   return {
     url: `http://127.0.0.1:${port}`,
     refusedCount: () => refused,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections?.();
-        server.close(() => resolve());
-      }),
+    close: stop,
   };
 }

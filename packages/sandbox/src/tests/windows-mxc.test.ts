@@ -11,7 +11,13 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { forceUnreadableProbe, tier, tierLabel } from './mxc-tier';
+import {
+  forceUnreadableProbe,
+  realMxc,
+  realMxcPreconditionMissing,
+  tier,
+  tierLabel,
+} from './mxc-tier';
 import {
   bareMxcProxy,
   closedLocalPort,
@@ -764,7 +770,7 @@ describe.runIf(isWindows && tier !== 'base-container')(
   },
 );
 
-describe.runIf(isWindows && tier === 'base-container')(
+describe.runIf(realMxc)(
   'mxcBackend — le vrai MXC, palier base-container (Windows only: MXC is the Windows backend of #628)',
   () => {
     // Les ports de Nodal que le régime proxy refuse (nodalDeniedEndpoints) sont
@@ -820,12 +826,11 @@ describe.runIf(isWindows && tier === 'base-container')(
           state: 'unavailable',
           code: 'SANDBOX_PROXY_UNREACHABLE',
         });
-        const missing =
-          'precondition missing: this machine drops the packets of a container to the host loopback ' +
-          `(control listener: ${control.reason}) (Nodal's proxy: ${status.state === 'unavailable' ? status.reason : status.state}); the available contract of the proxy regime cannot be proven here`;
-        // The default reporter does not print a skip note: the log must say it.
-        console.warn(`SKIPPED régime proxy: ${missing}`);
-        ctx.skip(missing);
+        realMxcPreconditionMissing(
+          ctx,
+          'this machine drops the packets of a container to the host loopback ' +
+            `(control listener: ${control.reason}) (Nodal's proxy: ${status.state === 'unavailable' ? status.reason : status.state}); the available contract of the proxy regime cannot be proven here`,
+        );
         return;
       }
       expect(status, JSON.stringify(status)).toMatchObject({
@@ -886,7 +891,7 @@ describe.runIf(isWindows && tier === 'base-container')(
 const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
 const nodeInMxcRange = (major === 24 && minor >= 21) || (major === 26 && minor >= 8) || major > 26;
 
-describe.runIf(isWindows && tier === 'base-container' && !nodeInMxcRange)(
+describe.runIf(realMxc && !nodeInMxcRange)(
   'mxcBackend — le Node de l’utilisateur est trop ancien pour le SDK (Windows, palier base-container)',
   () => {
     // D5 : le courtier tourne sur le Node DÉDIÉ que Nodal télécharge, pas sur
