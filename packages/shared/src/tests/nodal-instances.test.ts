@@ -95,6 +95,13 @@ describe('the instance registry', () => {
   // (`placeThenJudge`). Its write is made to fail for real here, sequentially
   // in this process: a directory sits where it stages its file
   // (`<file>.<pid>.tmp`), so writing it fails whatever the platform.
+  //
+  // What these tests prove: a real failure of the write, deterministic (it
+  // happens on every run), and the judgement on the file read back after it.
+  // What they do not prove: the collision between two processes itself. No
+  // test makes two real processes rename at the same moment; without a seam
+  // in the production code such a test would turn red only now and then if
+  // the rule broke.
   const blockStaging = (file: string) => mkdirSync(`${file}.${process.pid}.tmp`);
 
   it('the entry already in place when this registration’s own write fails: kept, not an error', () => {
