@@ -53,7 +53,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { installedPorts, pickFreePort } from '@nodal-agents/test-kit';
+import { installedPorts, pickFreePort, watchProcess } from '@nodal-agents/test-kit';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { answerStrangers, portConflictRefusal } from '../lib/ports.ts';
 import { processSnapshotWin, walkDescendants } from '../lib/processes.ts';
@@ -232,13 +232,14 @@ async function whatUpLeft(
     }
   }
   const processes = await processesLeft(install, upPid);
-  // Read, then stopped by the pid just read: a case leaves nothing behind,
-  // whatever `up` did.
+  // Stopped through a watch opened on each pid just read (#841: never by the
+  // bare number), so a case leaves nothing behind, whatever `up` did.
   for (const pid of processes) {
+    const watch = await watchProcess(pid);
     try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      /* ended meanwhile */
+      watch.kill('SIGKILL');
+    } finally {
+      watch.release();
     }
   }
   return {
