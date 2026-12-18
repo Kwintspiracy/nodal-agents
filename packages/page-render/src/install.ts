@@ -63,8 +63,11 @@ export const RENDERER_DIR_ENV = 'NODALAI_RENDERER_DIR';
  * Pas une entrée de `NODAL_HOME_OVERRIDES` : cette table est écrite dans le
  * registre des instances, que chaque version lit au format strict ; une
  * entrée de plus y ferait refuser le registre par les versions d'avant qui
- * tournent sur la même machine. Le moteur n'est pas une donnée à protéger
- * (c'est un programme publié par Google) : il n'a rien à y faire.
+ * tournent sur la même machine. Le moteur n'est pas un secret (c'est un
+ * programme publié par Google) : il n'a rien à y faire. `nodal-agents
+ * renderer install`, comme `up`, contrôle le dossier de Nodal avant de l'y
+ * télécharger (apps/cli/src/lib/start-lock.ts) ; un dossier choisi ailleurs
+ * par NODALAI_RENDERER_DIR n'est pas contrôlé par Nodal.
  */
 export function rendererDir(
   env: Readonly<Record<string, string | undefined>> = process.env,
