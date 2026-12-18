@@ -88,7 +88,12 @@ export interface StartLock {
   release(): void;
 }
 
-/** The folders this process has already said it checks: the line is said once per command. */
+/**
+ * The folders this process has already said it checks: the line is said once
+ * per process and folder, and recorded before the check runs. In the CLI one
+ * process runs one command. A caller that catches a refusal and runs another
+ * command in the same process gets the check again, but not its line.
+ */
 const saidChecking = new Set<string>();
 
 /** Test-only: a new command in the same process (a test file runs several). */
@@ -97,18 +102,29 @@ export function _forgetSaidCheckingForTests(): void {
 }
 
 /**
- * The first step of the CLI commands that start Nodal or write its config,
- * `up`, `init` and `reset`: said on stdout, then the folder created and made
- * private, or refused (`NodalHomeNotPrivateError`). Nothing in the folder is
- * read before. Other commands read the folder without it (`down`, `open`,
- * `mcp`, `service` among them): `down` must still stop an install that a
- * start would refuse. The runner and the dashboard open the folder
- * themselves (`openNodalHome`). A
- * command that reads the folder before it takes the start lock (`init` reads
- * the config, then asks its questions, then writes under the lock) calls it
- * first; the start lock calls it again, which neither reads the folder again
- * (private-folder.ts keeps it once per process) nor says the line again.
- * Returns the folder.
+ * Check the Nodal folder: said on stdout (once per process and folder, see
+ * `saidChecking`), then the folder created and made private, or refused
+ * (`NodalHomeNotPrivateError`). Returns the folder.
+ *
+ * The rule: a command that starts Nodal, installs its start or writes its
+ * configuration calls it before anything in the Nodal folder is read or
+ * written, and before any question: `up`, `init`, `reset` and
+ * `service install`. It is not always their very first step: `up` looks for
+ * the database's programs first, and places what they need beside them, in
+ * the package, not in the folder; `reset` looks whether the folder exists at
+ * all, before the check creates it.
+ *
+ * Other commands read the folder without it: `down`, `service uninstall` and
+ * `service status` must still stop or remove an install that a start would
+ * refuse; `logs`, `open`, `mcp serve`, `checkpoints` and `renderer status`
+ * read it. The runner and the dashboard open the folder themselves
+ * (`openNodalHome`).
+ *
+ * A command that reads the folder before it takes the start lock (`init`
+ * reads the config, then asks its questions, then writes under the lock)
+ * calls it first; the start lock calls it again, which neither reads the
+ * folder again (private-folder.ts keeps it once per process) nor says the
+ * line again.
  */
 export function checkNodalFolder(env: Readonly<Record<string, string | undefined>>): string {
   const home = nodalHome(env);
