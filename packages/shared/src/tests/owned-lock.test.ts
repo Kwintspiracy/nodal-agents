@@ -304,14 +304,15 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
     ] as const) {
       const h = holder({ birth: recorded });
       const path = plant(newDir(), h);
-      // The holder ends 50 ms after the take starts: a take that waited would
-      // see it gone and take the lock over. It must not wait at all.
-      const endsAt = Date.now() + 50;
+      // The holder is alive for the three questions one attempt asks about it
+      // (is it running, its mark, is it still running after the reading), and
+      // has ended for any question after: a take that tried again would see
+      // it gone and take the lock over. Judged on what was asked, never on
+      // the clock.
+      let asked = 0;
       const others: Others = {
         get [h.pid]() {
-          return Date.now() < endsAt
-            ? { running: true, birth: live }
-            : { running: false, birth: null };
+          return ++asked <= 3 ? { running: true, birth: live } : { running: false, birth: null };
         },
       };
       const err = await refusal(form.take(path, others, { waitMs: 2_000 }));
@@ -319,8 +320,70 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
       expect(err.message).not.toContain('It was still held after');
       expect(err.message).toContain(path);
       expect(readLockHolder(path)?.nonce).toBe(h.nonce);
+      expect(asked).toBe(3);
     }
   });
+
+  // A release is done once the file is no longer this holder's, and not
+  // before: a removal that fails keeps the lock held, and tries again.
+  it('a release that fails keeps the lock held and its exit hook armed; the next release removes it', async () => {
+    const path = join(newDir(), 'x.lock');
+    const lock = await form.take(path);
+    const ours = readFileSync(path, 'utf-8');
+    // The file cannot be read nor removed: a folder stands where it was.
+    rmSync(path);
+    mkdirSync(path);
+    const written: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      lock.release();
+    } finally {
+      process.stderr.write = write;
+    }
+    expect(written.join('')).toContain(`LOCK_NOT_RELEASED ${path}:`);
+    expect(written.join('')).toContain('this process still holds it');
+    expect(process.listeners('exit')).toContain(lock.release);
+    // The cause passes: the file is ours again, as it was.
+    rmSync(path, { recursive: true });
+    writeFileSync(path, ours);
+    lock.release();
+    expect(existsSync(path)).toBe(false);
+    expect(process.listeners('exit')).not.toContain(lock.release);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: another program holding the lock file a moment delays the release, never fails it',
+    async () => {
+      const dir = newDir();
+      const path = join(dir, 'x.lock');
+      const lock = await form.take(path);
+      const marker = join(dir, 'held');
+      // Another process opens the lock file alone (share mode none) for 600 ms.
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const fs=require('fs');const fd=fs.openSync(process.argv[1],fs.constants.O_RDONLY|0x10000000);` +
+            `fs.writeFileSync(process.argv[2],'');setTimeout(()=>fs.closeSync(fd),600);`,
+          path,
+          marker,
+        ],
+        { stdio: 'ignore', windowsHide: true },
+      );
+      const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
+      while (!existsSync(marker)) await new Promise((r) => setTimeout(r, 20));
+      expect(() => readFileSync(path)).toThrow(/EPERM|EBUSY|EACCES/);
+      lock.release();
+      await exited;
+      expect(existsSync(path)).toBe(false);
+      expect(process.listeners('exit')).not.toContain(lock.release);
+    },
+    20_000,
+  );
 
   // The verdict is given on what is true AFTER the reading of the mark, which
   // takes time (a PowerShell run on Windows): never on what was true before.
@@ -393,8 +456,8 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
     const err = await refusal(form.take(path, others, { waitMs: 150, readMark }));
     expect(err.code).toBe('LOCK_HELD');
     expect(err.message).toContain(
-      `held by a test holder (pid ${second.pid}, since ${second.since}), which is running; ` +
-        'its creation could not be read before the wait ended.',
+      `held by a test holder (pid ${second.pid}, since ${second.since}), which was running ` +
+        'when its creation was asked for; that reading did not finish before the wait ended.',
     );
     expect(err.message).toContain('It was still held after 150 ms.');
     expect(readLockHolder(path)?.nonce).toBe(second.nonce);

@@ -1,7 +1,8 @@
-// owned-lock.ts — a lock file whose holder is known, shared by every Nodal
-// program that needs one: the CLI's start lock (one `up` at a time per Nodal
-// folder, held for minutes) and a short lock around a read-modify-write of a
-// state file, taken by the CLI and the dashboard alike (held for milliseconds).
+// owned-lock.ts — a lock file whose holder is known, for every Nodal program
+// that needs one. Its only user at this head is the CLI's start lock (one `up`
+// at a time per Nodal folder, held for minutes). It is also meant for a short
+// lock around a read-modify-write of a state file, to be taken by the CLI and
+// the dashboard alike (held for milliseconds; #1217).
 //
 // Both ask the same question when they find the lock taken: is its holder
 // still at work, or did it die without releasing it? There is one answer in
@@ -58,6 +59,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, unlinkSync } from 'node:fs';
+import { retryTransientHold } from './rename-with-retry';
 import { z } from 'zod';
 import { createFileExclusiveSync } from './exclusive-create';
 
@@ -362,11 +364,21 @@ export interface OwnedLockOptions {
    * How long to keep trying while a LIVE holder has it, in ms; 0 (the default)
    * fails at once. Never applies to an unconfirmed or unreadable lock.
    *
-   * It bounds the take beyond its first attempt: no try starts after it, and a
-   * mark read during a later try is given only the time that remains (a
-   * reading it cuts is LOCK_HELD, "not confirmed before the wait ended"). The
-   * first attempt reads with its own bound (PROBE_TIMEOUT_MS per reading),
-   * else a take with no wait could never confirm nor take over a holder.
+   * THE BOUND OF A TAKE, written here and nowhere else. A take lasts at most:
+   *   1. the reading of this process's own mark, before the wait's clock
+   *      starts: at most PROBE_TIMEOUT_MS, once per process (it is kept);
+   *   2. in its first attempt, one reading per lock file it meets held by a
+   *      running process: the lock's holder, then, when a taker ended while
+   *      holding it, the holder of a takeover lock, and so on; each at most
+   *      PROBE_TIMEOUT_MS. A holder already read in this take is not read
+   *      again;
+   *   3. then `waitMs`: no try starts after it, and a reading during a later
+   *      try is given only what remains (a reading it cuts is LOCK_HELD,
+   *      "not confirmed before the wait ended").
+   * So with no wait and one live holder met: up to PROBE_TIMEOUT_MS for its
+   * mark, plus PROBE_TIMEOUT_MS for this process's own the first time. The
+   * first attempt gives each reading its whole bound, else a take with no
+   * wait could never confirm nor take over a holder.
    */
   waitMs?: number;
   /** Interval between two tries while waiting, in ms (default 20). */
@@ -380,10 +392,11 @@ export interface OwnedLock {
   /** A holder found gone and taken over on the way in, for the caller to say. */
   readonly tookOver: LockHolder | null;
   /**
-   * Remove the file if it still holds our nonce. Synchronous and idempotent;
-   * never throws (it also runs at process exit): a removal that fails is
-   * written to stderr as LOCK_NOT_RELEASED, and the next taker finds the
-   * holder gone once this process has ended.
+   * Remove the file if it still holds our nonce. Synchronous; never throws
+   * (it also runs at process exit). Done once the file is no longer ours: a
+   * removal that fails is written to stderr as LOCK_NOT_RELEASED and the lock
+   * stays held, tried again at the next call and at exit; the next taker
+   * finds the holder gone once this process has ended.
    */
   release(): void;
 }
@@ -443,7 +456,8 @@ function* attempt(
             'LOCK_HELD',
             path,
             `${path} is held by ${holder.purpose} (pid ${holder.pid}, since ${holder.since}), ` +
-              'which is running; its creation could not be read before the wait ended.',
+              'which was running when its creation was asked for; that reading did not ' +
+              'finish before the wait ended.',
             holder,
           );
         }
@@ -493,6 +507,9 @@ function* attempt(
       }
       throw err;
     }
+    // The takeover lock is removed whatever happened under it; an error met
+    // under it comes out first, a failure to remove it only when there was none.
+    let failure: { err: unknown } | null = null;
     try {
       yield { kind: 'takeoverHeld', holder };
       // Read again under that lock: the file may already be a newer holder's.
@@ -509,9 +526,17 @@ function* attempt(
         }
         tookOver = holder;
       }
-    } finally {
-      removeIfHolder(takeover, me.nonce);
+    } catch (err) {
+      failure = { err };
     }
+    try {
+      removeIfHolder(takeover, me.nonce);
+    } catch (err) {
+      // Left in place, it names this live process: a later taker of the same
+      // dead holder is told the lock is held until this process ends.
+      failure ??= { err: lockFailed(takeover, 'removed after the takeover', err) };
+    }
+    if (failure !== null) throw failure.err;
   }
   throw new OwnedLockError(
     'LOCK_HELD',
@@ -579,10 +604,7 @@ export async function takeOwnedLock(
   }
 }
 
-/**
- * How long the next mark reading of a try may take: its own bound in the
- * first attempt, what remains of the wait after (0: not read at all).
- */
+/** How long the next mark reading of a try may take (see `waitMs`, THE BOUND OF A TAKE). */
 function readBudget(first: boolean, deadline: number): () => number {
   return () => (first ? PROBE_TIMEOUT_MS : Math.min(PROBE_TIMEOUT_MS, deadline - Date.now()));
 }
@@ -673,18 +695,29 @@ function sleepSync(ms: number): void {
 
 function held(path: string, me: LockHolder, tookOver: LockHolder | null): OwnedLock {
   let released = false;
+  // Released only once its file is no longer ours. A removal that fails
+  // leaves both the flag and the exit hook as they are: the next `release()`,
+  // or this process's exit, tries again.
+  //
+  // What an exit costs at worst: `release()` runs synchronously in the exit
+  // hook, and its reading and its removal each wait out another program's
+  // passing hold for up to RENAME_RETRY_MS (Windows; `retryTransientHold`):
+  // up to twice that bound per lock still held, only while another program
+  // holds its file the whole time.
   const release = (): void => {
     if (released) return;
-    released = true;
-    process.removeListener('exit', release);
     try {
       removeIfHolder(path, me.nonce);
     } catch (err) {
       process.stderr.write(
         `LOCK_NOT_RELEASED ${path}: ${(err as Error).message} ` +
-          '(the next taker finds its holder gone once this process has ended)\n',
+          '(this process still holds it; tried again at its next release and at its exit; ' +
+          'once this process has ended, the next taker finds its holder gone)\n',
       );
+      return;
     }
+    released = true;
+    process.removeListener('exit', release);
   };
   process.on('exit', release);
   return { path, holder: me, tookOver, release };
@@ -721,19 +754,41 @@ function lockFailed(path: string, doing: string, err: unknown): OwnedLockError {
  * by a real holder process in owned-lock.test.ts, on every system the CI
  * runs). A mark that cannot be read proves nothing (`unknown`).
  */
+//
+// Returns once the file no longer holds `nonce`; throws when that cannot be
+// said (the file cannot be read, or removed, past another program's passing
+// hold). A file that says nothing readable is not ours: ours is written whole
+// before it is linked into place.
 function removeIfHolder(path: string, nonce: string): void {
-  let holder: LockHolder | null;
+  let raw: string;
   try {
-    holder = readLockHolder(path);
-  } catch {
-    return; // not ours to judge, and never ours to delete
+    raw = retryTransientHold(() => readFileSync(path, 'utf-8'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
   }
-  if (holder?.nonce === nonce) unlinkQuiet(path);
+  const holder = HolderSchema.safeParse(safeJson(raw));
+  if (holder.success && holder.data.nonce === nonce) unlinkQuiet(path);
 }
 
+function safeJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remove a lock file; absent is done. THE REMOVALS OF THIS MODULE all go
+ * here, under the same passing-hold policy as a rename (`retryTransientHold`):
+ * a holder's own release (`removeIfHolder`, from `release()`), the removal of
+ * a dead holder's file under its takeover lock (`attempt`), and the removal of
+ * that takeover lock after it (`removeIfHolder`).
+ */
 function unlinkQuiet(path: string): void {
   try {
-    unlinkSync(path);
+    retryTransientHold(() => unlinkSync(path));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
