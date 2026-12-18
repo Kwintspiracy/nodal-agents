@@ -106,6 +106,83 @@ describe('admitRequest: a page proves who sends it @cap:se-connecter/moteur', ()
     ).toBeNull();
   });
 
+  it('own page = the exact origin the request was addressed to: scheme, host and port all count', () => {
+    // [Host, appUrl, Origin, own?]. The scheme of that origin is the one APP_URL
+    // declares for the Host's authority, plain http otherwise: never the
+    // Origin's own.
+    const table: [string, string | undefined, string, boolean][] = [
+      ['localhost:3000', 'http://localhost:3000', 'http://localhost:3000', true],
+      ['localhost:3000', 'http://localhost:3000', 'https://localhost:3000', false],
+      ['localhost:3000', 'http://localhost:3000', 'http://localhost:3001', false],
+      ['localhost:3000', 'http://localhost:3000', 'http://localhost', false],
+      ['127.0.0.1:3000', 'http://localhost:3000', 'http://127.0.0.1:3000', true],
+      ['127.0.0.1:3000', 'http://localhost:3000', 'https://127.0.0.1:3000', false],
+      ['192.168.1.20:3000', 'http://localhost:3000', 'http://192.168.1.20:3000', true],
+      ['192.168.1.20:3000', 'http://localhost:3000', 'https://192.168.1.20:3000', false],
+      ['localhost', undefined, 'http://localhost', true],
+      ['localhost', undefined, 'http://localhost:80', true],
+      ['localhost', undefined, 'https://localhost', false],
+      ['app.example', 'https://app.example', 'https://app.example', true],
+      ['app.example', 'https://app.example', 'https://app.example:443', true],
+      ['app.example', 'https://app.example', 'http://app.example', false],
+      ['app.example', 'https://app.example', 'https://app.example:8443', false],
+      ['app.example:443', 'https://app.example', 'https://app.example', true],
+      ['APP.Example', 'https://app.example', 'https://app.example', true],
+      ['app.example:8443', 'https://app.example:8443', 'https://app.example:8443', true],
+      ['app.example:8443', 'https://app.example:8443', 'http://app.example:8443', false],
+      // The dashboard reached directly, on its own port, by APP_URL's name:
+      // that authority is not the one APP_URL declares, so the scheme is http.
+      ['app.example:3000', 'https://app.example', 'http://app.example:3000', true],
+      ['app.example:3000', 'https://app.example', 'https://app.example:3000', false],
+      ['[::1]:3000', 'http://localhost:3000', 'http://[::1]:3000', true],
+      ['[::1]:3000', 'http://localhost:3000', 'https://[::1]:3000', false],
+    ];
+    const wrong: string[] = [];
+    for (const [host, appUrl, origin, own] of table) {
+      const verdict = admitRequest(facts({ servesPages: true, host, appUrl, origin }));
+      if (
+        (verdict === null) !== own ||
+        (verdict !== null && verdict.reason !== 'origin_not_allowed')
+      ) {
+        wrong.push(
+          `Host ${host}, APP_URL ${String(appUrl)}, Origin ${origin}: ${JSON.stringify(verdict)}`,
+        );
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('an opaque, unparseable or non-http Origin is never the own page', () => {
+    for (const origin of [
+      'null',
+      'garbage',
+      'http://',
+      'ftp://localhost:3000',
+      'chrome-extension://abcdefghijklmnop',
+      'file:///C:/x.html',
+      // Its URL origin is http://localhost:3000, but it is not an http(s) page.
+      'blob:http://localhost:3000/0b1d',
+    ]) {
+      expect(
+        admitRequest(facts({ servesPages: true, host: 'localhost:3000', origin })),
+        origin,
+      ).toEqual(ORIGIN_REFUSED);
+    }
+  });
+
+  it('a server that serves no page has no own page, even at the exact origin it is reached at', () => {
+    expect(
+      admitRequest(
+        facts({
+          servesPages: false,
+          host: 'app.example',
+          appUrl: 'https://app.example',
+          origin: 'https://app.example',
+        }),
+      ),
+    ).toEqual(ORIGIN_REFUSED);
+  });
+
   it('a page whose Origin and Host agree on a foreign name is refused by the Host rule', () => {
     expect(
       admitRequest(facts({ servesPages: true, host: 'evil.test', origin: 'http://evil.test' })),
