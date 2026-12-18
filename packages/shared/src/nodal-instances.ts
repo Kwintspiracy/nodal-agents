@@ -111,6 +111,9 @@ export function registerNodalInstance(
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
   now: Date = new Date(),
+  // La couture des tests : le renommage, seul geste où deux inscriptions de la
+  // même instance se rencontrent.
+  rename: (from: string, to: string) => void = renameSync,
 ): string {
   const record = nodalInstanceRecord(env, userHome, platform, now);
   const file = recordFile(record.home, userHome, platform);
@@ -118,7 +121,7 @@ export function registerNodalInstance(
   try {
     mkdirSync(nodalInstancesDir(userHome, platform), { recursive: true });
     writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-    renameSync(tmp, file);
+    rename(tmp, file);
   } catch (err) {
     // Nettoyage seulement : sous Linux, `force` n'avale pas ENOTDIR quand un
     // FICHIER occupe la place du dossier, et c'est l'erreur d'origine qui compte.
