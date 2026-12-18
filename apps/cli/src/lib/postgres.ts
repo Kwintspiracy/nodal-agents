@@ -33,6 +33,7 @@ import {
   type ClaimVerdict,
   type LockfileClaim,
 } from './orphans.ts';
+import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
 
 /** What a reading found — and whether a process TABLE was behind it. */
 export interface ProcessTableReading {
@@ -556,8 +557,9 @@ export interface PostgresHandle {
  * password to config.json before the cluster exists. It is still known here
  * for one reason only: `ensureRolePassword` recognises a role that carries it
  * and moves that role to the install's password, or stops the start.
+ * Defined in @nodal-agents/shared/nodal-config: the sandbox reads it too.
  */
-export const LEGACY_PG_PASSWORD = 'nodalai';
+export { LEGACY_PG_PASSWORD };
 
 /** Postgres role name. Unchanged: rotating the role would orphan existing data. */
 export const PG_USER = 'nodalai';

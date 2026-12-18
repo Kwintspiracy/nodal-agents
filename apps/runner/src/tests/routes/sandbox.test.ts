@@ -28,7 +28,7 @@ let mine: string;
 const ACTIVE: SandboxStatus = {
   state: 'available',
   backend: 'mxc-processcontainer',
-  limits: ['SANDBOX_NETWORK_RAW_TCP_LOCAL: raw TCP has no route'],
+  limits: ['SANDBOX_NETWORK_SERVER_SAME_JOB: a server is reached by its own job only'],
 };
 
 /** Une app Hono qui pose le contexte que `requireRunnerAuth` poserait. */

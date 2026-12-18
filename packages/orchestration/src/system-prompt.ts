@@ -357,6 +357,13 @@ export interface DeploymentContext {
    * workspace la contient), pour que le routage devienne évident.
    */
   codeProjects?: CodeProjectSummary[];
+  /**
+   * The codes of the limits Nodal's sandbox MEASURED on this machine (#1243),
+   * read by the runner from the status its shell engine uses
+   * (`sandbox.status()`). Absent or empty when the sandbox is not available.
+   * The block says only those it knows (`SANDBOX_LIMIT_CLAUSES`).
+   */
+  sandboxLimits?: readonly string[];
 }
 
 /**
@@ -389,6 +396,16 @@ export interface CodeProjectSummary {
 }
 
 // ─── buildRuntimeBlock ────────────────────────────────────────────────────────
+
+/**
+ * The sandbox limits the `## Runtime` block knows how to say to the agent, by
+ * code (#1243). Only what changes what the agent does: a server it starts
+ * cannot be opened from the user's browser where the probe measured so.
+ */
+const SANDBOX_LIMIT_CLAUSES: Readonly<Record<string, string>> = {
+  SANDBOX_NETWORK_SERVER_SAME_JOB:
+    "a server it starts is reached only by later commands of the same job, not from the user's browser",
+};
 
 /**
  * Render the `## Runtime` block injected into every agent's system prompt.
@@ -428,6 +445,17 @@ export function buildRuntimeBlock(
       ? `LAN — the dashboard is reachable by other devices on the local network${d.lanAddresses && d.lanAddresses.length > 0 ? ` at ${d.lanAddresses.join(', ')}` : ''}; multiple users may share this instance.`
       : `loopback — the dashboard is bound to localhost only; single-user instance on this machine.`;
 
+  // What a confined command reaches (#1243). The form's facts hold on every
+  // machine; what a server started in a container allows depends on the
+  // machine, so its clause is said only where the probe MEASURED the limit
+  // (`d.sandboxLimits`). The list is POSITIVE: a limit the block does not know
+  // never enters the prompt, and a weakness the probe found (for the owner,
+  // not the agent) has no clause here.
+  const sandboxClauses = (d.sandboxLimits ?? [])
+    .filter((code) => Object.hasOwn(SANDBOX_LIMIT_CLAUSES, code))
+    .map((code) => SANDBOX_LIMIT_CLAUSES[code]);
+  const sandboxSentence = `When Nodal's sandbox confines a command (its result says \`sandbox.confined: true\`), local services stay reachable directly, over any protocol; the internet only through the proxy in \`HTTPS_PROXY\`, and a client that ignores it must be given it (for example Windows PowerShell 5.1: \`-Proxy $env:HTTPS_PROXY\`)${sandboxClauses.map((c) => `; ${c}`).join('')}.`;
+
   const lines: string[] = [
     `## Runtime`,
     ``,
@@ -441,8 +469,8 @@ export function buildRuntimeBlock(
       : `This runner does not know which Nodal-Agents version it is.`,
     ``,
     nodalTools
-      ? `- Local services on this machine are reachable directly at \`127.0.0.1\` / \`localhost\` (a local API, a database, or an app such as ComfyUI on \`:8188\`). Call them directly. When Nodal's sandbox confines a command (its result says \`sandbox.confined: true\`), local services are reached over HTTP/HTTPS only, through the sandbox proxy: a raw-TCP client (a database driver, for instance) to a local service has no route, and Nodal's own ports are refused. NEVER ask the user to expose a local service through a public tunnel (ngrok, cloudflared) — it is unnecessary here and a needless security risk.`
-      : `- Local services on this machine are reachable at \`127.0.0.1\` / \`localhost\` (a local API, a database, or an app such as ComfyUI on \`:8188\`) — a job can reach them there. When Nodal's sandbox confines a command (its result says \`sandbox.confined: true\`), local services are reached over HTTP/HTTPS only, through the sandbox proxy: a raw-TCP client (a database driver, for instance) to a local service has no route, and Nodal's own ports are refused. NEVER tell the user to expose a local service through a public tunnel (ngrok, cloudflared): it is unnecessary here and a needless security risk.`,
+      ? `- Local services on this machine are reachable directly at \`127.0.0.1\` / \`localhost\` (a local API, a database, or an app such as ComfyUI on \`:8188\`). Call them directly. ${sandboxSentence} NEVER ask the user to expose a local service through a public tunnel (ngrok, cloudflared) — it is unnecessary here and a needless security risk.`
+      : `- Local services on this machine are reachable at \`127.0.0.1\` / \`localhost\` (a local API, a database, or an app such as ComfyUI on \`:8188\`) — a job can reach them there. ${sandboxSentence} NEVER tell the user to expose a local service through a public tunnel (ngrok, cloudflared): it is unnecessary here and a needless security risk.`,
     `- Network: ${networkLine}`,
   ];
 

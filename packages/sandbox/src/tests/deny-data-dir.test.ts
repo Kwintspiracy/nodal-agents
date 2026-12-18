@@ -28,7 +28,7 @@ import {
   noWorkspaceSandbox,
   openNodalPrograms,
 } from '../index';
-import { tier } from './mxc-tier';
+import { realMxc } from './mxc-tier';
 
 const isWindows = process.platform === 'win32';
 
@@ -71,7 +71,7 @@ const status = sandbox ? await sandbox.status() : undefined;
 // données entier rend la sonde indisponible (son script vit dessous), et une
 // suite qui se saute alors ne prouverait rien.
 
-describe.runIf(isWindows && tier === 'base-container')(
+describe.runIf(realMxc)(
   'production layout: the sandbox is available with Nodal’s data dir in place @cap:executer-une-commande/moteur (Windows, MXC base-container)',
   () => {
     it('the probe, whose scripts live under the data dir, says available', () => {
@@ -145,7 +145,7 @@ function fingerprint(dir: string): string {
 let shortSecret = '';
 let junction = '';
 
-describe.runIf(isWindows && tier === 'base-container')(
+describe.runIf(realMxc)(
   'production layout: a confined command cannot read Nodal’s data dir, its workspace stays usable, git works in it @cap:executer-une-commande/moteur (Windows, MXC)',
   () => {
     let out: Record<string, string>;

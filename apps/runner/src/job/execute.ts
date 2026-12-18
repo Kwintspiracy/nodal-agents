@@ -2233,7 +2233,11 @@ async function runJobTracked(
   // of #657 pass 4): every send tool reads `jobChatId` ON `jobChatChannel`
   // only (`jobChatOn`, @nodal-agents/delivery), never on another channel.
   const jobChatChannel = (job.chatChannel as ChannelKind | null) ?? null;
-  const deployment = await getDeploymentContext(db, job.entityId ?? undefined);
+  const deployment = await getDeploymentContext(
+    db,
+    job.entityId ?? undefined,
+    jobProcessScope(job.id).sandbox,
+  );
   // Shared-workspace inventory — gives the agent sight of what already exists
   // so it reuses artifacts instead of recreating them (see workspace-inventory.ts).
   const workspaceInventory = sharedWorkspacePath

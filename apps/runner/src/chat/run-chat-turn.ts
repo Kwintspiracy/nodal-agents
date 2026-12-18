@@ -59,6 +59,7 @@ import {
   type ReplyRendering,
 } from '@nodal-agents/shared';
 import { watchCallProgress } from '../job/call-progress.ts';
+import { defaultSandbox } from '@nodal-agents/sandbox';
 
 // F-12 (audit #2): the old HISTORY_LIMIT=20 bounded history by TURN COUNT, not
 // size — 20 large turns (verbose replies, or several escalation blocks with
@@ -887,7 +888,7 @@ export async function runChatTurn(opts: {
   // 3. System prompt — memory is AUTO-INJECTED here (recall is free). The
   //    origin (the dashboard, or a device, #945) job-context steers the agent
   //    to reply in plain text.
-  const deployment = await getDeploymentContext(db, entityId);
+  const deployment = await getDeploymentContext(db, entityId, defaultSandbox());
   // Le fil et son projet courant (P6). Chargé APRÈS l'insert du tour utilisateur
   // (1b ci-dessus) — d'où le « moins un » dans le compte des tours précédents,
   // qui vit dans `loadConversationContext`.

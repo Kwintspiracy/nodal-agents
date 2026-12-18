@@ -25,10 +25,11 @@
 // commande : elle n'est jamais lancée hors du bac à sable à sa place.
 
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { sandboxHostDir } from './job-host';
+import { isProcessAlive } from './process-tree';
 
 /**
  * La version épinglée du Node du courtier : la dernière 24 LTS (Krypton) au
@@ -85,23 +86,39 @@ export class BrokerNodeUnavailable extends Error {
 export interface BrokerNodeDeps {
   /** Base des URLs nodejs.org ; une barre finale. */
   readonly distBaseUrl?: string;
-  /** Récupère une URL en octets (node.exe). */
-  readonly fetchBytes?: (url: string) => Promise<Uint8Array>;
+  /** Récupère une URL en octets (node.exe) ; `signal` l'interrompt. */
+  readonly fetchBytes?: (url: string, signal: AbortSignal) => Promise<Uint8Array>;
   /**
    * La somme attendue, pour les tests qui servent un faux node.exe (le produit
    * ne la passe jamais : il vérifie contre `BROKER_NODE_SHA256` épinglé).
    */
   readonly expectedSha256?: string;
+  /**
+   * Celui qui attend ne veut plus du Node (le bac à sable relâché, #1243) :
+   * son attente rejette avec la raison du signal, et le téléchargement est
+   * interrompu quand plus personne ne l'attend. Rien n'est écrit alors.
+   */
+  readonly signal?: AbortSignal;
 }
 
 const DEFAULT_BASE = 'https://nodejs.org/dist/';
-const defaultFetchBytes = async (url: string): Promise<Uint8Array> => {
-  const r = await fetch(url);
+const defaultFetchBytes = async (url: string, signal: AbortSignal): Promise<Uint8Array> => {
+  const r = await fetch(url, { signal });
   if (!r.ok) throw new Error(`${r.status} ${r.statusText} for ${url}`);
   return new Uint8Array(await r.arrayBuffer());
 };
 
-const inFlight = new Map<string, Promise<string>>();
+/**
+ * Un téléchargement en cours, partagé par ceux qui l'attendent. `waiters` :
+ * combien l'attendent encore ; une attente SANS signal le tient jusqu'au bout.
+ */
+interface Download {
+  readonly done: Promise<string>;
+  readonly abort: AbortController;
+  waiters: number;
+}
+
+const inFlight = new Map<string, Download>();
 
 /**
  * Le chemin du Node du courtier, téléchargé (et vérifié contre la somme
@@ -119,12 +136,42 @@ export function ensureBrokerNode(
   const path = brokerNodePath(version, arch);
   if (existsSync(path)) return Promise.resolve(path);
   const key = `${version}:${arch}`;
-  let p = inFlight.get(key);
-  if (!p) {
-    p = download(deps, version, arch).finally(() => inFlight.delete(key));
-    inFlight.set(key, p);
+  const signal = deps.signal;
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  let d = inFlight.get(key);
+  if (!d) {
+    const abort = new AbortController();
+    const done = download(deps, version, arch, abort.signal).finally(() => {
+      if (inFlight.get(key) === entry) inFlight.delete(key);
+    });
+    const entry: Download = { done, abort, waiters: 0 };
+    inFlight.set(key, entry);
+    d = entry;
   }
-  return p;
+  const shared = d;
+  shared.waiters++;
+  if (!signal) return shared.done;
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = (): void => {
+      // Le dernier qui l'attendait s'en va : le téléchargement s'arrête.
+      if (--shared.waiters === 0) {
+        shared.abort.abort(signal.reason);
+        if (inFlight.get(key) === shared) inFlight.delete(key);
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    shared.done.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
 }
 
 /** La somme épinglée attendue pour cette arch (ou celle qu'un test injecte). */
@@ -161,30 +208,54 @@ export function verifyPinnedNodeSync(path: string, expected: string): void {
   );
 }
 
-async function download(deps: BrokerNodeDeps, version: string, arch: string): Promise<string> {
+async function download(
+  deps: BrokerNodeDeps,
+  version: string,
+  arch: string,
+  signal: AbortSignal,
+): Promise<string> {
   const a = winArch(arch);
   const base = deps.distBaseUrl ?? DEFAULT_BASE;
   const fetchBytes = deps.fetchBytes ?? defaultFetchBytes;
   const expected = deps.expectedSha256 ?? BROKER_NODE_SHA256[a];
   const dir = brokerNodeDir(version, arch);
   const path = join(dir, 'node.exe');
+  const tmp = `${path}.${process.pid}.part`;
   try {
-    const bytes = await fetchBytes(`${base}v${version}/${a}/node.exe`);
+    const bytes = await fetchBytes(`${base}v${version}/${a}/node.exe`, signal);
+    signal.throwIfAborted();
     const got = createHash('sha256').update(bytes).digest('hex');
     if (got !== expected) {
       throw new Error(`SHA-256 mismatch for ${a}/node.exe: expected ${expected}, got ${got}`);
     }
     await mkdir(dir, { recursive: true });
+    await removeOrphanParts(dir);
     // Écriture atomique : un fichier temporaire renommé, pour qu'un node.exe
     // présent soit toujours complet et vérifié.
-    const tmp = `${path}.${process.pid}.part`;
     await writeFile(tmp, bytes);
     await rename(tmp, path);
     return path;
   } catch (e) {
+    // Un fichier temporaire laissé par une écriture ou un renommage qui a
+    // échoué ne reste pas.
+    await rm(tmp, { force: true }).catch(() => undefined);
     throw new BrokerNodeUnavailable(
       `could not obtain Node ${version} (${a}) for the sandbox broker: ${e instanceof Error ? e.message : String(e)}`,
     );
+  }
+}
+
+/**
+ * Un fichier temporaire (`node.exe.<pid>.part`) laissé par un processus mort
+ * en pleine écriture (Nodal arrêté pendant le téléchargement) ne reste pas :
+ * il est retiré au téléchargement suivant. Celui d'un processus vivant (un
+ * autre Nodal qui télécharge en même temps) est laissé.
+ */
+async function removeOrphanParts(dir: string): Promise<void> {
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    const m = /^node\.exe\.(\d+)\.part$/.exec(name);
+    if (!m || isProcessAlive(Number(m[1]))) continue;
+    await rm(join(dir, name), { force: true }).catch(() => undefined);
   }
 }
 

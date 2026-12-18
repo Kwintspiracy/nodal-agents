@@ -16,6 +16,14 @@ import type {
   SandboxAgent,
   SandboxState,
 } from '@nodal-agents/shared';
+import {
+  isKnownSandboxLimit,
+  isSandboxWeakness,
+  sandboxLimitClass,
+  sandboxLimitCode,
+  type SandboxLimitCode,
+  type SandboxPerimeterLine,
+} from '@nodal-agents/shared/sandbox-settings';
 import { CLI_RUNTIME_LABELS, isCliRuntimeValue } from './cli-runtimes.ts';
 
 // ─── Le système, le moteur ───────────────────────────────────────────────────
@@ -47,6 +55,8 @@ const UNAVAILABLE_WORDS: Record<string, string> = {
   SANDBOX_BROKER_NODE_UNAVAILABLE: 'Its Node runtime could not be fetched',
   SANDBOX_PROXY_UNREACHABLE: 'Its network proxy cannot be reached',
   SANDBOX_NODAL_PORTS_UNKNOWN: "Nodal's own ports are unknown",
+  SANDBOX_PROBE_TIMEOUT:
+    'Its check did not finish in time when Nodal started; restart Nodal to check again',
 };
 
 export function unavailableWords(code: string): string {
@@ -100,7 +110,7 @@ export function stateCardWords(
     return state.enabled
       ? {
           title: 'Commands are confined',
-          body: 'Each command runs in its own container. It writes only in the folders below.',
+          body: 'Commands run in a container. They write only in the folders below.',
           engine: engineWords(status.backend),
           applies: 'from the next command',
         }
@@ -139,6 +149,55 @@ export interface PerimeterWords {
   tone: 'default' | 'warn';
 }
 
+/**
+ * Les trois valeurs d'une ligne du périmètre (#1243) : la promesse tenue ; la
+ * même chose que si la protection n'existait pas, quand une faiblesse dit
+ * qu'elle ne tient pas sur cette machine (le vocabulaire de la carte coupée) ;
+ * `Not checked`, quand les faiblesses disent seulement qu'elle n'a pas pu être
+ * vérifiée.
+ */
+interface LineValues {
+  held: string;
+  notHeld: string;
+  unchecked: string;
+}
+const READ_VALUES: LineValues = {
+  held: "Nodal's data",
+  notHeld: 'Nothing',
+  unchecked: 'Not checked',
+};
+const NETWORK_VALUES: LineValues = {
+  held: 'Internet via proxy',
+  notHeld: 'Direct internet',
+  unchecked: 'Not checked',
+};
+
+/**
+ * Une ligne du périmètre telle que l'état la MESURE : sa valeur selon ce que
+ * les faiblesses qui la démentent (`contradicts` de la table) ont trouvé, et
+ * leurs mots à la place de la phrase rassurante (`null` quand rien ne la
+ * dément).
+ */
+function measuredLine(
+  limits: readonly string[],
+  line: SandboxPerimeterLine,
+  values: LineValues,
+): { value: string; said: string | null } {
+  const against = limits.filter((l) => {
+    const c = sandboxLimitClass(l);
+    return c.kind === 'weakness' && 'contradicts' in c && c.contradicts === line;
+  });
+  if (against.length === 0) return { value: values.held, said: null };
+  const notHeld = against.some((l) => {
+    const c = sandboxLimitClass(l);
+    return 'finding' in c && c.finding === 'not-held';
+  });
+  return {
+    value: notHeld ? values.notHeld : values.unchecked,
+    said: against.map((l) => limitWords(l).words).join(' '),
+  };
+}
+
 export function perimeterWords(
   state: Pick<SandboxState, 'status' | 'enabled' | 'platform' | 'writableFolderCount' | 'network'>,
 ): { write: PerimeterWords; read: PerimeterWords; network: PerimeterWords } {
@@ -146,25 +205,28 @@ export function perimeterWords(
   if (regime === 'active') {
     const n = state.writableFolderCount;
     const portsKnown = 'deniedPorts' in state.network;
+    const limits = state.status.state === 'available' ? (state.status.limits ?? []) : [];
+    const read = measuredLine(limits, 'read', READ_VALUES);
+    const internet = measuredLine(limits, 'network', NETWORK_VALUES);
+    const local = `Local services on this computer are reachable. ${
+      portsKnown ? "Nodal's own ports require its key:" : "Nodal's own ports are unknown."
+    }`;
     return {
       write: {
         value: `${n} folder${n === 1 ? '' : 's'}`,
         subtle: 'Agent folders, allowed folders, the shared folder, a temp folder per run.',
         tone: 'default',
       },
-      read: { value: "Nodal's data", subtle: 'Its keys, settings and database.', tone: 'default' },
-      network: portsKnown
-        ? {
-            value: 'Web only',
-            subtle: "Internet and local services, over HTTP and HTTPS. Nodal's ports refused:",
-            tone: 'default',
-          }
-        : {
-            value: 'Web only',
-            subtle:
-              "Internet and local services, over HTTP and HTTPS. Nodal's ports are unknown, so none is refused.",
-            tone: 'warn',
-          },
+      read: {
+        value: read.value,
+        subtle: read.said ?? 'Its keys, settings and database.',
+        tone: read.said ? 'warn' : 'default',
+      },
+      network: {
+        value: internet.value,
+        subtle: `${internet.said ?? "Internet over HTTP and HTTPS, through Nodal's proxy."} ${local}`,
+        tone: internet.said || !portsKnown ? 'warn' : 'default',
+      },
     };
   }
   // Coupé, l'utilisateur l'a voulu : les valeurs alertent. Indisponible, la
@@ -193,14 +255,38 @@ export function perimeterWords(
 
 // ─── Les limites ─────────────────────────────────────────────────────────────
 
-/** Ce que le bac à sable n'arrête pas, une phrase par code de limite. */
-const LIMIT_WORDS: Record<string, string> = {
+/**
+ * Ce que le bac à sable n'arrête pas, une phrase par code de limite. Deux
+ * sortes : les limites de FONCTIONNEMENT (le réseau, le dossier de données,
+ * un serveur que la machine laisse ou non ouvrir depuis le navigateur, mesuré
+ * au démarrage), et les FAIBLESSES que la sonde a trouvées sur CETTE machine
+ * (`SANDBOX_LIMITS` de @nodal-agents/shared, la table qui les
+ * distingue) : une faiblesse ne coupe jamais le bac à sable ; elle se dit ici,
+ * et dans le bandeau (#1243).
+ */
+const LIMIT_WORDS: Record<SandboxLimitCode, string> = {
+  SANDBOX_EGRESS_OPEN:
+    "Commands can reach the internet directly, without Nodal's proxy. This computer's container filter does not hold.",
+  SANDBOX_EGRESS_UNVERIFIED:
+    'Nodal could not check that commands are kept off the internet. This computer may have been offline when Nodal started. Restart Nodal to check again.',
+  SANDBOX_NODAL_SECRETS_READABLE:
+    "Commands can read Nodal's keys on this computer. With them, a command could act as Nodal.",
+  SANDBOX_NODAL_SECRETS_UNVERIFIED:
+    'Nodal could not check that commands cannot read its keys. Restart Nodal to check again.',
+  SANDBOX_DATABASE_PASSWORD_KNOWN:
+    "Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
+  SANDBOX_DATABASE_PASSWORD_UNVERIFIED:
+    'Nodal could not check whether its database still uses the password it was installed with. Restart Nodal to check again.',
   SANDBOX_DATA_DIR_NEW_CHILD:
     "A file added to Nodal's data folder during a run is refused from the next run on. Its name can be seen, not its content.",
-  SANDBOX_NETWORK_RAW_TCP_LOCAL:
-    'Local services are reached over HTTP and HTTPS only. Other protocols have no route.',
-  SANDBOX_NETWORK_SHARED_LOOPBACK:
-    'A server one run starts on 127.0.0.1 can be reached by a command of another run.',
+  SANDBOX_NETWORK_LOCAL_OPEN:
+    "Commands reach every service on this computer, Nodal's too. Without Nodal's key, they can only ask to pair a device, which waits for you.",
+  SANDBOX_NETWORK_INTERNET_PROXY_ONLY:
+    'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
+  SANDBOX_NETWORK_SERVER_SAME_JOB:
+    'A server started by a command cannot be opened from your browser on this computer. Later commands of the same run can reach it.',
+  SANDBOX_NETWORK_SERVER_UNVERIFIED:
+    'Nodal could not check whether a server started by a command can be opened from your browser. Restart Nodal to check again.',
 };
 
 /**
@@ -211,17 +297,23 @@ const LIMIT_WORDS: Record<string, string> = {
  */
 export function limitWords(limit: string): { code: string; words: string; detail: string } {
   const at = limit.indexOf(':');
-  const code = at > 0 ? limit.slice(0, at) : limit;
+  const code = sandboxLimitCode(limit);
   const detail = at > 0 ? limit.slice(at + 1).trim() : '';
   return {
     code,
-    words: LIMIT_WORDS[code] ?? 'This version of Nodal does not describe this limit yet.',
+    words: isKnownSandboxLimit(code)
+      ? LIMIT_WORDS[code]
+      : 'This version of Nodal does not describe this limit yet.',
     detail,
   };
 }
 
-export function limitsToggleWords(n: number): string {
-  return `${n} known limit${n === 1 ? '' : 's'}`;
+/** Le bouton qui déplie les limites : leur nombre, et celui des faiblesses parmi elles. */
+export function limitsToggleWords(limits: readonly string[]): string {
+  const n = limits.length;
+  const weak = limits.filter(isSandboxWeakness).length;
+  const all = `${n} known limit${n === 1 ? '' : 's'}`;
+  return weak === 0 ? all : `${all}, ${weak} weakness${weak === 1 ? '' : 'es'}`;
 }
 
 export const LIMITS_TITLE = 'What the sandbox does not stop';
@@ -393,7 +485,21 @@ export function sandboxBannerWords(state: SandboxState | null): string | null {
     return 'The sandbox state could not be read. Commands may run without confinement.';
   }
   const regime = sandboxRegime(state);
-  if (regime === 'active') return null;
+  if (regime === 'active') {
+    // Actif, il confine. Il ne parle que d'une FAIBLESSE trouvée sur cette
+    // machine (#1243), jamais d'une limite de fonctionnement.
+    const weaknesses =
+      state.status.state === 'available'
+        ? (state.status.limits ?? []).filter(isSandboxWeakness)
+        : [];
+    if (weaknesses.length === 0) return null;
+    if (weaknesses.length > 1) {
+      return `The sandbox is on, with ${weaknesses.length} weaknesses on this computer. See Sandbox settings.`;
+    }
+    // Ses mots tels quels, en phrases à eux : les passer en minuscule après
+    // un deux-points mangerait la majuscule de « Nodal ».
+    return `The sandbox is on, with a weakness on this computer. ${limitWords(weaknesses[0]!).words} See Sandbox settings.`;
+  }
   if (regime === 'off') {
     return 'The sandbox is off for this workspace. Commands run without confinement.';
   }
@@ -401,7 +507,10 @@ export function sandboxBannerWords(state: SandboxState | null): string | null {
     return 'The sandbox is not available on this system yet. Commands run without confinement.';
   }
   const code = state.status.state === 'unavailable' ? state.status.code : '';
-  return `The sandbox is unavailable: ${unavailableWords(code).toLowerCase()}. Commands run without confinement.`;
+  // La phrase continue celle du bandeau : sa PREMIÈRE lettre seulement passe en
+  // minuscule, un nom propre (Nodal, Windows) garde la sienne.
+  const words = unavailableWords(code);
+  return `The sandbox is unavailable: ${words.charAt(0).toLowerCase()}${words.slice(1)}. Commands run without confinement.`;
 }
 
 /** Où mène le lien « Sandbox » : la section, en tête de Safety. */

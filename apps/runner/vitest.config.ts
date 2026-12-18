@@ -40,6 +40,8 @@ export default mergeConfig(
         '../../packages/test-kit/src/setup-workspaces-root.ts',
         // Les programmes de Nodal sur l'hôte dans cette suite (le fichier dit pourquoi).
         './src/tests/setup-nodal-programs-host.ts',
+        // Le bac à sable du processus, un état déjà réglé (le fichier dit pourquoi).
+        './src/tests/setup-process-sandbox.ts',
       ],
       // Les `.pg` partagent UN Postgres par run (#471) : voir la config racine et
       // packages/test-kit/src/shared-postgres.ts. Pas de projet `pg` du tout sur

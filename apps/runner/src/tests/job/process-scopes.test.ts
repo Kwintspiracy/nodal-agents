@@ -32,6 +32,7 @@ import {
   jobProcessScope,
   openJobProcessScopeIds,
   noWorkspaceSandbox,
+  _setProcessSandboxForTests,
 } from '@nodal-agents/sandbox';
 import {
   COUNTER_DAEMON_SOURCE,
@@ -159,6 +160,9 @@ describe('releaseIfEnded @cap:executer-une-commande/moteur', () => {
 // macOS, limite dite dans unix-job-processes.ts) : ailleurs le cas est SAUTÉ,
 // la raison au titre, jamais rouge. Dans le conteneur, les deux formes le sont.
 const unconfinedSandbox = createSandbox(null, { platform: 'linux', log: () => {} });
+// Les cas « dans le bac à sable » portent sur le VRAI bac à sable du processus,
+// pas l'état réglé du harnais du runner (setup-process-sandbox.ts).
+_setProcessSandboxForTests(undefined);
 const sandboxAvailable = (await defaultSandbox().status()).state === 'available';
 const reachable = detachedDescendantsReachable();
 type Shape = 'group' | 'detached';

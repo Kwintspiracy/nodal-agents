@@ -180,6 +180,7 @@ describe.runIf(confined)(
 function availableSandbox(): ReturnType<typeof createSandbox> {
   const backend: SandboxBackend = {
     probe: async () => ({ state: 'available', backend: 'fake' }),
+    release: () => Promise.resolve(),
     openContainer: async () => {
       throw new Error('CONTAINER_OPENED');
     },
