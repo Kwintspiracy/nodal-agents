@@ -37,6 +37,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer, type Server } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import {
@@ -77,10 +78,23 @@ function lockHolderPid(install: Install): number | null {
   return (JSON.parse(readFileSync(file, 'utf-8')) as { pid: number }).pid;
 }
 
+interface Ports {
+  web: number;
+  runner: number;
+  postgres: number;
+}
+
 interface Install {
   home: string;
   dataDir: string;
-  ports: { web: number; runner: number; postgres: number };
+  /** The ports this test picked, written to config.json by `writeInstallConfig`. */
+  picked: Ports;
+  /**
+   * The ports the install USES: config.json's once it exists, which `up` may
+   * have moved (its port-rotation guard), and which `runUps` moves off a port
+   * another process holds. The test follows them.
+   */
+  readonly ports: Ports;
 }
 
 /** Every install this file made, so that `afterAll` can prove its cluster is gone. */
@@ -117,6 +131,19 @@ async function stopCluster(install: Install): Promise<boolean> {
 // Ports given by the system (bound on 0, then released), never one of the
 // local install's, never one this file has already handed out — the way the
 // test kit's own clusters choose theirs.
+//
+// Released before use, so another process can take one in between (review of
+// #1251, pass 2). It is answered on its own signal, and on nothing else — no
+// general retry that would hide a real failure:
+//   - `up` refuses a port another process holds, by name ("Port conflict with
+//     a process that is not ours", naming the port): `runUps` moves the
+//     install to another port and runs again;
+//   - a cluster this file starts itself fails to start, the port is not
+//     bindable, and no postmaster of ours runs in the folder:
+//     `startOnFreePort` starts it on another one.
+// Both at most three attempts, each move said on the test's output. What is
+// left is `up`'s own window between its probe and Postgres binding: the
+// product's, not the test's.
 const handedOut: number[] = [];
 async function freePort(): Promise<number> {
   const port = await pickFreePort([...installedPorts(), ...handedOut]);
@@ -124,23 +151,74 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/** config.json's ports, or null while there is no readable one. */
+function configPorts(home: string): Ports | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, 'config.json'), 'utf-8')) as {
+      ports?: Partial<Ports>;
+    };
+    const p = parsed.ports;
+    if (
+      typeof p?.web !== 'number' ||
+      typeof p.runner !== 'number' ||
+      typeof p.postgres !== 'number'
+    )
+      return null;
+    return { web: p.web, runner: p.runner, postgres: p.postgres };
+  } catch {
+    return null;
+  }
+}
+
 async function newInstall(name: string): Promise<Install> {
   const home = join(root, name);
   mkdirSync(join(home, 'user'), { recursive: true });
+  const picked = { postgres: await freePort(), runner: await freePort(), web: await freePort() };
   const install: Install = {
     home,
     dataDir: join(home, 'pg-data'),
-    ports: { postgres: await freePort(), runner: await freePort(), web: await freePort() },
+    picked,
+    get ports() {
+      return configPorts(home) ?? picked;
+    },
   };
   installs.push(install);
   return install;
+}
+
+/**
+ * Start a cluster this file runs itself on `port`. When the start fails
+ * because another process holds that port — and only then: the port is not
+ * bindable, and no postmaster of ours runs in `dataDir` — start it again on
+ * another one, at most three attempts in all, each move said.
+ */
+async function startOnFreePort<T>(
+  label: string,
+  dataDir: string,
+  port: number,
+  start: (port: number) => Promise<T>,
+): Promise<{ value: T; port: number }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return { value: await start(port), port };
+    } catch (err) {
+      const taken = livePostmasterPid(dataDir) === null && !(await isPortBindable(port));
+      if (!taken || attempt >= 3) throw err;
+      const next = await freePort();
+      console.warn(
+        `[tests] ${label}: port ${port} was taken by another process when the cluster ` +
+          `started; starting it on ${next} (attempt ${attempt + 1} of 3)`,
+      );
+      port = next;
+    }
+  }
 }
 
 function writeInstallConfig(install: Install, postgresPassword?: string): void {
   writeFileSync(
     join(install.home, 'config.json'),
     JSON.stringify({
-      ports: install.ports,
+      ports: install.picked,
       workerSecret: randomBytes(32).toString('hex'),
       serverActionsKey: randomBytes(32).toString('base64'),
       authSecret: randomBytes(32).toString('base64'),
@@ -186,20 +264,27 @@ async function login(port: number, password: string, statement = 'SELECT 1'): Pr
 async function makeShippedCluster(install: Install, prepare?: string): Promise<void> {
   const entry = registerTestCluster({
     dataDir: install.dataDir,
-    port: install.ports.postgres,
+    port: install.picked.postgres,
     pgCtl,
   });
   try {
     await withPostgresClusterStart('cli/postgres-password:shipped', async () => {
-      const handle = await startEmbeddedPostgres(
+      const { value: handle, port } = await startOnFreePort(
+        'shipped cluster',
         install.dataDir,
-        install.ports.postgres,
-        LEGACY_PG_PASSWORD,
-        join(install.home, 'logs', 'postgres'),
+        install.picked.postgres,
+        (p) =>
+          startEmbeddedPostgres(
+            install.dataDir,
+            p,
+            LEGACY_PG_PASSWORD,
+            join(install.home, 'logs', 'postgres'),
+          ),
       );
+      // The install will use the port its cluster could actually take.
+      install.picked.postgres = port;
       try {
-        if (prepare)
-          expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD, prepare)).toBe('in');
+        if (prepare) expect(await login(port, LEGACY_PG_PASSWORD, prepare)).toBe('in');
       } finally {
         await handle.stop();
       }
@@ -217,8 +302,12 @@ interface UpRun {
   output: string;
   /** True when `until` held before the launchers exited. */
   reached: boolean;
-  /** True when anything listened on the runner or web port after the run. */
-  servicesListened: boolean;
+  /**
+   * True when a launcher went as far as starting the runner or the web: its
+   * own report, `Starting runner…` / `Starting web…`, printed as it spawns
+   * them. Read from the run, not from a port another process may hold.
+   */
+  servicesStarted: boolean;
 }
 
 /** The environment of a CLI run on this install: its folder, its own user profile. */
@@ -276,6 +365,53 @@ async function runUps(
   count: number,
   opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number } = {},
 ): Promise<UpRun[]> {
+  for (let attempt = 1; ; attempt++) {
+    const runs = await runUpsOnce(install, count, opts);
+    const taken = takenPort(install, runs);
+    if (taken === null || attempt >= 3) return runs;
+    await moveOffTakenPort(install, taken, `\`up\` (attempt ${attempt + 1} of 3)`);
+  }
+}
+
+/**
+ * The port `up` refused because another process holds it, when that is why a
+ * run stopped — `up`'s own named refusal, naming one of this install's ports,
+ * still held now — and null otherwise.
+ */
+function takenPort(install: Install, runs: readonly UpRun[]): keyof Ports | null {
+  if (runs.some((r) => r.reached)) return null;
+  for (const run of runs) {
+    if (!run.output.includes('Port conflict with a process that is not ours')) continue;
+    for (const m of run.output.matchAll(/:(\d+) is held by pid \d+/g)) {
+      const port = Number(m[1]);
+      const name = (Object.keys(install.ports) as (keyof Ports)[]).find(
+        (k) => install.ports[k] === port,
+      );
+      if (name !== undefined) return name;
+    }
+  }
+  return null;
+}
+
+/** Give this install another port where another process holds one, and say so. */
+async function moveOffTakenPort(install: Install, name: keyof Ports, what: string): Promise<void> {
+  const from = install.ports[name];
+  const to = await freePort();
+  console.warn(
+    `[tests] ${what}: port ${from} (${name}) was taken by another process; ` +
+      `this install moves to ${to}`,
+  );
+  install.picked[name] = to;
+  const file = join(install.home, 'config.json');
+  const config = JSON.parse(readFileSync(file, 'utf-8')) as { ports: Ports };
+  writeFileSync(file, JSON.stringify({ ...config, ports: { ...config.ports, [name]: to } }));
+}
+
+async function runUpsOnce(
+  install: Install,
+  count: number,
+  opts: { watch?: () => Promise<void>; until?: () => Promise<boolean>; timeoutMs?: number },
+): Promise<UpRun[]> {
   const entry = registerTestCluster({
     dataDir: install.dataDir,
     port: install.ports.postgres,
@@ -305,14 +441,13 @@ async function runUps(
       } finally {
         await teardown(install, launched);
       }
-      const servicesListened =
-        !(await isPortBindable(install.ports.runner)) || !(await isPortBindable(install.ports.web));
+      const servicesStarted = launched.some((l) => /Starting (runner|web)/.test(l.output()));
       return launched.map((l) => ({
         pid: l.child.pid ?? 0,
         exitCode: l.exitCode() ?? null,
         output: l.output(),
         reached,
-        servicesListened,
+        servicesStarted,
       }));
     });
   } finally {
@@ -410,7 +545,7 @@ describe.skipIf(!setup.ok)(
         });
 
         expect(run.reached, run.output).toBe(true);
-        expect(run.servicesListened).toBe(false);
+        expect(run.servicesStarted, run.output).toBe(false);
         // The password existed, on disk, before initdb wrote the first file.
         expect('atBirth' in seen, 'the cluster was seen coming into existence').toBe(true);
         expect(seen.atBirth, 'config.json held a password when initdb started').toEqual(
@@ -438,14 +573,14 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
-      expect(run.servicesListened).toBe(false);
+      expect(run.servicesStarted, run.output).toBe(false);
       expect(run.output).toContain('Postgres ready on port');
       expect(run.output).toContain("Replaced the database's original password");
       // Re-read after the run: the password config.json names opens the role,
       // and the shipped one no longer does.
-      await withClusterAgain(install, async () => {
-        expect(await login(install.ports.postgres, configPassword(install)!)).toBe('in');
-        expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
+      await withClusterAgain(install, async (port) => {
+        expect(await login(port, configPassword(install)!)).toBe('in');
+        expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
       });
     }, 300_000);
 
@@ -460,11 +595,11 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
-      expect(run.servicesListened).toBe(false);
+      expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
-      await withClusterAgain(install, async () => {
-        expect(await login(install.ports.postgres, written)).toBe('in');
-        expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
+      await withClusterAgain(install, async (port) => {
+        expect(await login(port, written)).toBe('in');
+        expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
       });
     }, 300_000);
 
@@ -480,7 +615,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
-      expect(run.servicesListened).toBe(false);
+      expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
     }, 300_000);
 
@@ -500,8 +635,40 @@ describe.skipIf(!setup.ok)(
       expect(String(thrown)).toContain('THROWN_WHILE_UP_RUNS');
       // Nothing left behind for `afterAll` to delete a folder under.
       expect(livePostmasterPid(install.dataDir)).toBeNull();
-      expect(await isPortBindable(install.ports.postgres)).toBe(true);
       expect(lockHolderPid(install)).toBeNull();
+    }, 300_000);
+
+    it('the harness itself: a port another process holds before `up` is left for another one, and said', async () => {
+      const install = await newInstall('port-taken-before-up');
+      writeInstallConfig(install);
+      const taken = install.picked.postgres;
+      const holder = await holdPort(taken);
+      try {
+        const run = await runUp(install, {
+          timeoutMs: 90_000,
+          until: async () => {
+            const pw = configPassword(install);
+            return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
+          },
+        });
+        expect(run.reached, run.output).toBe(true);
+        expect(run.output).not.toContain('Port conflict');
+        expect(install.ports.postgres).not.toBe(taken);
+      } finally {
+        await holder.close();
+      }
+    }, 300_000);
+
+    it('the harness itself: a cluster it starts on a port another process holds starts on another one', async () => {
+      const install = await newInstall('port-taken-shipped');
+      const taken = install.picked.postgres;
+      const holder = await holdPort(taken);
+      try {
+        await makeShippedCluster(install, 'SELECT 1');
+        expect(install.picked.postgres).not.toBe(taken);
+      } finally {
+        await holder.close();
+      }
     }, 300_000);
 
     it('the shipped password cannot be replaced: `up` stops with the named error, and starts nothing', async () => {
@@ -524,12 +691,10 @@ describe.skipIf(!setup.ok)(
       // shipped password.
       expect(run.output).not.toContain('Applying database migrations');
       expect(run.output).not.toContain('Migration');
-      // Nothing is left running: the cluster it started is stopped, and neither
-      // the runner nor the web listens on its port.
+      // Nothing is left running: the cluster it started is stopped, and it
+      // never went as far as starting the runner or the web.
       expect(livePostmasterPid(install.dataDir)).toBeNull();
-      expect(await isPortBindable(install.ports.runner)).toBe(true);
-      expect(await isPortBindable(install.ports.web)).toBe(true);
-      expect(await isPortBindable(install.ports.postgres)).toBe(true);
+      expect(run.output).not.toMatch(/Starting (runner|web)/);
     }, 300_000);
 
     for (const kind of ['fresh', 'shipped'] as const) {
@@ -557,8 +722,8 @@ describe.skipIf(!setup.ok)(
         expect(next.reached, next.output).toBe(true);
         expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
         expect(configPassword(install)).toBe(password);
-        await withClusterAgain(install, async () => {
-          expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
+        await withClusterAgain(install, async (port) => {
+          expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
         });
 
         // And how: one launcher went on to the database, the other stopped at
@@ -573,7 +738,10 @@ describe.skipIf(!setup.ok)(
         expect(losers[0]!.exitCode).toBe(1);
         expect(losers[0]!.output).toContain(`pid ${winners[0]!.pid}`);
         expect(losers[0]!.output).not.toContain('Starting embedded Postgres');
-        expect(runs.every((r) => !r.servicesListened)).toBe(true);
+        expect(
+          runs.every((r) => !r.servicesStarted),
+          all,
+        ).toBe(true);
       }, 400_000);
     }
 
@@ -639,6 +807,7 @@ describe.skipIf(!setup.ok)(
       });
       expect(first.reached, first.output).toBe(true);
       const password = configPassword(install)!;
+      const portsBefore = install.ports;
 
       const init = spawnSync(
         process.execPath,
@@ -654,7 +823,7 @@ describe.skipIf(!setup.ok)(
       const file = join(install.home, 'config.json');
       const written = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
       delete written['auth'];
-      writeFileSync(file, JSON.stringify({ ...written, ports: install.ports, bind: 'loopback' }));
+      writeFileSync(file, JSON.stringify({ ...written, ports: portsBefore, bind: 'loopback' }));
 
       const next = await runUp(install, {
         until: async () => (await login(install.ports.postgres, password)) === 'in',
@@ -700,26 +869,56 @@ function holdStartLock(install: Install): { held: Promise<number>; kill: () => P
 }
 
 /**
+ * Another process holding `port`, as far as anyone else can tell: listening
+ * on it, on IPv4 and IPv6 loopback where available, closing every connection
+ * at once.
+ */
+async function holdPort(port: number): Promise<{ close: () => Promise<void> }> {
+  const servers: Server[] = [];
+  for (const host of ['127.0.0.1', '::1']) {
+    const server = createServer((socket) => socket.destroy());
+    const listening = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(port, host, () => resolve(true));
+    });
+    if (listening) servers.push(server);
+  }
+  expect(servers.length, `port ${port} could be held`).toBeGreaterThan(0);
+  return {
+    close: async () => {
+      await Promise.all(servers.map((sv) => new Promise<void>((r) => sv.close(() => r()))));
+    },
+  };
+}
+
+/**
  * Start the install's cluster again, in this process, with the password
  * config.json holds, to read the role from the outside; then stop it.
  */
-async function withClusterAgain(install: Install, read: () => Promise<void>): Promise<void> {
+async function withClusterAgain(
+  install: Install,
+  read: (port: number) => Promise<void>,
+): Promise<void> {
   const entry = registerTestCluster({
     dataDir: install.dataDir,
     port: install.ports.postgres,
     pgCtl,
   });
   try {
-    const handle = await withPostgresClusterStart('cli/postgres-password:reread', () =>
-      startEmbeddedPostgres(
-        install.dataDir,
-        install.ports.postgres,
-        configPassword(install)!,
-        join(install.home, 'logs', 'postgres'),
-      ),
+    const { value: handle, port } = await withPostgresClusterStart(
+      'cli/postgres-password:reread',
+      () =>
+        startOnFreePort('re-read cluster', install.dataDir, install.ports.postgres, (p) =>
+          startEmbeddedPostgres(
+            install.dataDir,
+            p,
+            configPassword(install)!,
+            join(install.home, 'logs', 'postgres'),
+          ),
+        ),
     );
     try {
-      await read();
+      await read(port);
     } finally {
       await handle.stop();
     }
