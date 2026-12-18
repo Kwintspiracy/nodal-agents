@@ -22,6 +22,12 @@ export type SandboxUnavailableCode =
   | 'SANDBOX_BROKER_NODE_UNAVAILABLE'
   /** Le proxy réseau (côté hôte) n'est pas joignable depuis le conteneur. */
   | 'SANDBOX_PROXY_UNREACHABLE'
+  /**
+   * La boucle locale de l'hôte, ouverte au conteneur pour joindre le proxy,
+   * laisse passer une connexion DIRECTE vers un autre de ses écouteurs : les
+   * ports de Nodal seraient joignables sans le proxy.
+   */
+  | 'SANDBOX_HOST_LOOPBACK_OPEN'
   /** Les ports de Nodal à refuser n'ont pas pu être déterminés (config absente). */
   | 'SANDBOX_NODAL_PORTS_UNKNOWN';
 

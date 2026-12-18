@@ -9,7 +9,11 @@
 // sinon une commande confinée pilaterait Nodal lui-même sur la boucle locale.
 //
 // Il écoute sur 127.0.0.1 seulement : jamais joignable depuis le réseau local.
-// Le conteneur l'atteint par le canal `allowedProxyPeer` de MXC.
+// Le conteneur l'atteint par la boucle locale de l'hôte, que MXC lui ouvre
+// (`ingress.hostLoopback`) et que son filtre limite à l'adresse et au port de
+// ce proxy (windows-mxc.ts, `networkSetup`). Ce processus n'a pas d'identité
+// de paquet ni de profil AppContainer : il ne peut pas être nommé comme pair
+// (`allowedProxyPeer`), et Windows ne vérifie pas qui tient ce port.
 //
 // Trois chemins HTTP à filtrer, chacun par (hôte, port) de destination :
 //   - requête en forme absolue (`GET http://host:port/…`) ;

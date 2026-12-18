@@ -348,6 +348,7 @@ const UNAVAILABLE_CODES: Record<SandboxUnavailableCode, true> = {
   SANDBOX_BROKER_START_FAILED: true,
   SANDBOX_BROKER_NODE_UNAVAILABLE: true,
   SANDBOX_PROXY_UNREACHABLE: true,
+  SANDBOX_HOST_LOOPBACK_OPEN: true,
   SANDBOX_NODAL_PORTS_UNKNOWN: true,
 };
 const CODES = Object.keys(UNAVAILABLE_CODES) as SandboxUnavailableCode[];
@@ -358,7 +359,7 @@ function unavailable(code: SandboxUnavailableCode, enabled: boolean): SandboxVie
 
 describe('SandboxSection, the switch says what the engine applies @cap:executer-une-commande/ecran', () => {
   it('knows every unavailable code the engine can give', () => {
-    expect(CODES).toHaveLength(8);
+    expect(CODES).toHaveLength(9);
   });
 
   describe.each(CODES)('when the sandbox is unavailable with %s', (code) => {
