@@ -268,9 +268,12 @@ function killIgnoredInBroker(): { set: () => void; restore: () => void; cleanup:
 // `BROKER_STOP_GRACE_MS`) : il prouve ce cas de bout en bout, l'hôte nommé, dit
 // une fois, et parti avec le courtier. Il EXIGE la fin par la poignée : s'il
 // rougit sur un courtier sorti de lui-même à sa borne (code 3, sans
-// `SANDBOX_BROKER_STOPPED`), c'est la troisième fin, jamais observée. Elle
-// aurait une conséquence : rien dans Nodal n'arrêterait alors cet hôte, que
-// `close()` nomme seulement (`SANDBOX_BROKER_LEFT_OPEN`).
+// `SANDBOX_BROKER_STOPPED`), c'est la troisième fin, jamais observée. Dans ce
+// cas, `close()` ne fait rien à cet hôte que le nommer
+// (`SANDBOX_BROKER_LEFT_OPEN`) ; ce qui l'arrêterait est ce qui l'arrête
+// quand le courtier est tué, mesuré par le premier test de ce fichier : la
+// fin de son entrée, qui vient du courtier, ou l'objet de travail de libuv,
+// non départagés (voir l'en-tête).
 describe.runIf(realMxc)(
   'a broker of the real MXC that reaches its bound with a container it could not stop (#1243, base-container tier) @cap:executer-une-commande/moteur',
   () => {
