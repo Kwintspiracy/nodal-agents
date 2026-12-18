@@ -49,17 +49,17 @@
 // and is left as it is.
 
 import { execa } from 'execa';
-import { PIN_SYSTEM_MODULES } from '@nodal-agents/shared/windows-powershell';
+import {
+  PIN_SYSTEM_MODULES,
+  windowsPowerShellArgs,
+  windowsPowerShellPath,
+} from '@nodal-agents/shared/windows-powershell';
 
-// The pin lives in @nodal-agents/shared: the permission reader of the Nodal
-// folder (packages/shared/src/private-folder.ts) runs Windows PowerShell too,
-// and starts its scripts with the same statement.
-export { PIN_SYSTEM_MODULES };
-
-/** The arguments `powershell` is given for `script`. */
-export function windowsPowerShellArgs(script: string): string[] {
-  return ['-NoProfile', '-NonInteractive', '-Command', PIN_SYSTEM_MODULES + script];
-}
+// The program, its arguments and the pin live in @nodal-agents/shared (#1217):
+// the permission reader of the Nodal folder and the start lock run Windows
+// PowerShell too, and all three run the same program the same way. This file
+// keeps what is the CLI's own: the asynchronous run with its bound.
+export { PIN_SYSTEM_MODULES, windowsPowerShellArgs };
 
 /** What a run returned. A spawn that failed outright still throws, as execa does. */
 export interface WindowsPowerShellResult {
@@ -79,9 +79,9 @@ export async function runWindowsPowerShell(
   timeoutMs: number,
 ): Promise<WindowsPowerShellResult> {
   const { stdout, stderr, exitCode, timedOut } = await execa(
-    'powershell',
+    windowsPowerShellPath(),
     windowsPowerShellArgs(script),
-    { reject: false, timeout: timeoutMs },
+    { reject: false, timeout: timeoutMs, windowsHide: true },
   );
   return {
     stdout: String(stdout ?? ''),

@@ -28,6 +28,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('execa', () => ({ execa: vi.fn() }));
 
 import { execa } from 'execa';
+import { windowsPowerShellPath } from '@nodal-agents/shared/windows-powershell';
 import { killPidTree, ProcessReading } from '../lib/processes.ts';
 import type { RecordedProcess } from '../lib/pid-confirm.ts';
 
@@ -68,7 +69,7 @@ let restoreStderr: () => void;
 function tableReturns(rows: Row[]): void {
   const stdout = rows.map((r) => `${r.pid}|${r.ppid}|${r.ticks}|${r.name}`).join('\r\n');
   mockExeca.mockImplementation(((file: string) => {
-    if (file === 'powershell') {
+    if (file === windowsPowerShellPath()) {
       return Promise.resolve({ stdout, stderr: '', exitCode: 0, timedOut: false });
     }
     return Promise.resolve({ stdout: '', stderr: '', exitCode: 0, timedOut: false });
@@ -89,7 +90,7 @@ function tableReturns(rows: Row[]): void {
 function tableSequence(tables: readonly Row[][]): void {
   let call = 0;
   mockExeca.mockImplementation(((file: string) => {
-    if (file === 'powershell') {
+    if (file === windowsPowerShellPath()) {
       const rows = tables[Math.min(call, tables.length - 1)] ?? [];
       call += 1;
       const stdout = rows.map((r) => `${r.pid}|${r.ppid}|${r.ticks}|${r.name}`).join(EOL);
@@ -408,7 +409,8 @@ describe('killPidTree — the table is read again only when a member is still al
 
   /** Process-table queries made AFTER the caller's own reading. */
   function rereads(callsBefore: number): number {
-    return mockExeca.mock.calls.slice(callsBefore).filter((c) => c[0] === 'powershell').length;
+    return mockExeca.mock.calls.slice(callsBefore).filter((c) => c[0] === windowsPowerShellPath())
+      .length;
   }
 
   it('reads nothing more when every member died with the root, and signals only the root', async () => {

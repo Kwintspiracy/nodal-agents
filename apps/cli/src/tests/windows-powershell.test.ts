@@ -21,15 +21,17 @@
 // On a machine with few modules the reads are fast either way, which is why the
 // proof is the CI run.
 //
-// The last block runs everywhere: one way to spawn PowerShell, and only one.
+// The last block runs everywhere: one way to spawn PowerShell, and only one:
+// every call runs the system's Windows PowerShell by its full path (#1217).
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { listSourceFiles } from '@nodal-agents/test-kit';
 import { processSnapshotWin, type ProcessRecord } from '../lib/processes.ts';
 import { postgresProcessesForDataDir, queryPidDirectWin } from '../lib/postgres.ts';
 import { PIN_SYSTEM_MODULES, windowsPowerShellArgs } from '../lib/windows-powershell.ts';
+import { windowsPowerShellPath } from '@nodal-agents/shared/windows-powershell';
 
 const onWindows = process.platform === 'win32';
 
@@ -136,12 +138,29 @@ describe('one way to run PowerShell @cap:installer-et-demarrer/moteur', () => {
     expect(PIN_SYSTEM_MODULES.endsWith('; ')).toBe(true);
   });
 
-  it('no product file of the CLI or the runner spawns PowerShell around the helper', () => {
+  it("the program is the system's Windows PowerShell, by its full path", () => {
+    expect(windowsPowerShellPath({ SystemRoot: 'D:\\Win' })).toBe(
+      'D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    );
+    // No SystemRoot: the default Windows folder.
+    expect(windowsPowerShellPath({})).toBe(
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    );
+  });
+
+  it("every call runs the system's Windows PowerShell by its full path: no product file spawns it by name", () => {
     const repo = resolve(__dirname, '..', '..', '..', '..');
-    const roots = ['apps/cli/src', 'apps/runner/src'].map((r) => join(repo, r));
+    // Every app and package of the product.
+    const roots = ['apps', 'packages']
+      .flatMap((top) => readdirSync(join(repo, top)).map((name) => join(repo, top, name, 'src')))
+      .filter((root) => existsSync(root));
+    expect(roots).toContain(join(repo, 'packages', 'shared', 'src'));
     // A literal `powershell` / `pwsh` as the program of a spawn call.
     const SPAWN =
       /\b(?:execa|execaSync|spawn|spawnSync|execFile|execFileSync)\(\s*['"`](?:powershell|pwsh)(?:\.exe)?['"`]/i;
+    // The pattern sees a spawn by name, across a line break too.
+    expect(SPAWN.test("execFileSync('powershell', windowsBirthArgs(pid), {")).toBe(true);
+    expect(SPAWN.test("await execa(\n    'powershell',\n    args,")).toBe(true);
     // What git tracks as source, tests left out — never a list of build folders
     // of our own (test-kit `source-files.test.ts` refuses one).
     const files = roots.flatMap((root) =>
@@ -154,6 +173,6 @@ describe('one way to run PowerShell @cap:installer-et-demarrer/moteur', () => {
     const offenders = files
       .filter((file) => SPAWN.test(readFileSync(file, 'utf8')))
       .map((file) => relative(repo, file).split(sep).join('/'));
-    expect(offenders).toEqual(['apps/cli/src/lib/windows-powershell.ts']);
+    expect(offenders).toEqual([]);
   });
 });

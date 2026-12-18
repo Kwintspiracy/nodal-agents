@@ -60,6 +60,7 @@ import { readFileSync, unlinkSync } from 'node:fs';
 import { retryTransientHold } from './rename-with-retry';
 import { z } from 'zod';
 import { createFileExclusive } from './exclusive-create';
+import { windowsPowerShellArgs, windowsPowerShellPath } from './windows-powershell';
 
 // ─── Birth marks ──────────────────────────────────────────────────────────────
 
@@ -68,12 +69,9 @@ export const PROBE_TIMEOUT_MS = 10_000;
 
 /** The PowerShell that prints `pid`'s creation FILETIME. .NET only: no module is loaded. */
 function windowsBirthArgs(pid: number): string[] {
-  return [
-    '-NoProfile',
-    '-NonInteractive',
-    '-Command',
+  return windowsPowerShellArgs(
     `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
-  ];
+  );
 }
 
 const DARWIN_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C', TZ: 'UTC0' });
@@ -129,7 +127,7 @@ export function birthMarkSync(pid: number): string | null {
   try {
     if (process.platform === 'linux') return linuxBirthMark(pid, readFileSync);
     if (process.platform === 'win32') {
-      const out = execFileSync('powershell', windowsBirthArgs(pid), {
+      const out = execFileSync(windowsPowerShellPath(), windowsBirthArgs(pid), {
         encoding: 'utf8',
         timeout: PROBE_TIMEOUT_MS,
         windowsHide: true,
@@ -166,7 +164,7 @@ export function birthMark(pid: number): Promise<string | null> {
       );
     });
   if (process.platform === 'win32') {
-    return run('powershell', windowsBirthArgs(pid)).then((o) =>
+    return run(windowsPowerShellPath(), windowsBirthArgs(pid)).then((o) =>
       o === null ? null : parseWindowsBirth(o),
     );
   }

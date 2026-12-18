@@ -50,7 +50,7 @@
 import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve, win32 } from 'node:path';
-import { PIN_SYSTEM_MODULES } from './windows-powershell';
+import { windowsPowerShellArgs, windowsPowerShellPath } from './windows-powershell';
 
 /**
  * How long a system tool may run before its call is abandoned, in ms: one
@@ -131,10 +131,6 @@ export function describePrivacyChange(change: PrivacyChange): string {
 }
 
 const HOST_IS_WINDOWS = process.platform === 'win32';
-
-function systemTool(...parts: string[]): string {
-  return win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', ...parts);
-}
 
 /** Run a system tool, bounded. A run past the bound is its own error. */
 function runTool(
@@ -344,15 +340,14 @@ function powershell(
 ): string[] {
   const out = runTool(
     folder,
-    systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      // The module path pinned first (windows-powershell.ts): Get-Acl is found
-      // among the modules that ship with Windows, whoever started Nodal.
-      PIN_SYSTEM_MODULES + ["$ErrorActionPreference = 'Stop'", ...lines].join('; '),
-    ],
+    // The program, its arguments and the module path pinned first come from
+    // windows-powershell.ts, like every PowerShell Nodal runs. What is this
+    // reader's own: `$ErrorActionPreference = 'Stop'`, so that a cmdlet's
+    // non-terminating error (a Get-Acl that cannot read) fails the whole read
+    // instead of leaving a line out; the process-table reads judge their output
+    // themselves and do not need it.
+    windowsPowerShellPath(),
+    windowsPowerShellArgs(["$ErrorActionPreference = 'Stop'", ...lines].join('; ')),
     { ...process.env, ...env },
     doing,
   );
