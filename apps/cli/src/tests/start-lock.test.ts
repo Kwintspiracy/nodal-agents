@@ -14,7 +14,15 @@
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -156,6 +164,27 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
     expect(readHolder(lock.path)?.pid).toBe(process.pid);
     lock.release();
   });
+
+  // main's case (#1251) was a folder that did not exist: the lock now creates
+  // its folder first, so the failure is played on a folder this account may
+  // not write in (POSIX; root writes anywhere, and Windows has no mode bits).
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'a file-system failure on the lock itself is named, with the file and its cause',
+    async () => {
+      const dir = newDir();
+      chmodSync(dir, 0o500);
+      try {
+        const err = await refusal(acquireStartLock('up', { env: at(dir), probes: probes() }));
+        expect(err.code).toBe('START_LOCK_FAILED');
+        expect(err.message).toContain(join(dir, START_LOCK_FILE));
+        expect(err.message).toContain('EACCES');
+        expect(err.message).toContain(`This command wrote nothing in ${dir}.`);
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      expect(existsSync(join(dir, START_LOCK_FILE))).toBe(false);
+    },
+  );
 
   it('a folder that cannot be created is named, and no lock is tried', async () => {
     const dir = join(newDir(), 'a-file');
