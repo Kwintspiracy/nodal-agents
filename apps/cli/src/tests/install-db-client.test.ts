@@ -9,21 +9,25 @@
 //
 // On real sockets, with the real package's client (no cluster is started):
 // another program listens on [::1] of the port, and a stand-in on 127.0.0.1;
-// the connection goes to 127.0.0.1 and never to [::1].
+// the connection goes to 127.0.0.1 and never to [::1]. `localhost` is made to
+// resolve to ::1 first in this process for the time of the case (the order
+// Windows gives it), and the case checks that this holds: a client on the
+// name would otherwise reach 127.0.0.1 too, and the case would prove nothing.
 
+import dns from 'node:dns';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { importEmbeddedPostgres } from '../lib/embedded-postgres-module.ts';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { installDbClient } from '../lib/postgres.ts';
 
-const V6 = await new Promise<boolean>((done) => {
-  const s = createServer();
-  s.once('error', () => done(false));
-  s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => done(true)));
-});
+// Measured by the product's own probe: skipped only where nobody can listen
+// on ::1, with the system's answer in the title.
+const V6_ABSENT = await ipv6LoopbackNotice();
+const V6 = V6_ABSENT === null;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -64,9 +68,16 @@ async function bothAddresses(): Promise<{
 }
 
 describe.skipIf(!V6)(
-  `the CLI's database clients connect to 127.0.0.1, never by the name localhost${V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+  `the CLI's database clients connect to 127.0.0.1, never by the name localhost${V6 ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
-    it('with another program on [::1] of the database port, the client reaches 127.0.0.1 only', async () => {
+    it('with another program on [::1] of the database port and `localhost` resolving to ::1 first, the client reaches 127.0.0.1 only', async () => {
+      const order = dns.getDefaultResultOrder();
+      cleanups.push(() => dns.setDefaultResultOrder(order));
+      dns.setDefaultResultOrder('ipv6first');
+      expect(
+        (await dns.promises.lookup('localhost')).family,
+        '`localhost` must resolve to ::1 first in this process; otherwise a client on the name would not reach [::1] and this case proves nothing',
+      ).toBe(6);
       const at = await bothAddresses();
       const dir = mkdtempSync(join(tmpdir(), 'nodal-dbclient-'));
       cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
