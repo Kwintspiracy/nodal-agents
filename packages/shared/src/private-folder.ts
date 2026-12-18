@@ -37,17 +37,31 @@
 //
 // Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
 // 0,8 s froid ; une écriture, un second PowerShell, plus une passe sur tout ce
-// que le dossier contient (2,1 s pour 20 000 fichiers). Chaque outil a une borne
-// (`SYSTEM_TOOL_TIMEOUT_MS`) ; la dépasser est une erreur à part
-// (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un
-// oui. Une ouverture entière dure donc au plus deux bornes.
+// que le dossier contient (2,1 s pour 20 000 fichiers). Un dossier est lu UNE
+// fois par processus (`knownPrivate`, plus bas) : un démarrage le lit trois fois,
+// une par processus qui l'ouvre (`up`, le runner, le tableau de bord).
+//
+// Chaque outil a une borne (`SYSTEM_TOOL_TIMEOUT_MS`) ; la dépasser est une
+// erreur à part (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse
+// prise pour un oui. Une ouverture entière dure donc au plus deux bornes.
 
 import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve, win32 } from 'node:path';
 
-/** How long a system tool may run before its call is abandoned, in ms. */
-export const SYSTEM_TOOL_TIMEOUT_MS = 20_000;
+/**
+ * How long a system tool may run before its call is abandoned, in ms: one
+ * bound, for reading and for writing. It exists only so that a start never
+ * waits forever; a start past it is refused (`PRIVATE_FOLDER_TOOL_TIMEOUT`).
+ *
+ * Deduced from measurements (#1217): one reading takes about 0.2 s on a
+ * developer machine at rest (10 runs: 194 to 235 ms); an opening of a new
+ * folder (read, write, read again) took 0.6 to 4.1 s on loaded CI Windows
+ * runners, and once more than the 20 s this bound was before, which refused
+ * a start that nothing else stopped. 120 s is about thirty times the slowest
+ * normal opening measured.
+ */
+export const SYSTEM_TOOL_TIMEOUT_MS = 120_000;
 
 let toolTimeoutMs = SYSTEM_TOOL_TIMEOUT_MS;
 
