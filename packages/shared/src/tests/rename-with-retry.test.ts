@@ -3,10 +3,10 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RENAME_RETRY_MS, renameWithRetry } from '../rename-with-retry';
+import { RENAME_RETRY_MS, renameWithRetry, retryTransientHold } from '../rename-with-retry';
 
 let dir = '';
 beforeEach(() => {
@@ -107,6 +107,73 @@ describe('renameWithRetry @cap:installer-et-demarrer/moteur', () => {
       await exited;
       expect(readFileSync(join(dir, 'target'), 'utf-8')).toBe('new');
       expect(RENAME_RETRY_MS).toBe(3_000);
+    },
+    20_000,
+  );
+});
+
+// The policy itself, for any operation (the removal of a lock file is its
+// second user): what the operation returns comes back, the same codes are
+// tried again, the same bound holds.
+describe('retryTransientHold @cap:installer-et-demarrer/moteur', () => {
+  it('returns what the operation returns once a transient refusal has passed', () => {
+    let tries = 0;
+    const got = retryTransientHold(
+      () => {
+        if (++tries < 3) throw failWith('EBUSY');
+        return 'read';
+      },
+      { retryTransient: true },
+    );
+    expect(got).toBe('read');
+    expect(tries).toBe(3);
+  });
+
+  it('any other error at the first try, and past the bound the system’s own', () => {
+    let tries = 0;
+    expect(() =>
+      retryTransientHold(
+        () => {
+          tries++;
+          throw failWith('ENOENT');
+        },
+        { retryTransient: true },
+      ),
+    ).toThrow('ENOENT: test');
+    expect(tries).toBe(1);
+    expect(() =>
+      retryTransientHold(
+        () => {
+          throw failWith('EACCES');
+        },
+        { retryTransient: true, budgetMs: 50 },
+      ),
+    ).toThrow('EACCES: test');
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a file another process holds a moment is removed once it lets go',
+    async () => {
+      const file = join(dir, 'lock');
+      writeFileSync(file, 'x');
+      const marker = join(dir, 'held');
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const fs=require('fs');const fd=fs.openSync(process.argv[1],fs.constants.O_RDONLY|0x10000000);` +
+            `fs.writeFileSync(process.argv[2],'');setTimeout(()=>fs.closeSync(fd),600);`,
+          file,
+          marker,
+        ],
+        { stdio: 'ignore' },
+      );
+      const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
+      while (!existsSync(marker)) await new Promise((r) => setTimeout(r, 20));
+      expect(() => unlinkSync(file)).toThrow(/EPERM|EBUSY|EACCES/);
+      retryTransientHold(() => unlinkSync(file));
+      await exited;
+      expect(existsSync(file)).toBe(false);
     },
     20_000,
   );
