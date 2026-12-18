@@ -36,11 +36,34 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import type { MakeDirectoryOptions } from 'node:fs';
-import { guardRemovedPath, guardWritePath, type WriteScope } from './workspace';
+import { resolve } from 'node:path';
+import { guardRemovedPath, guardWritePath, WorkspaceError, type WriteScope } from './workspace';
 import { assertWriteDeclared } from '../../write-gate';
 
-/** The gate, then the guard on every path the write changes. */
+/**
+ * Refuses a path that is not already absolute and normalized (`resolve(p)`
+ * differs: relative, a `.` or `..` segment, a doubled or trailing separator,
+ * `/` under Windows). The guard judges the normalized form; the system writes
+ * the path as given, and under POSIX resolves `..` after the links before it
+ * (`link/../x`). Both must be the same path: it is refused, never normalized
+ * here. Checked before any system call.
+ */
+function assertNormalized(...paths: string[]): void {
+  for (const path of paths) {
+    const normalized = resolve(path);
+    if (normalized !== path) {
+      throw new WorkspaceError(
+        'write_path_not_normalized',
+        `Refused: "${path}" is not an absolute, normalized path (it would be read as ` +
+          `"${normalized}"). A guarded write takes the exact path it writes.`,
+      );
+    }
+  }
+}
+
+/** The path shape, the gate, then the guard on every path the write changes. */
 async function judge(scope: WriteScope, ...paths: string[]): Promise<void> {
+  assertNormalized(...paths);
   assertWriteDeclared();
   for (const path of paths) await guardWritePath(scope, path);
 }
@@ -63,6 +86,7 @@ export async function writeFile(
  * repository away.
  */
 export async function rename(scope: WriteScope, from: string, to: string): Promise<void> {
+  assertNormalized(from);
   await judge(scope, to);
   await guardRemovedPath(scope, from);
   await fsRename(from, to);

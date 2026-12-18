@@ -32,7 +32,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { rename, unlink, writeFile } from './guarded-fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ToolContext } from '../../types';
 import { computeSharedOverwriteApproval, WorkspaceError, writeScopeOf } from './workspace';
 
@@ -48,7 +48,7 @@ export async function writeFileAtomically(
   data: string | Uint8Array,
 ): Promise<void> {
   const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
-  const tmp = `${dirname(path)}/.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`;
+  const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`);
   const scope = await writeScopeOf(ctx);
   try {
     await writeFile(scope, tmp, bytes);

@@ -279,7 +279,10 @@ async function copyToTemp(
   source: string,
   destination: string,
 ): Promise<{ tmp: string; id: BigIntStats }> {
-  const tmp = `${dirname(destination)}/.${basename(destination)}.${randomBytes(6).toString('hex')}.tmp`;
+  const tmp = join(
+    dirname(destination),
+    `.${basename(destination)}.${randomBytes(6).toString('hex')}.tmp`,
+  );
   try {
     await copyFile(scope, source, tmp);
     const st = await stat(source);

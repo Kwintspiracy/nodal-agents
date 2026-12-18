@@ -30,7 +30,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { getSpeechAdapter, type BoundSpeech } from '@nodal-agents/speech';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
@@ -1170,6 +1170,71 @@ describe('the folders above a workspace root are the owner’s, never judged @ca
 });
 
 // ─── The scope: what a write may change, and nothing else ───────────────────
+
+describe('a guarded write takes the exact path it writes @cap:travailler-sur-des-fichiers/moteur', () => {
+  const NOT_NORMALIZED = 'write_path_not_normalized';
+
+  it('a link followed by .. is refused: the system would not land where the path reads', async () => {
+    // `exit/../config` reads as WS/config; POSIX resolves `..` AFTER the link,
+    // so the write would land in repo/.git/config. Refused everywhere, before
+    // any system call, and git's data is untouched.
+    await symlink(join(WS, 'repo', '.git', 'hooks'), join(WS, 'exit'), 'junction');
+    const before = await tree(WS);
+    await expect(
+      guarded.writeFile(await scope(), `${join(WS, 'exit')}${sep}..${sep}config`, 'NEW'),
+    ).rejects.toMatchObject({ code: NOT_NORMALIZED });
+    expect(await readFile(join(WS, 'repo', '.git', 'config'), 'utf8')).toBe('ORIGINAL');
+    expect(await tree(WS)).toEqual(before);
+  });
+
+  const SHAPES: Array<[string, () => string]> = [
+    ['a relative path', () => 'a.txt'],
+    ['a "." segment', () => `${WS}${sep}.${sep}a.txt`],
+    ['a doubled separator', () => `${WS}${sep}${sep}a.txt`],
+    ['a trailing separator', () => `${WS}${sep}d${sep}`],
+    ...(WIN
+      ? [['forward slashes', () => `${WS.replace(/\\/g, '/')}/a.txt`] as [string, () => string]]
+      : []),
+  ];
+
+  it.each(SHAPES)(
+    '%s is refused by every guarded write, named, and nothing is written',
+    async (_, make) => {
+      const p = make();
+      expect(resolve(p), 'the case is a real non-normalized form').not.toBe(p);
+      const s = await scope();
+      const before = await tree(WS);
+      for (const call of [
+        () => guarded.writeFile(s, p, 'X'),
+        () => guarded.mkdir(s, p, { recursive: true }),
+        () => guarded.rename(s, join(WS, 'src.txt'), p),
+        () => guarded.rename(s, p, join(WS, 'moved.txt')),
+        () => guarded.copyFile(s, join(WS, 'src.txt'), p),
+        () => guarded.link(s, join(WS, 'src.txt'), p),
+        () => guarded.unlink(s, p),
+        () => guarded.openExclusive(s, p),
+      ]) {
+        await expect(call()).rejects.toMatchObject({
+          code: NOT_NORMALIZED,
+          message: expect.stringContaining(resolve(p)),
+        });
+      }
+      expect(await tree(WS)).toEqual(before);
+    },
+  );
+
+  it('the paths the writers build pass: a normalized path is written as before', async () => {
+    const s = await scope();
+    const p = join(WS, 'n', 'a.txt');
+    expect(resolve(p)).toBe(p);
+    await guarded.mkdir(s, join(WS, 'n'), { recursive: true });
+    await guarded.writeFile(s, p, 'N');
+    expect(await readFile(p, 'utf8')).toBe('N');
+    // Every writer, through its own resolution (file_write, file_edit,
+    // file_move, Office, voice, PDF, skill_file_write), is exercised by the
+    // "names that are not .git stay writable" cases above and by its suite.
+  });
+});
 
 describe('a guarded write never lands outside its scope @cap:travailler-sur-des-fichiers/moteur', () => {
   it('a scope is built from the context only: no workspace, no scope', async () => {

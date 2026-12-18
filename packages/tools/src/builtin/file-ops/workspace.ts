@@ -79,7 +79,8 @@ export type WorkspaceErrorCode =
   | 'workspace_label_required'
   | 'workspace_label_unknown'
   | 'shared_file_changed'
-  | 'git_directory_write_refused';
+  | 'git_directory_write_refused'
+  | 'write_path_not_normalized';
 
 export class WorkspaceError extends Error {
   readonly code: WorkspaceErrorCode;

@@ -13,7 +13,7 @@
 
 import { readFile, stat } from 'node:fs/promises';
 import { writeFile, rename, unlink } from '../file-ops/guarded-fs';
-import { dirname, basename } from 'node:path';
+import { dirname, basename, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import JSZip from 'jszip';
@@ -314,7 +314,7 @@ export async function writeWorkspaceBinary(
 
     // Atomic write: tempfile in same dir (same filesystem → rename is atomic)
     const dir = dirname(resolvedPath);
-    const tmp = `${dir}/.${basename(resolvedPath)}.${randomBytes(6).toString('hex')}.tmp`;
+    const tmp = join(dir, `.${basename(resolvedPath)}.${randomBytes(6).toString('hex')}.tmp`);
     const scope = await writeScopeOf(ctx);
     try {
       await writeFile(scope, tmp, buffer);
