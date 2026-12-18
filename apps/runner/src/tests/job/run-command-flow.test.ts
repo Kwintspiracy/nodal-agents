@@ -27,10 +27,11 @@ import {
 
 /**
  * Ce fichier prouve le FLUX d'un job (approbation, téléchargement dans le
- * workspace, durée de vie de ce qu'une commande lance). Ses cas réseau (un
- * `curl` vers un serveur HTTP local, un serveur joint par la commande
- * suivante) passent par le proxy : sous Windows ses jobs tournent donc sous
- * la valeur PRODUIT `proxy`. Là où le proxy n'est pas joignable
+ * workspace, durée de vie de ce qu'une commande lance). Son cas réseau (un
+ * `curl` vers un serveur HTTP local de la machine) passe par le proxy : sous
+ * Windows ses jobs tournent donc sous la valeur PRODUIT `proxy`. La durée de
+ * vie d'un serveur lancé par une commande se constate par son battement, pas
+ * par le réseau (limite SANDBOX_NETWORK_SERVER_UNREACHABLE, #1243). Là où le proxy n'est pas joignable
  * (windows-11-arm) le bac à sable est indisponible et ces cas tournent hors
  * bac à sable, dans le Job Object du job (#755). Ailleurs (Linux CI), le bac
  * à sable de la plateforme.
@@ -1350,15 +1351,20 @@ describe('run_command — what a command starts lives for the JOB, and Stop kill
     );
     await writeFile(
       join(workspaceDir, 'server.js'),
-      "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(Number(process.argv[2]), '127.0.0.1', () => fs.writeFileSync(process.argv[3], String(process.pid)));\n",
+      "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(Number(process.argv[2]), '127.0.0.1', () => { fs.writeFileSync(process.argv[3], String(process.pid)); let n = 0; setInterval(() => fs.writeFileSync(process.argv[3] + '.beat', String(++n)), 100); });\n",
     );
     await writeFile(
       join(workspaceDir, 'waitfor.js'),
       "const fs = require('fs'); const t = Date.now(); (function poll() { if (fs.existsSync(process.argv[2])) return; if (Date.now() - t > 20000) process.exit(1); setTimeout(poll, 50); })();\n",
     );
+    // La commande 2 constate que le serveur de la commande 1 TOURNE ENCORE, par
+    // son battement (un fichier qu'il réécrit toutes les 100 ms), pas par le
+    // réseau : sous le bac à sable de Windows, un serveur qu'une commande lance
+    // n'est joignable par personne (limite SANDBOX_NETWORK_SERVER_UNREACHABLE,
+    // #1243), et ce cas prouve la DURÉE DE VIE, pas le réseau.
     await writeFile(
-      join(workspaceDir, 'fetch.js'),
-      "fetch('http://127.0.0.1:' + process.argv[2] + '/').then((r) => r.text()).then((t) => console.log(t)).catch((e) => { console.log('ERR', e.cause && e.cause.code); process.exit(2); });\n",
+      join(workspaceDir, 'alive.js'),
+      "const fs = require('fs'); const read = () => Number(fs.readFileSync(process.argv[2] + '.beat', 'utf8') || 0); const a = read(); setTimeout(() => { const b = read(); console.log(b > a ? 'alive ' + fs.readFileSync(process.argv[2], 'utf8') : 'stale ' + a + ' ' + b); }, 500);\n",
     );
   });
 
@@ -1412,7 +1418,7 @@ describe('run_command — what a command starts lives for the JOB, and Stop kill
 
   // Sous Windows sans bac à sable aussi (#755) : le Job Object du job tient le
   // serveur que `start /b` a détaché, et la fin du job le tue.
-  it('a server started by command 1 answers command 2 of the same job, then dies when the job completes', async () => {
+  it('a server started by command 1 is still running at command 2 of the same job, then dies when the job completes', async () => {
     const job = await createJob();
     const port = 40_000 + Math.floor(Math.random() * 20_000);
     const info = join(workspaceDir, `server-${job.id}.pid`);
@@ -1435,7 +1441,7 @@ describe('run_command — what a command starts lives for the JOB, and Stop kill
           {
             toolCallId: 'tc-life-2',
             toolName: 'run_command',
-            args: { purpose: 'call the local server', command: `node fetch.js ${port}` },
+            args: { purpose: 'check the local server', command: `node alive.js ${info}` },
           },
         ],
       },
@@ -1454,13 +1460,13 @@ describe('run_command — what a command starts lives for the JOB, and Stop kill
     const watch = await watched(pid);
     const result = await running;
     expect(result.status).toBe('completed');
-    // La commande 2 a joint le serveur de la commande 1 : sa sortie est dans
-    // le tool_result que l'agent a lu.
+    // La commande 2 a vu le serveur de la commande 1 en vie : sa sortie est
+    // dans le tool_result que l'agent a lu.
     const [row] = await db
       .select({ messages: agentJobs.messages })
       .from(agentJobs)
       .where(eq(agentJobs.id, job.id));
-    expect(JSON.stringify(row?.messages)).toContain(`pong ${pid}`);
+    expect(JSON.stringify(row?.messages)).toContain(`alive ${pid}`);
     // Le job fini, le serveur est mort, et le périmètre fermé.
     await new Promise((r) => setTimeout(r, 1_000));
     expect(watch.alive()).toBe(false);

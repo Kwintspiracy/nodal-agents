@@ -82,9 +82,8 @@ const ACCEPTED_TIER = 'base-container';
  * ni d'un réglage.
  *   - `proxy` (PRODUIT) : `egress deny`, tout le trafic sortant passe par un
  *     proxy que Nodal tient CÔTÉ HÔTE (proxy.ts). Le proxy laisse passer
- *     internet et les services tiers locaux (ComfyUI, Ollama, le serveur d'une
- *     autre commande du job — l'AppContainer partage la pile réseau de l'hôte,
- *     mesuré le 15/10) et REFUSE les ports de Nodal (runner, web, Postgres).
+ *     internet et les services tiers locaux de l'hôte (ComfyUI, Ollama) et
+ *     REFUSE les ports de Nodal (runner, web, Postgres).
  *     MXC n'accepte un proxy que sur la boucle locale ; le conteneur le joint
  *     par la boucle locale de l'hôte, ouverte pour lui (`networkSetup`). Là où
  *     le proxy ne répond pas, ou bien où un autre écouteur de cette boucle
@@ -102,15 +101,22 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
 /**
  * Les limites nommées du régime proxy, dites dans le statut (`limits`) :
  *   - un client NON-HTTP n'a pas de route vers un service local ;
- *   - un serveur qu'une commande lance est joignable, par le proxy, par une
- *     commande d'un AUTRE job (la boucle locale de l'hôte est commune à tous
- *     les conteneurs). Un fait, pas un défaut : c'est le même chemin que
- *     ComfyUI, et les ports de Nodal, eux, restent refusés.
+ *   - un serveur qu'une commande confinée lance n'est joignable par PERSONNE
+ *     tant que le bac à sable est actif (#1243, mesuré le 18/12/2026 sur
+ *     Windows 11 26300.10251, SDK 1.0.0, 1.1.0 et 1.2.0) : ni par la commande
+ *     suivante du même job (par le proxy : 502, l'hôte ne joint pas
+ *     l'écouteur ; en direct : refusé, le filtre ne laisse sortir que vers le
+ *     proxy), ni par une commande d'un autre job, ni depuis la machine hors du
+ *     conteneur (le navigateur de la personne compris). Windows n'ouvre pas à
+ *     l'hôte un écouteur du conteneur sous cette forme : c'est la « Unresolved
+ *     ingress limitation » du guide réseau de MXC. Le jour où ce chemin
+ *     s'ouvre, les tests qui l'affirment (sandbox-proxy-windows.test.ts)
+ *     rougissent, et cette limite se retire.
  */
 const RAW_TCP_LIMIT =
-  'SANDBOX_NETWORK_RAW_TCP_LOCAL: a confined command reaches local services (ComfyUI, Ollama, a server another command started) and the internet only over HTTP/HTTPS, through the sandbox proxy; a non-HTTP (raw TCP/UDP) client to a local service has no route';
-const CROSS_JOB_LIMIT =
-  "SANDBOX_NETWORK_SHARED_LOOPBACK: a server one job starts on 127.0.0.1 is reachable through the sandbox proxy by a command of another job (the machine loopback is shared); Nodal's own ports stay refused";
+  'SANDBOX_NETWORK_RAW_TCP_LOCAL: a confined command reaches local services (ComfyUI, Ollama) and the internet only over HTTP/HTTPS, through the sandbox proxy; a non-HTTP (raw TCP/UDP) client to a local service has no route';
+const SERVER_LIMIT =
+  "SANDBOX_NETWORK_SERVER_UNREACHABLE: a server a confined command starts is reachable by no one while the sandbox is on: not by the next command of the same job (through the sandbox proxy the host cannot connect to it; directly the container's filter refuses), not by a command of another job, not from this machine outside the container (a browser included). Windows does not let the host connect to a listener inside the container under this network form (MXC: unresolved ingress limitation)";
 /** La limite du refus du dossier de données (policy.ts, `sandboxDeniedPaths`). */
 const DATA_DIR_LIMIT =
   "SANDBOX_DATA_DIR_NEW_CHILD: Nodal's data folder is refused child by child, computed when a container opens; a child created while a container runs is refused only at the next open, and the names of the folder's children are visible (their contents are not)";
@@ -494,7 +500,7 @@ export function mxcBackend(
       backend: MXC_BACKEND_NAME,
       limits:
         networkPolicy === 'proxy'
-          ? [DATA_DIR_LIMIT, RAW_TCP_LIMIT, CROSS_JOB_LIMIT]
+          ? [DATA_DIR_LIMIT, RAW_TCP_LIMIT, SERVER_LIMIT]
           : [DATA_DIR_LIMIT],
     };
   };

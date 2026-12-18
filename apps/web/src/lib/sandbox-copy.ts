@@ -200,8 +200,8 @@ const LIMIT_WORDS: Record<string, string> = {
     "A file added to Nodal's data folder during a run is refused from the next run on. Its name can be seen, not its content.",
   SANDBOX_NETWORK_RAW_TCP_LOCAL:
     'Local services are reached over HTTP and HTTPS only. Other protocols have no route.',
-  SANDBOX_NETWORK_SHARED_LOOPBACK:
-    'A server one run starts on 127.0.0.1 can be reached by a command of another run.',
+  SANDBOX_NETWORK_SERVER_UNREACHABLE:
+    'A server a command starts cannot be reached, by later commands or by your browser. To run one, turn the sandbox off.',
 };
 
 /**

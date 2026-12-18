@@ -57,6 +57,31 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
     );
   });
 
+  it('the network filter that does not hold has its own words (#1243)', () => {
+    expect(
+      sandboxBannerWords(
+        state({
+          status: { state: 'unavailable', code: 'SANDBOX_HOST_LOOPBACK_OPEN', reason: 'x' },
+        }),
+      ),
+    ).toBe(
+      'The sandbox is unavailable: its network filter does not hold on this machine. Commands run without confinement.',
+    );
+  });
+
+  it('a server a command starts is said unreachable, with what to do; the shared-loopback limit is gone (#1243)', () => {
+    expect(limitWords('SANDBOX_NETWORK_SERVER_UNREACHABLE: what the backend said')).toEqual({
+      code: 'SANDBOX_NETWORK_SERVER_UNREACHABLE',
+      words:
+        'A server a command starts cannot be reached, by later commands or by your browser. To run one, turn the sandbox off.',
+      detail: 'what the backend said',
+    });
+    // It no longer holds, so this version no longer describes it.
+    expect(limitWords('SANDBOX_NETWORK_SHARED_LOOPBACK: x').words).toBe(
+      'This version of Nodal does not describe this limit yet.',
+    );
+  });
+
   it('a code it does not know is shown as it is, never replaced by a made-up sentence', () => {
     expect(unavailableWords('SANDBOX_SOMETHING_NEW')).toBe('SANDBOX_SOMETHING_NEW');
     // Le texte du backend reste un diagnostic : jamais la phrase affichée.
