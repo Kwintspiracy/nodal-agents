@@ -792,7 +792,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // does not require is said, on every system, before any refusal: a start
   // next to a program on an address `localhost` can lead to is not silent.
   const { foreign, moves: portChanges, seen } = await planInstallPorts(config.ports, ghostPorts);
-  answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) => void text);
+  answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>
+    console.log(chalk.yellow(text)),
+  );
   for (const move of portChanges) config.ports[move.name] = move.to;
 
   if (portChanges.length > 0) {
