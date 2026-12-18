@@ -228,32 +228,6 @@ export function _setMasterKeyForTests(buf: Buffer): void {
   checkedMasterKeys.set(masterKeyPath(), Buffer.from(buf));
 }
 
-// ─── Key check value (FA-07) ─────────────────────────────────────────────────
-//
-// A key file that exists is not proof that it is THE key: a copy of the
-// database restored next to another install's key, or a key minted on a new
-// machine before the data was copied over, passes every "is the file there"
-// test and then fails credential by credential, at first use. The database
-// therefore keeps a check value, a known text encrypted with the key it was
-// encrypted with; a start opens it with the key file before anything else
-// reads a secret (packages/db/src/queries/master-key-guard.ts).
-
-const MASTER_KEY_CHECK_TEXT = 'nodal-agents master key check v1';
-
-/** The check value for `key`: a known text, encrypted with it. */
-export function masterKeyCheckValue(key: Buffer): string {
-  return encrypt(MASTER_KEY_CHECK_TEXT, key);
-}
-
-/** True when `check` was made with `key`. Any failure to open it is a no. */
-export function masterKeyMatchesCheck(check: string, key: Buffer): boolean {
-  try {
-    return decrypt(check, key) === MASTER_KEY_CHECK_TEXT;
-  } catch {
-    return false;
-  }
-}
-
 /** True when `blob` opens with `key` (a stored secret, used to recognise the key). */
 export function decryptsWith(blob: string, key: Buffer): boolean {
   try {

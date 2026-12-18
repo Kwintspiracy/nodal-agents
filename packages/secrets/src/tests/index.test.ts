@@ -12,8 +12,6 @@ import {
   last4,
   masterKeyPath,
   createMasterKeyFile,
-  masterKeyCheckValue,
-  masterKeyMatchesCheck,
   readMasterKeyFile,
   _resetMasterKeyCacheForTests,
   acceptMasterKeyForEncryption,
@@ -205,13 +203,6 @@ describe('the master key file: created once, never replaced @cap:installer-et-de
     expect(() => readMasterKeyFile(path)).toThrow(/malformed/);
     expect(() => createMasterKeyFile(path)).toThrow();
     expect(readFileSync(path, 'utf-8')).toBe('');
-  });
-
-  it('the check value opens with its key and with no other', () => {
-    const a = randomBytes(32);
-    const check = masterKeyCheckValue(a);
-    expect(masterKeyMatchesCheck(check, a)).toBe(true);
-    expect(masterKeyMatchesCheck(check, randomBytes(32))).toBe(false);
   });
 });
 

@@ -21,14 +21,11 @@ import { mcpServers } from '../schema/mcp.ts';
 import { channelBindings } from '../schema/channel-bindings.ts';
 import { agents } from '../schema/agents.ts';
 import { webhookTriggers } from '../schema/webhooks.ts';
-import { getAppSetting, setAppSetting } from '../repos/app-settings.ts';
 import {
   acceptMasterKeyForEncryption,
   createMasterKeyFile,
   decryptsWith,
   isEncrypted,
-  masterKeyCheckValue,
-  masterKeyMatchesCheck,
   masterKeyPath,
   masterKeyAbsentError,
   readMasterKeyFile,
@@ -40,9 +37,6 @@ export interface AssertMasterKeyRestorableOptions {
   keyPath?: string;
 }
 
-/** The `app_settings` key holding the master key's check value (FA-07). */
-export const MASTER_KEY_CHECK_SETTING = 'master_key_check';
-
 /** One stored secret, and what it is, for the message that names it. */
 interface EncryptedValue {
   readonly what: string;
@@ -52,8 +46,8 @@ interface EncryptedValue {
 /**
  * Every value in the database that is encrypted with the master key. The
  * guard below needs to know whether ANY exists (a missing key would orphan
- * it) and, on an install that has no check value yet, whether the key file
- * opens them.
+ * it) and whether the key file opens them: they are what decides whether a
+ * key belongs to this database.
  */
 async function encryptedValues(db: AnyDrizzleDb): Promise<EncryptedValue[]> {
   const out: EncryptedValue[] = [];
@@ -128,12 +122,10 @@ async function inspect(
   keyPath: string,
 ): Promise<{
   readonly onDisk: Buffer | null;
-  readonly stored: string;
   readonly values: readonly EncryptedValue[];
 }> {
   return {
     onDisk: readMasterKeyFile(keyPath),
-    stored: await getAppSetting(db, MASTER_KEY_CHECK_SETTING),
     values: await encryptedValues(db),
   };
 }
@@ -142,16 +134,9 @@ async function inspect(
  * The key `key` against the values of the database: refused when there are
  * values and it opens NONE of them, else the report of those it does not open.
  */
-function judge(
-  keyPath: string,
-  key: Buffer,
-  stored: string,
-  values: readonly EncryptedValue[],
-): MasterKeyReport {
+function judge(keyPath: string, key: Buffer, values: readonly EncryptedValue[]): MasterKeyReport {
   const closed = values.filter((v) => !decryptsWith(v.blob, key));
-  if (values.length > 0 && closed.length === values.length) {
-    throw wrongKeyError(keyPath, stored !== '' && !masterKeyMatchesCheck(stored, key));
-  }
+  if (values.length > 0 && closed.length === values.length) throw wrongKeyError(keyPath);
   const counts = new Map<string, number>();
   for (const v of closed) counts.set(v.what, (counts.get(v.what) ?? 0) + 1);
   return {
@@ -178,16 +163,16 @@ function judge(
  *     not stop an install from running.
  *   - An unusable key file: `StateFileError`, from its reader.
  *
- * The check value (a known text encrypted with the key) is written only for a
- * key that opens at least one value, or when the database holds none. The key
- * is then accepted for encryption in this process.
+ * Nothing is written to the database. The key is then accepted for
+ * encryption in this process. A database that holds no encrypted value
+ * accepts any key: there is nothing it could make unreadable.
  */
 export async function assertMasterKeyRestorable(
   db: AnyDrizzleDb,
   options: AssertMasterKeyRestorableOptions = {},
 ): Promise<MasterKeyReport> {
   const keyPath = options.keyPath ?? masterKeyPath();
-  const { onDisk, stored, values } = await inspect(db, keyPath);
+  const { onDisk, values } = await inspect(db, keyPath);
   let key: Buffer;
   if (onDisk === null) {
     const first = values[0];
@@ -196,17 +181,14 @@ export async function assertMasterKeyRestorable(
   } else {
     key = onDisk;
   }
-  const report = judge(keyPath, key, stored, values);
-  if (stored === '' || !masterKeyMatchesCheck(stored, key)) {
-    await setAppSetting(db, MASTER_KEY_CHECK_SETTING, masterKeyCheckValue(key));
-  }
+  const report = judge(keyPath, key, values);
   acceptMasterKeyForEncryption(key, keyPath);
   return report;
 }
 
 /**
  * The same judgement, for a program that is not the start (the dashboard, the
- * bench): it never creates a key and never writes the check value. Accepts
+ * bench): it never creates a key. Accepts
  * the key on disk for encryption in this process when the start would, and
  * returns the same report; throws `MasterKeyError` `MASTER_KEY_ABSENT` when
  * there is no key file, and the start's refusals otherwise.
@@ -216,9 +198,9 @@ export async function acceptMasterKeyFromDatabase(
   options: AssertMasterKeyRestorableOptions = {},
 ): Promise<MasterKeyReport> {
   const keyPath = options.keyPath ?? masterKeyPath();
-  const { onDisk, stored, values } = await inspect(db, keyPath);
+  const { onDisk, values } = await inspect(db, keyPath);
   if (onDisk === null) throw masterKeyAbsentError(keyPath);
-  const report = judge(keyPath, onDisk, stored, values);
+  const report = judge(keyPath, onDisk, values);
   acceptMasterKeyForEncryption(onDisk, keyPath);
   return report;
 }
@@ -245,13 +227,10 @@ function missingKeyError(keyPath: string, what: string): Error {
   );
 }
 
-function wrongKeyError(keyPath: string, hadCheck: boolean): Error {
-  const evidence = hadCheck
-    ? "none of the secrets stored in the database opens with it, nor the database's key check"
-    : 'none of the secrets stored in the database opens with it';
+function wrongKeyError(keyPath: string): Error {
   return new Error(
     `The master key file ${keyPath} is not the key this database was encrypted with: ` +
-      `${evidence}.\n` +
+      'none of the secrets stored in the database opens with it.\n' +
       'Nothing was changed and Nodal did not start: with this key, every stored credential, ' +
       'LLM key and bot token would be unreadable.\n' +
       'Put back the secrets.key that belongs to this database (from the machine or the backup ' +

@@ -18,7 +18,6 @@ export {
   acceptMasterKeyFromDatabase,
   assertMasterKeyRestorable,
   describeUnreadableSecrets,
-  MASTER_KEY_CHECK_SETTING,
 } from './queries/master-key-guard.ts';
 export type {
   AssertMasterKeyRestorableOptions,
