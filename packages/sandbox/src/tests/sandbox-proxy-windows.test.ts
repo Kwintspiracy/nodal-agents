@@ -2,10 +2,11 @@
 // éprouvé à travers le vrai backend MXC sous la valeur PRODUIT `proxy`.
 //
 // Ce que ça prouve, bout en bout : une commande confinée joint un service
-// tiers local (un faux ComfyUI sur 127.0.0.1) et un serveur qu'une AUTRE
-// commande du même job a lancé, PAR LE PROXY ; elle NE joint PAS les ports de
-// Nodal (refusés par le proxy) ; un client NON-HTTP (TCP brut) vers un service
-// local n'a pas de route — la limite nommée du régime.
+// tiers local (un faux ComfyUI sur 127.0.0.1) PAR LE PROXY ; elle NE joint PAS
+// les ports de Nodal, ni par le proxy (403) ni en direct ; ni internet en
+// direct ; un client NON-HTTP (TCP brut) vers un service local n'a pas de
+// route ; et un serveur qu'une commande confinée lance n'est joignable par
+// personne (les deux dernières sont les limites nommées du régime).
 //
 // Windows seulement, et SOUS LE PROXY. Le bac à sable peut y être indisponible
 // pour DEUX raisons, selon le palier MXC de la machine, et chaque cas de cette
@@ -21,9 +22,9 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { createServer as createNetServer, type Server as NetServer } from 'node:net';
+import { connect, createServer as createNetServer, type Server as NetServer } from 'node:net';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -229,63 +230,125 @@ const rawTo = (port, host) => new Promise((r) => { const s = require('net').conn
       }
     }, 120_000);
 
-    it('a server one command starts is reached by the next command of the same job, through the proxy', async () => {
-      if (unavailable()) return;
+    // LA LIMITE NOMMÉE SANDBOX_NETWORK_SERVER_UNREACHABLE (#1243). Un serveur
+    // qu'une commande confinée lance n'est joignable par PERSONNE : ni par la
+    // commande suivante du même job, ni par un autre job, ni depuis la machine
+    // hors du conteneur. Windows n'ouvre pas à l'hôte un écouteur du conteneur
+    // sous la forme réseau du produit (« Unresolved ingress limitation » du
+    // guide de MXC), et le filtre du conteneur ne le laisse sortir que vers le
+    // proxy. Ces trois cas affirment ce que la machine fait AUJOURD'HUI : ils
+    // rougiront le jour où Windows ouvrira ce chemin, et c'est ce jour-là que la
+    // limite se retire (windows-mxc.ts, SERVER_LIMIT).
+    //
+    // Le serveur écrit un battement toutes les 100 ms : chaque cas vérifie qu'il
+    // tourne ENCORE après les tentatives, pour qu'un serveur mort ne passe pas
+    // pour un serveur injoignable.
+    const startServer = async (
+      container: JobContainer,
+      name: string,
+    ): Promise<{ port: string; beat: () => number }> => {
       const node = process.execPath;
-      const serverInfo = join(ws, 'srv.json');
+      const info = join(ws, `${name}.json`);
+      const beat = join(ws, `${name}.beat`);
       writeFileSync(
         join(ws, 'srv.cjs'),
-        `const fs=require('fs');const s=require('http').createServer((q,r)=>r.end('server-in-job'));s.listen(0,'127.0.0.1',()=>fs.writeFileSync(process.argv[2],String(s.address().port)));`,
+        `const fs=require('fs');const s=require('http').createServer((q,r)=>r.end('server-in-job'));s.listen(0,'127.0.0.1',()=>{fs.writeFileSync(process.argv[2],String(s.address().port));let n=0;setInterval(()=>fs.writeFileSync(process.argv[3],String(++n)),100);});`,
       );
       writeFileSync(
         join(ws, 'wait.cjs'),
         `const fs=require('fs');const t=Date.now();(function p(){if(fs.existsSync(process.argv[2]))return;if(Date.now()-t>20000)process.exit(1);setTimeout(p,50)})();`,
       );
+      await once_(
+        container,
+        `start "" /b "${node}" "${join(ws, 'srv.cjs')}" "${info}" "${beat}" && "${node}" "${join(ws, 'wait.cjs')}" "${info}"`,
+      );
+      return {
+        port: readFileSync(info, 'utf8').trim(),
+        beat: () => Number(readFileSync(beat, 'utf8') || 0),
+      };
+    };
+    const expectStillRunning = async (beat: () => number): Promise<void> => {
+      const before = beat();
+      await new Promise((r) => setTimeout(r, 500));
+      expect(beat(), 'the server in the container must still be running').toBeGreaterThan(before);
+    };
+    // Depuis une commande confinée : par le proxy (HTTP_PROXY), puis en direct.
+    const tryFromContainer = async (
+      container: JobContainer,
+      port: string,
+    ): Promise<Record<string, string>> => {
       writeFileSync(
-        join(ws, 'get.cjs'),
-        `require('http').get('http://127.0.0.1:'+process.argv[2]+'/',res=>{let b='';res.on('data',d=>b+=d);res.on('end',()=>process.stdout.write('GOT '+res.statusCode+':'+b))}).on('error',e=>process.stdout.write('GOT ERR '+e.code));`,
+        join(ws, 'try.cjs'),
+        `const port=process.argv[2];const out={};
+const http=()=>new Promise(r=>{const q=require('http').get('http://127.0.0.1:'+port+'/',res=>{let b='';res.on('data',d=>b+=d);res.on('end',()=>r(res.statusCode+':'+b))});q.on('error',e=>r('ERR '+e.code));q.setTimeout(15000,()=>{q.destroy();r('TIMEOUT')});});
+const tcp=()=>new Promise(r=>{const s=require('net').connect(port,'127.0.0.1');s.on('connect',()=>{s.end();r('CONNECTED')});s.on('error',e=>r('ERR '+e.code));setTimeout(()=>{s.destroy();r('TIMEOUT')},5000)});
+(async()=>{out.viaProxy=await http();out.direct=await tcp();process.stdout.write('RES '+JSON.stringify(out));})();`,
+      );
+      const out = await once_(container, `"${process.execPath}" "${join(ws, 'try.cjs')}" ${port}`);
+      return JSON.parse(/RES (\{.*\})/.exec(out)?.[1] ?? '{}') as Record<string, string>;
+    };
+
+    it('a server one command starts is NOT reached by the next command of the same job (named limit)', async () => {
+      if (unavailable()) return;
+      expect(status?.state === 'available' && status.limits?.join('\n')).toMatch(
+        /SANDBOX_NETWORK_SERVER_UNREACHABLE/,
       );
       const scope = new JobProcessScope('proxy-job-2', sandbox!);
       try {
         const container = await scope.container([ws], env());
-        await once_(
-          container,
-          `start "" /b "${node}" "${join(ws, 'srv.cjs')}" "${serverInfo}" && "${node}" "${join(ws, 'wait.cjs')}" "${serverInfo}"`,
-        );
-        const port = (await import('node:fs')).readFileSync(serverInfo, 'utf8').trim();
-        const out = await once_(container, `"${node}" "${join(ws, 'get.cjs')}" ${port}`);
-        expect(out, out).toContain('GOT 200:server-in-job');
+        const server = await startServer(container, 'srv-same');
+        const res = await tryFromContainer(container, server.port);
+        // Par le proxy : l'hôte ne joint pas l'écouteur du conteneur, le proxy
+        // le dit par un 502. En direct : le filtre du conteneur refuse.
+        expect(res, JSON.stringify(res)).toEqual({ viaProxy: '502:', direct: 'ERR EACCES' });
+        await expectStillRunning(server.beat);
       } finally {
         await scope.close();
       }
     }, 120_000);
 
-    // Un FAIT nommé (limite SANDBOX_NETWORK_SHARED_LOOPBACK), pas un défaut :
-    // la boucle locale de l'hôte est commune, donc un serveur qu'un job lance
-    // est joignable par une commande d'un AUTRE job, par le même proxy que
-    // ComfyUI. Le test le fixe, pour qu'un changement de ce fait se voie.
-    it('a server one job starts is reached by a command of ANOTHER job, through the proxy (named limit)', async () => {
+    it('a server one job starts is NOT reached by a command of ANOTHER job (named limit)', async () => {
       if (unavailable()) return;
-      expect(status?.state === 'available' && status.limits?.join('\n')).toMatch(
-        /SANDBOX_NETWORK_SHARED_LOOPBACK/,
-      );
-      const node = process.execPath;
-      const serverInfo = join(ws, 'srv-a.json');
       const jobA = new JobProcessScope('proxy-job-a', sandbox!);
       const jobB = new JobProcessScope('proxy-job-b', sandbox!);
       try {
         const a = await jobA.container([ws], env());
-        await once_(
-          a,
-          `start "" /b "${node}" "${join(ws, 'srv.cjs')}" "${serverInfo}" && "${node}" "${join(ws, 'wait.cjs')}" "${serverInfo}"`,
-        );
-        const port = (await import('node:fs')).readFileSync(serverInfo, 'utf8').trim();
+        const server = await startServer(a, 'srv-a');
         const b = await jobB.container([ws], env());
-        const out = await once_(b, `"${node}" "${join(ws, 'get.cjs')}" ${port}`);
-        expect(out, out).toContain('GOT 200:server-in-job');
+        const res = await tryFromContainer(b, server.port);
+        expect(res, JSON.stringify(res)).toEqual({ viaProxy: '502:', direct: 'ERR EACCES' });
+        await expectStillRunning(server.beat);
       } finally {
         await jobB.close();
         await jobA.close();
+      }
+    }, 120_000);
+
+    it('a server one job starts is NOT reached from this machine outside the container, a browser included (named limit)', async () => {
+      if (unavailable()) return;
+      const scope = new JobProcessScope('proxy-job-host', sandbox!);
+      try {
+        const container = await scope.container([ws], env());
+        const server = await startServer(container, 'srv-host');
+        // Un client de l'hôte, hors de tout conteneur : ce que fait un
+        // navigateur. Le paquet est jeté (pas refusé : quelque chose écoute
+        // bien là), la connexion n'aboutit jamais.
+        const fromHost = await new Promise<string>((resolve) => {
+          const s = connect(Number(server.port), '127.0.0.1');
+          s.on('connect', () => {
+            s.end();
+            resolve('CONNECTED');
+          });
+          s.on('error', (e: NodeJS.ErrnoException) => resolve(`ERR ${e.code}`));
+          setTimeout(() => {
+            s.destroy();
+            resolve('TIMEOUT');
+          }, 5000);
+        });
+        expect(fromHost).toMatch(/^ERR ETIMEDOUT$|^TIMEOUT$/);
+        await expectStillRunning(server.beat);
+      } finally {
+        await scope.close();
       }
     }, 120_000);
   },

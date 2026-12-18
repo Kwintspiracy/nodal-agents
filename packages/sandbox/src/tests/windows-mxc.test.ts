@@ -562,7 +562,7 @@ describe.runIf(isWindows && tier === 'base-container')(
       expect(codes).toEqual([
         'SANDBOX_DATA_DIR_NEW_CHILD',
         'SANDBOX_NETWORK_RAW_TCP_LOCAL',
-        'SANDBOX_NETWORK_SHARED_LOOPBACK',
+        'SANDBOX_NETWORK_SERVER_UNREACHABLE',
       ]);
     }, 240_000);
 
