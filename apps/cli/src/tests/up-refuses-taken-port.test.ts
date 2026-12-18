@@ -7,9 +7,28 @@
 // registry lives under it), on ports given by the test kit, never the local
 // install's. Another program, this test, holds `[::1]` of some of the
 // install's ports before `up` starts. Each case ends at `up`'s refusal, which
-// comes before the database is created or started: nothing is launched past
-// it. What is asserted is read from the outside: the launcher's exit code and
-// output, and the data directory (no cluster created, no postmaster).
+// comes before any service is started. What is asserted is read from the
+// outside, after `up` has exited, in one value (`whatUpLeft`): the exit code
+// and output, and every trace `up` leaves when it starts a service —
+//   - in the install folder: the database's data folder (initdb's files, the
+//     postmaster's lock file), the log folder (runner.log and web.log, which
+//     each start opens with its header, the database's log folder, the
+//     launcher's diary), the pid folder (the record of started services), and
+//     config.json read back (a rotated port, a minted database password);
+//   - on the machine: 127.0.0.1 and [::1] of the three ports, which must
+//     accept no connection, and the processes `up` started, which must all be
+//     gone (read where this machine lets a test read them: the environment
+//     of every process, which carries this install's folder; or, where that
+//     cannot be read, the process table, by descent from `up`'s pid; on a
+//     machine that offers neither, the case fails and says so).
+// Not observed: the per-user registry entry and the start lock, which open the
+// install and are not a service start; and a process that started and ended
+// before `up` exited without writing in the install folder (each service
+// start writes there first today), or, where processes are read by their
+// environment, one started without this install's folder in it.
+//
+// Skipped on a measured answer only: a machine without an IPv6 loopback
+// (`ipv6LoopbackNotice`, the product's own measure, the reason in the title).
 //
 // The composition this proves, on each system the CI runs: `up` refuses a
 // stranger on an address the port must be free on (the sweep on Windows, the
@@ -20,15 +39,24 @@
 
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:net';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { connect, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { installedPorts, pickFreePort } from '@nodal-agents/test-kit';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { answerStrangers, portConflictRefusal } from '../lib/ports.ts';
-import { livePostmasterPid } from '../lib/postgres.ts';
+import { processSnapshotWin, walkDescendants } from '../lib/processes.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'nodal-up-refuses-'));
@@ -40,16 +68,14 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const V6 = await new Promise<boolean>((done) => {
-  const s = createServer();
-  s.once('error', () => done(false));
-  s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => done(true)));
-});
+/** Null when this machine has an IPv6 loopback; otherwise the measured reason. */
+const V6_ABSENT = await ipv6LoopbackNotice();
 
 interface Install {
   home: string;
   configFile: string;
-  dataDir: string;
+  /** config.json as this test wrote it. */
+  config: Record<string, unknown>;
   ports: { web: number; runner: number; postgres: number };
 }
 
@@ -64,17 +90,15 @@ async function newInstall(name: string): Promise<Install> {
   };
   const ports = { web: await draw(), runner: await draw(), postgres: await draw() };
   const configFile = join(home, 'config.json');
-  writeFileSync(
-    configFile,
-    JSON.stringify({
-      ports,
-      workerSecret: randomBytes(32).toString('hex'),
-      serverActionsKey: randomBytes(32).toString('base64'),
-      authSecret: randomBytes(32).toString('base64'),
-      bind: 'loopback',
-    }),
-  );
-  return { home, configFile, dataDir: join(home, 'pg-data'), ports };
+  const config = {
+    ports,
+    workerSecret: randomBytes(32).toString('hex'),
+    serverActionsKey: randomBytes(32).toString('base64'),
+    authSecret: randomBytes(32).toString('base64'),
+    bind: 'loopback',
+  };
+  writeFileSync(configFile, JSON.stringify(config));
+  return { home, configFile, config, ports };
 }
 
 /** This test, as another program: listening on `[::1]` of `port`, and on nothing else. */
@@ -87,8 +111,10 @@ async function holdV6(port: number): Promise<() => Promise<void>> {
   return () => new Promise<void>((r) => server.close(() => r()));
 }
 
-/** Run `nodal-agents up` on this install until it exits; its exit code and output. */
-async function runUp(install: Install): Promise<{ exitCode: number | null; output: string }> {
+/** Run `nodal-agents up` on this install until it exits; its pid, exit code and output. */
+async function runUp(
+  install: Install,
+): Promise<{ pid: number; exitCode: number | null; output: string }> {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODALAI_')) env[k] = v;
   env['NODALAI_HOME'] = install.home;
@@ -108,31 +134,139 @@ async function runUp(install: Install): Promise<{ exitCode: number | null; outpu
   try {
     const exitCode = await exited;
     // Colours are on in CI (chalk reads the CI's variables): compare the text.
-    return { exitCode, output: output.replace(/\x1b\[[0-9;]*m/g, '') };
+    return { pid: child.pid ?? 0, exitCode, output: output.replace(/\x1b\[[0-9;]*m/g, '') };
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** What `up` must have left: no cluster created, no postmaster running. */
-function nothingStarted(install: Install): { created: boolean; postmaster: number | null } {
+/** Every file under `dir`, relative to it, sorted; none when it does not exist. */
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .map(
+      (e) =>
+        relative(dir, join(e.parentPath, e.name)).split('\\').join('/') +
+        (e.isDirectory() ? '/' : ''),
+    )
+    .sort();
+}
+
+/** Does anything accept a connection on `host:port`? */
+function accepts(host: string, port: number): Promise<boolean | 'no answer'> {
+  return new Promise((done) => {
+    const socket = connect({ host, port });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      done('no answer');
+    }, 10_000);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      socket.destroy();
+      done(true);
+    });
+    socket.once('error', () => {
+      clearTimeout(timer);
+      done(false);
+    });
+  });
+}
+
+/**
+ * The processes still alive that `up` (pid `upPid`) started for this install,
+ * read where this machine lets a test read them. Throws when it offers no way:
+ * a case that cannot see them must not say there are none.
+ */
+async function processesLeft(install: Install, upPid: number): Promise<number[]> {
+  // Every process `up` starts inherits its environment, which names this
+  // install's folder (and the services get it again from env.ts).
+  if (existsSync('/proc/self/environ')) {
+    const mark = `NODALAI_HOME=${install.home}`;
+    const found: number[] = [];
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      let environ: string;
+      try {
+        environ = readFileSync(`/proc/${entry}/environ`, 'utf-8');
+      } catch {
+        continue; // ended meanwhile, or not ours to read
+      }
+      if (environ.split('\0').includes(mark)) found.push(Number(entry));
+    }
+    return found.sort((a, b) => a - b);
+  }
+  // Otherwise the process table: an orphan keeps its parent's pid there.
+  const table = await processSnapshotWin();
+  if (!table.has(process.pid)) {
+    throw new Error(
+      'this machine gives this test no way to see the processes `up` may have left: ' +
+        'no /proc environment to read, and no process table that lists this test itself',
+    );
+  }
+  return walkDescendants(table, upPid)
+    .map((p) => p.pid)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * What `up` left once it exited: every trace it leaves when it starts a
+ * service (see the header). A refusal before any start leaves none of them.
+ */
+async function whatUpLeft(
+  install: Install,
+  upPid: number,
+): Promise<{
+  pgData: string[];
+  logs: string[];
+  pids: string[];
+  config: unknown;
+  listening: string[];
+  processes: number[];
+}> {
+  const listening: string[] = [];
+  for (const [name, port] of Object.entries(install.ports)) {
+    for (const host of ['127.0.0.1', '::1']) {
+      const answer = await accepts(host, port);
+      if (answer !== false)
+        listening.push(`${name} ${host}${answer === true ? '' : ` (${answer})`}`);
+    }
+  }
+  const processes = await processesLeft(install, upPid);
+  // Read, then stopped by the pid just read: a case leaves nothing behind,
+  // whatever `up` did.
+  for (const pid of processes) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      /* ended meanwhile */
+    }
+  }
   return {
-    created: existsSync(join(install.dataDir, 'PG_VERSION')),
-    postmaster: livePostmasterPid(install.dataDir),
+    pgData: filesUnder(join(install.home, 'pg-data')),
+    logs: filesUnder(join(install.home, 'logs')),
+    pids: filesUnder(join(install.home, 'pids')),
+    config: JSON.parse(readFileSync(install.configFile, 'utf-8')) as unknown,
+    listening,
+    processes,
   };
+}
+
+/** A refusal before any start: nothing of a service anywhere. */
+function nothingLeft(install: Install): Awaited<ReturnType<typeof whatUpLeft>> {
+  return { pgData: [], logs: [], pids: [], config: install.config, listening: [], processes: [] };
 }
 
 function count(text: string, part: string): number {
   return text.split(part).length - 1;
 }
 
-describe.skipIf(!V6)(
-  `the real \`up\`, until its refusal${V6 ? '' : ' [SKIPPED: needs an IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+describe.skipIf(V6_ABSENT !== null)(
+  `the real \`up\`, until its refusal${V6_ABSENT === null ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
     it('[::1] of the web port held by another program: `up` refuses it by name, exits 1, and starts nothing', async () => {
       const install = await newInstall('web-held');
       const release = await holdV6(install.ports.web);
-      let run: { exitCode: number | null; output: string };
+      let run: Awaited<ReturnType<typeof runUp>>;
       try {
         run = await runUp(install);
       } finally {
@@ -146,17 +280,17 @@ describe.skipIf(!V6)(
         {
           exitCode: run.exitCode,
           refused: count(run.output, `Error: ${refusal}`),
-          ...nothingStarted(install),
+          ...(await whatUpLeft(install, run.pid)),
         },
         run.output,
-      ).toEqual({ exitCode: 1, refused: 1, created: false, postmaster: null });
+      ).toEqual({ exitCode: 1, refused: 1, ...nothingLeft(install) });
     }, 180_000);
 
     it('[::1] of the database port and of the web port held: the database one is said and not refused, the web one refused, in that order, once each', async () => {
       const install = await newInstall('database-and-web-held');
       const releaseDb = await holdV6(install.ports.postgres);
       const releaseWeb = await holdV6(install.ports.web);
-      let run: { exitCode: number | null; output: string };
+      let run: Awaited<ReturnType<typeof runUp>>;
       try {
         run = await runUp(install);
       } finally {
@@ -186,7 +320,7 @@ describe.skipIf(!V6)(
           saidBeforeRefused:
             run.output.indexOf(notice) > -1 &&
             run.output.indexOf(notice) < run.output.indexOf(refusal),
-          ...nothingStarted(install),
+          ...(await whatUpLeft(install, run.pid)),
         },
         run.output,
       ).toEqual({
@@ -196,8 +330,7 @@ describe.skipIf(!V6)(
         // what it sees, is reached.
         said: WIN ? 0 : 1,
         saidBeforeRefused: !WIN,
-        created: false,
-        postmaster: null,
+        ...nothingLeft(install),
       });
     }, 180_000);
   },
