@@ -146,6 +146,11 @@ interface Scratch {
   readonly objects: string;
   /** La copie jetable de l'index du workspace. */
   readonly index: string;
+  /**
+   * `GIT_DIR` de ce git : le magasin (octets exacts), ou la VUE d'un ancien
+   * checkpoint (voir « Le régime d'un checkpoint »).
+   */
+  readonly gitDir: string;
 }
 
 /** Où tourne un git : contre le magasin seul (hôte), ou sur l'arbre de travail. */
@@ -247,7 +252,9 @@ async function removeWorkDir(dir: string): Promise<void> {
 // le fichier d'attributs de plus haute priorité, au-dessus de tout
 // `.gitattributes` de l'arbre et de leurs macros. La règle vaut donc pour tout
 // git qui lit l'arbre contre le magasin (instantané, restauration, diff contre
-// l'arbre, statut figé), sur tout OS, quoi que dise le workspace.
+// l'arbre, statut figé), sur tout OS, quoi que dise le workspace — sauf celui
+// qui lit l'arbre contre un ANCIEN checkpoint, qui n'ouvre pas le magasin mais
+// sa vue (voir « Le régime d'un checkpoint »).
 //
 // `-attr` (désactivé), jamais `!attr` (non spécifié) : non spécifié, `text`
 // laisse `core.autocrlf` / `core.eol` décider ; désactivé, rien ne dépend d'un
@@ -312,8 +319,66 @@ async function pinStoreAttributes(store: string): Promise<void> {
   }
 }
 
-/** Ouvre un jetable sous le magasin ; `seed` y copie l'index du workspace. */
-async function openScratch(store: string, workspace: string, seed: boolean): Promise<Scratch> {
+// ─── Le régime d'un checkpoint ───────────────────────────────────────────────
+//
+// Un checkpoint pris AVANT les attributs du magasin garde des octets convertis
+// selon les `.gitattributes` du workspace (fins de ligne normalisées, UTF-8 au
+// lieu d'UTF-16, `$Id$` replié), et sa restauration les reconvertissait. Lu
+// sous les attributs du magasin, il changerait de sens : sa restauration
+// écrirait le blob tel quel, d'autres octets que ceux qu'elle rendait.
+//
+// Le régime est donc une propriété DU CHECKPOINT, écrite dans son commit : un
+// checkpoint en octets exacts porte la ligne `EXACT_BYTES_TRAILER` (un trailer
+// de git, après le sujet `<label> — <at>`, que `%s` ne lit pas). Un commit sans
+// elle est un ancien : jamais de date, jamais d'heuristique. Tout git qui lit
+// l'arbre CONTRE un checkpoint donné le fait sous le régime de ce checkpoint.
+//
+// L'ancien régime ne retire jamais l'épingle du magasin (d'autres jobs
+// photographient au même moment) : son git ouvre une VUE, un `GIT_DIR` dans le
+// jetable, copie de la configuration, du `HEAD` et des exclusions du magasin,
+// SANS `info/attributes`, les objets lus par le même `GIT_OBJECT_DIRECTORY` et
+// le même alternate. Il passe par le même lanceur : configuration fixe, pilotes
+// de filtre neutralisés, aucun programme lancé ; seules les conversions
+// intégrées de git s'appliquent, celles d'avant.
+type Regime = 'exact' | 'converted';
+
+const EXACT_BYTES_TRAILER_KEY = 'Nodal-Checkpoint-Bytes';
+const EXACT_BYTES_TRAILER = `${EXACT_BYTES_TRAILER_KEY}: exact`;
+
+/** Le régime d'un commit du magasin, lu dans son message (git lit le trailer). */
+async function regimeOf(store: string, workspace: string, sha: string): Promise<Regime> {
+  const value = await git(
+    store,
+    workspace,
+    ['log', '-1', `--format=%(trailers:key=${EXACT_BYTES_TRAILER_KEY},valueonly)`, sha],
+    STORE,
+  );
+  return value === 'exact' ? 'exact' : 'converted';
+}
+
+/** Ce que la vue d'un ancien checkpoint reprend du magasin : tout sauf l'épingle. */
+const VIEW_FILES = ['config', 'HEAD', join('info', 'exclude')] as const;
+
+async function openView(store: string, dir: string): Promise<string> {
+  const view = join(dir, 'view');
+  await mkdir(join(view, 'refs'), { recursive: true });
+  await mkdir(join(view, 'info'), { recursive: true });
+  for (const name of VIEW_FILES) {
+    await writeFile(join(view, name), await readFile(join(store, 'store', name)));
+  }
+  return view;
+}
+
+/**
+ * Ouvre un jetable sous le magasin ; `seed` y copie l'index du workspace. Son
+ * git lit l'arbre sous `regime` : le magasin, ou la vue d'un ancien checkpoint.
+ */
+async function openScratch(
+  store: string,
+  workspace: string,
+  seed: boolean,
+  regime: Regime = 'exact',
+): Promise<Scratch> {
   // Avant de copier l'index : un index d'avant les attributs est retiré ici.
   await pinStoreAttributes(store);
   const dir = await openWorkDir(store, 'scratch');
@@ -322,7 +387,8 @@ async function openScratch(store: string, workspace: string, seed: boolean): Pro
   const index = join(dir, 'index');
   const source = join(store, 'indexes', workspaceKey(workspace));
   if (seed && existsSync(source)) await copyIndex(source, index);
-  return { dir, objects, index };
+  const gitDir = regime === 'exact' ? join(store, 'store') : await openView(store, dir);
+  return { dir, objects, index, gitDir };
 }
 
 async function closeScratch(scratch: Scratch): Promise<void> {
@@ -1112,8 +1178,11 @@ export interface Checkpoint {
  *
  * Windows treats both separators and both cases as the same path, so the key
  * must too. A trailing separator is dropped for the same reason.
+ *
+ * Exported for its tests (they build a checkpoint the way an earlier version
+ * did, under this ref and this index); not part of the package's index.
  */
-function workspaceKey(workspace: string): string {
+export function workspaceKey(workspace: string): string {
   let norm = workspace;
   if (process.platform === 'win32') {
     norm = norm.toLowerCase().replace(/\//g, '\\');
@@ -1154,6 +1223,7 @@ function gitEnv(
   if (where.kind === 'store') return storeEnv(store);
   return {
     ...storeEnv(store),
+    GIT_DIR: where.scratch.gitDir,
     GIT_WORK_TREE: workspace,
     GIT_INDEX_FILE: indexFile ?? where.scratch.index,
     GIT_OBJECT_DIRECTORY: where.scratch.objects,
@@ -1427,7 +1497,9 @@ async function takeSnapshot(
     }
 
     const at = new Date().toISOString();
-    const args = ['commit-tree', tree, '-m', `${label} — ${at}`];
+    // Le second paragraphe dit le régime de ce checkpoint (voir « Le régime
+    // d'un checkpoint ») ; le sujet reste `<label> — <at>`.
+    const args = ['commit-tree', tree, '-m', `${label} — ${at}`, '-m', EXACT_BYTES_TRAILER];
     if (parent) args.push('-p', parent);
     const sha = await git(store, workspace, args, STORE, undefined, limitMs);
     await git(store, workspace, ['update-ref', ref, sha], STORE, undefined, limitMs);
@@ -1696,7 +1768,11 @@ async function readFileDiff(
   // Le JETABLE de cette lecture — index vide, objets neufs : jamais l'index du
   // dossier, jamais le magasin. Seul le diff contre l'ARBRE en a besoin (voir
   // « Qui lance git ») ; deux instantanés se comparent dans le magasin seul.
-  const scratch = toSha === null ? await openScratch(store, workspace, false) : undefined;
+  // Contre l'arbre, la lecture se fait sous le régime du checkpoint d'avant.
+  const scratch =
+    toSha === null
+      ? await openScratch(store, workspace, false, await regimeOf(store, workspace, fromSha))
+      : undefined;
   const where: Where = scratch !== undefined ? onWorktree(scratch) : STORE;
   try {
     let inTo: boolean;
@@ -1818,7 +1894,14 @@ export async function restoreCheckpoint(
     // 6, P1) : celui du magasin reste celui de l'instantané de sûreté, pris
     // juste avant. Les fichiers que la restauration réécrit n'y ont plus leurs
     // stats, donc la photo suivante les relit ; les autres n'ont pas bougé.
-    const scratch = await openScratch(store, workspace, true);
+    // Sous le régime de CE checkpoint : un ancien rend les octets que sa
+    // restauration rendait (voir « Le régime d'un checkpoint »).
+    const scratch = await openScratch(
+      store,
+      workspace,
+      true,
+      await regimeOf(store, workspace, sha),
+    );
     try {
       // -f: the working tree is expected to differ, that is the point.
       await git(store, workspace, ['checkout', '-f', sha, '--', '.'], onWorktree(scratch));
