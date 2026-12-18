@@ -420,11 +420,13 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // server holds its port on both loopback addresses.
     if (isOurs(listener) && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
   }
-  // Every stranger is refused or said, never passed over: a start next to a
-  // program on an address `localhost` can lead to is not silent.
-  answerStrangers(strangersOnInstallPorts(listeners, isOurs), CONFIG_FILE, (text) =>
-    console.log(chalk.yellow(text)),
-  );
+  // A program not ours on an address a port must be free on is refused here,
+  // before anything is stopped. The others are read and said once the ports
+  // are final (`planInstallPorts`, below).
+  const strangers = strangersOnInstallPorts(listeners, isOurs);
+  if (strangers.length > 0) {
+    throw new Error(portConflictRefusal(strangers, CONFIG_FILE));
+  }
 
   // Postgres gets a SECOND probe, by DATA DIR. A port scan only sees a process
   // holding a socket, and the orphan that actually hurts holds none: a
@@ -738,11 +740,13 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   // Each port read on the addresses the install's table says it must be free
   // on: another program there is refused, the same way on every system, the
-  // rest moves (`planInstallPorts`, lib/ports.ts).
-  const { foreign, moves: portChanges } = await planInstallPorts(config.ports, ghostPorts);
-  if (foreign.length > 0) {
-    throw new Error(portConflictRefusal(foreign, CONFIG_FILE));
-  }
+  // rest moves (`planInstallPorts`, lib/ports.ts). A program on an address it
+  // does not require is said, on every system, before any refusal: a start
+  // next to a program on an address `localhost` can lead to is not silent.
+  const { foreign, moves: portChanges, seen } = await planInstallPorts(config.ports, ghostPorts);
+  answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>
+    console.log(chalk.yellow(text)),
+  );
   for (const move of portChanges) config.ports[move.name] = move.to;
 
   if (portChanges.length > 0) {

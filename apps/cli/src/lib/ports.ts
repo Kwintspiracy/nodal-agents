@@ -3,6 +3,7 @@
 import {
   INSTALL_PORT_ADDRESSES,
   LOOPBACK_V4,
+  LOOPBACK_V6,
   probeLoopbackAddress,
   type InstallService,
   type LoopbackAddress,
@@ -161,49 +162,88 @@ export async function listenersOnInstallPorts(
   return listeners;
 }
 
-/** What the pre-flight makes of the listeners that are not ours. */
-export interface InstallPortStrangers {
-  /**
-   * On an address the table says that port must be free on
-   * (`installAddressesTakenBy`): they keep `up` from starting, as the refusal
-   * names them.
-   */
-  readonly refused: ForeignListener[];
-  /**
-   * Seen on the port, on an address the table does not require (`[::1]` of
-   * the database port, a network address): `up` starts, and says them
-   * (`strangersNotice`).
-   */
-  readonly seen: InstallPortListener[];
-}
-
 /**
- * Every listener on the install's ports that is not ours, sorted by ONE rule
- * (`installAddressesTakenBy`): refused, or seen and said. None is passed over
- * in silence.
+ * The listeners of the sweep that keep `up` from starting, as the refusal
+ * names them: not ours, and on an address the table says that port must be
+ * free on (`installAddressesTakenBy`). The others are not passed over: once the
+ * ports are final, the plan reads them again, with the system's other source,
+ * and `up` says them (`strangersSeenOn`, `answerStrangers`).
  */
 export function strangersOnInstallPorts(
   listeners: readonly InstallPortListener[],
   isOurs: (listener: InstallPortListener) => boolean,
-): InstallPortStrangers {
-  const refused: ForeignListener[] = [];
-  const seen: InstallPortListener[] = [];
-  for (const l of listeners) {
-    if (isOurs(l)) continue;
-    if (installAddressesTakenBy(l.name, l.address).length > 0)
-      refused.push({ port: l.port, address: l.address, pid: l.pid });
-    else seen.push(l);
-  }
-  return { refused, seen };
+): ForeignListener[] {
+  return listeners
+    .filter((l) => !isOurs(l) && installAddressesTakenBy(l.name, l.address).length > 0)
+    .map(({ port, address, pid }) => ({ port, address, pid }));
 }
 
 /**
- * What `up`'s pre-flight does with the strangers on its ports, all of them:
- * the ones it does not refuse it says (`say`), then it throws THE refusal if
- * any is refused. Said first, so a refusal never hides them.
+ * A program on one of the install's ports, on an address the table does not
+ * require there: `up` starts, and says it.
+ */
+export interface SeenStranger {
+  readonly name: InstallService;
+  readonly port: number;
+  /** As netstat writes it: `[::1]`, `192.168.1.20`, `[::]`. */
+  readonly address: string;
+  /** Null where this system gives no pid for a port (netstat is read on Windows only). */
+  readonly pid: number | null;
+}
+
+/**
+ * The loopback addresses of `service`'s port that the table does not require
+ * (neither `served` nor `twin`): today `::1` of the database port. The plan
+ * binds each one, on every system, to see whether a program holds it.
+ */
+export function unrequiredLoopbackAddresses(service: InstallService): LoopbackAddress[] {
+  const { served, twin } = INSTALL_PORT_ADDRESSES[service];
+  const loopback: LoopbackAddress[] = [LOOPBACK_V4, LOOPBACK_V6];
+  return loopback.filter((a) => a !== served && a !== twin);
+}
+
+/**
+ * The programs on `service`'s `port`, on addresses the table does not require
+ * there, from the two sources a system may have, as ONE list, one entry per
+ * address:
+ *   - `measured`, the socket listening there as netstat gives them (Windows;
+ *     empty elsewhere), on an address `installAddressesTakenBy` does not count;
+ *   - `probed`, the unrequired loopback addresses bound on every system
+ *     (`unrequiredLoopbackAddresses`): one found in use is a program there,
+ *     without a pid, unless `measured` already names that address or the
+ *     wildcard covering it (a socket there is on an unrequired address too:
+ *     no required address shares its family, so it is in the list above).
+ * Absent (no IPv6 loopback) or refused for another reason is nobody: nothing.
+ */
+export function strangersSeenOn(
+  service: InstallService,
+  port: number,
+  measured: readonly PortListener[],
+  probed: ReadonlyArray<{ address: LoopbackAddress; state: LoopbackAddressState }>,
+): SeenStranger[] {
+  const seen: SeenStranger[] = measured
+    .filter((l) => installAddressesTakenBy(service, l.address).length === 0)
+    .map((l) => ({ name: service, port, address: l.address, pid: l.pid }));
+  for (const { address, state } of probed) {
+    if (state.state !== 'in_use') continue;
+    const exact = netstatAddress(address);
+    const wildcard = netstatWildcardOf(address);
+    if (seen.some((s) => s.address === exact || s.address === wildcard)) continue;
+    seen.push({ name: service, port, address: exact, pid: null });
+  }
+  return seen;
+}
+
+/**
+ * What `up`'s pre-flight does with the strangers on its final ports, all of
+ * them: the ones it does not refuse it says (`say`), then it throws THE
+ * refusal if any is refused. Said first, so a refusal never hides them.
  */
 export function answerStrangers(
-  strangers: InstallPortStrangers,
+  strangers: {
+    readonly refused: readonly ForeignListener[];
+    readonly seen: readonly SeenStranger[];
+  },
   configFile: string,
   say: (text: string) => void,
 ): void {
@@ -214,21 +254,25 @@ export function answerStrangers(
 }
 
 /**
- * What `up` says of the programs it saw on its ports and does not refuse
- * (`InstallPortStrangers.seen`): one line per program, named as the refusal
- * names it, then what that changes and what to do. Empty when there are none.
+ * What `up` says of the programs it saw on its ports and does not refuse: one
+ * line per program (per place where the system gives no pid), named as the
+ * refusal names it, then what that changes and what to do. Empty when there
+ * are none.
  */
-function strangersNotice(seen: readonly InstallPortListener[]): string {
+function strangersNotice(seen: readonly SeenStranger[]): string {
   if (seen.length === 0) return '';
-  const byPid = new Map<number, string[]>();
+  const byProgram = new Map<string, { pid: number | null; places: string[] }>();
   for (const l of seen) {
-    const places = byPid.get(l.pid) ?? [];
     const place = `${l.address}:${l.port}`;
-    if (!places.includes(place)) places.push(place);
-    byPid.set(l.pid, places);
+    const key = l.pid === null ? `place ${place}` : `pid ${l.pid}`;
+    const program = byProgram.get(key) ?? { pid: l.pid, places: [] };
+    if (!program.places.includes(place)) program.places.push(place);
+    byProgram.set(key, program);
   }
   const served = [...new Set(seen.map((l) => INSTALL_PORT_ADDRESSES[l.name].served))].join(' or ');
-  const lines = [...byPid].map(([pid, places]) => heldByLine(places, pid)).join('\n');
+  const lines = [...byProgram.values()]
+    .map(({ pid, places }) => heldByLine(places, pid))
+    .join('\n');
   return (
     `On this install's ports, programs Nodal-Agents did not start, on addresses it does not need:\n` +
     `${lines}\n\n` +
@@ -330,38 +374,57 @@ export async function findFreePort(
  *     moved around, since the browser was given that port;
  *   - anything else that keeps it from being listened on (a reservation, a
  *     ghost of our own orphans, `ghostPorts`) MOVES it to a free neighbour
- *     (`moves`), with the pid still holding it when one is measured.
- * Nothing is written: the caller refuses, or applies the moves and saves them.
+ *     (`moves`), with the pid still holding it when one is measured;
+ *   - a program on an address of the port the table does not require is SEEN
+ *     (`seen`, `strangersSeenOn`), on the port the service will use, except a
+ *     port a ghost of our own orphans still holds. Read here, after the
+ *     orphans are stopped and before the database starts, so nothing of ours
+ *     listens there yet.
+ * Nothing is written: the caller says and refuses (`answerStrangers`), or
+ * applies the moves and saves them.
  */
 export async function planInstallPorts(
   ports: Readonly<Record<InstallService, number>>,
   ghostPorts: ReadonlySet<number>,
-): Promise<{ foreign: ForeignListener[]; moves: Array<PortRotation & { name: InstallService }> }> {
+): Promise<{
+  foreign: ForeignListener[];
+  moves: Array<PortRotation & { name: InstallService }>;
+  seen: SeenStranger[];
+}> {
   const foreign: ForeignListener[] = [];
   const moves: Array<PortRotation & { name: InstallService }> = [];
+  const seen: SeenStranger[] = [];
   for (const name of Object.keys(INSTALL_PORT_ADDRESSES) as InstallService[]) {
     const configured = ports[name];
     const reading = await readInstallPort(name, configured);
-    if (reading.bindable) continue;
-    if (!ghostPorts.has(configured)) {
-      const holders = await foreignListenersOf(reading);
+    // The port the service will use.
+    let port = configured;
+    if (!reading.bindable) {
+      const holders = ghostPorts.has(configured) ? [] : await foreignListenersOf(reading);
       if (holders.length > 0) {
         foreign.push(...holders);
-        continue;
+      } else {
+        // WHO still holds it. Asked here, at the moment of the move, because
+        // this is the only place that knows the port is being abandoned — and
+        // after a hard Ctrl+C with an unreadable process table, the answer is
+        // a pid we declined to kill and would otherwise never have mentioned
+        // again.
+        port = await findFreePort(name, configured + 1);
+        moves.push({
+          name,
+          from: configured,
+          to: port,
+          heldBy: await pidListeningOnPort(configured),
+        });
       }
     }
-    // WHO still holds it. Asked here, at the moment of the move, because this
-    // is the only place that knows the port is being abandoned — and after a
-    // hard Ctrl+C with an unreadable process table, the answer is a pid we
-    // declined to kill and would otherwise never have mentioned again.
-    moves.push({
-      name,
-      from: configured,
-      to: await findFreePort(name, configured + 1),
-      heldBy: await pidListeningOnPort(configured),
-    });
+    if (ghostPorts.has(port)) continue;
+    const probed: Array<{ address: LoopbackAddress; state: LoopbackAddressState }> = [];
+    for (const address of unrequiredLoopbackAddresses(name))
+      probed.push({ address, state: await probeLoopbackAddress(address, port) });
+    seen.push(...strangersSeenOn(name, port, await listenersOnPort(port), probed));
   }
-  return { foreign, moves };
+  return { foreign, moves, seen };
 }
 
 /**

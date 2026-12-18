@@ -240,15 +240,13 @@ describe.skipIf(!V6)(
           { web: held.port, runner: free, postgres: held.port },
           new Set(),
         );
+        const pid = process.platform === 'win32' ? process.pid : null;
         expect(plan).toEqual({
-          foreign: [
-            {
-              port: held.port,
-              address: '[::1]',
-              pid: process.platform === 'win32' ? process.pid : null,
-            },
-          ],
+          foreign: [{ port: held.port, address: '[::1]', pid }],
           moves: [],
+          // On the database port, the same socket is on an address it does
+          // not require: seen, and said by `up`, not refused.
+          seen: [{ name: 'postgres', port: held.port, address: '[::1]', pid }],
         });
       } finally {
         await held.close();
@@ -425,7 +423,7 @@ describe('formatPortRotation @cap:installer-et-demarrer/moteur', () => {
     // port, measured) is tested for real in `planInstallPorts` below.
     const up = readFileSync(new URL('../commands/up.ts', import.meta.url), 'utf-8');
     const block = up.slice(up.indexOf('moves: portChanges'), up.indexOf('writeConfig(config)'));
-    expect(block).toContain('moves: portChanges } = await planInstallPorts(config.ports');
+    expect(block).toContain('moves: portChanges, seen } = await planInstallPorts(config.ports');
     expect(block).toContain('formatPortRotation(portChanges)');
   });
 
