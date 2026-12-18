@@ -12,10 +12,20 @@
 // reconnaître.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installedPorts, pickFreePort } from '../real-postgres';
+import { installedPorts } from '../real-postgres';
+import {
+  bindableOnLoopbacks,
+  pickFreePort,
+  readEphemeralRanges,
+  releaseTestPorts,
+  systemEphemeralRanges,
+  TEST_PORT_RANGE,
+} from '../test-ports';
 
 const roots: string[] = [];
 
@@ -52,29 +62,199 @@ describe('installedPorts', () => {
   });
 });
 
+// Le port qu'on donne à un test (`test-ports.ts`) : dans la plage de test,
+// hors des plages éphémères du système, hors de la liste à éviter, libre sur
+// les deux adresses locales, et jamais à deux processus en même temps.
 describe('pickFreePort', () => {
-  it('REFUSE un port réservé et en redemande un autre', async () => {
-    const handed = [25444, 25444, 49555];
-    let i = 0;
-    const port = await pickFreePort([3000, 3001, 25444], () => Promise.resolve(handed[i++] ?? 0));
-    expect(port).toBe(49555);
-    expect(i, 'les deux ports réservés n’ont pas été redemandés').toBe(3);
-  });
+  const reservations = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'nodal-test-ports-'));
+    roots.push(dir);
+    return dir;
+  };
+  afterEach(() => releaseTestPorts());
 
-  it('échoue en le DISANT quand le système ne rend que des ports réservés', async () => {
-    await expect(pickFreePort([25444], () => Promise.resolve(25444))).rejects.toThrow(
-      /REAL_POSTGRES_NO_PORT/,
+  it('tire dans la plage de test, jamais dans une plage éphémère du système', async () => {
+    const deps = {
+      range: { first: 30_000, last: 30_099 },
+      ephemeral: () => [{ first: 30_000, last: 30_089 }],
+      bindable: async () => true,
+      reservations: reservations(),
+    };
+    const ports: number[] = [];
+    for (let i = 0; i < 10; i++) ports.push(await pickFreePort([], deps));
+    expect(ports.sort((a, b) => a - b)).toEqual([
+      30_090, 30_091, 30_092, 30_093, 30_094, 30_095, 30_096, 30_097, 30_098, 30_099,
+    ]);
+    await expect(pickFreePort([], deps)).rejects.toThrow(
+      /REAL_POSTGRES_NO_PORT: no port for a test in 30000-30099, out of the system's ephemeral ranges \(30000-30089\)/,
     );
   });
 
-  it('sans réserve, rend le port que le système attribue', async () => {
-    const port = await pickFreePort([], () => Promise.resolve(25444));
-    expect(port).toBe(25444);
+  it('avec les plages que CE système déclare : aucun port tiré n’y tombe', async () => {
+    const ranges = systemEphemeralRanges();
+    expect(ranges.length).toBeGreaterThan(0);
+    const dir = reservations();
+    for (let i = 0; i < 20; i++) {
+      const port = await pickFreePort([], { reservations: dir });
+      expect(port).toBeGreaterThanOrEqual(TEST_PORT_RANGE.first);
+      expect(port).toBeLessThanOrEqual(TEST_PORT_RANGE.last);
+      expect(ranges.filter((r) => port >= r.first && port <= r.last)).toEqual([]);
+    }
   });
 
-  it('demande un VRAI port libre au système quand on ne lui en injecte pas', async () => {
-    const port = await pickFreePort();
-    expect(port).toBeGreaterThan(0);
-    expect(port).toBeLessThan(65_536);
+  it('ne rend aucun port de la liste à éviter', async () => {
+    const deps = {
+      range: { first: 30_000, last: 30_004 },
+      ephemeral: () => [],
+      bindable: async () => true,
+      reservations: reservations(),
+    };
+    const avoid = [30_000, 30_001, 30_003];
+    const got = [await pickFreePort(avoid, deps), await pickFreePort(avoid, deps)];
+    expect(got.sort((a, b) => a - b)).toEqual([30_002, 30_004]);
+    await expect(pickFreePort(avoid, deps)).rejects.toThrow(/REAL_POSTGRES_NO_PORT/);
+  });
+
+  it('refuse un port qu’un programme écoute, sur 127.0.0.1 comme sur ::1', async () => {
+    for (const host of ['127.0.0.1', '::1']) {
+      const srv = createServer();
+      const listening = await new Promise<boolean>((resolve) => {
+        srv.once('error', () => resolve(false));
+        srv.listen(0, host, () => resolve(true));
+      });
+      // Une machine sans ::1 : personne ne peut y écouter, rien à prouver là.
+      if (!listening) {
+        expect(host).toBe('::1');
+        continue;
+      }
+      const held = (srv.address() as AddressInfo).port;
+      try {
+        expect(await bindableOnLoopbacks(held)).toBe(false);
+        const deps = {
+          range: { first: held, last: held },
+          ephemeral: () => [],
+          reservations: reservations(),
+        };
+        await expect(pickFreePort([], deps)).rejects.toThrow(`refused: ${held} (held)`);
+      } finally {
+        await new Promise((r) => srv.close(r));
+      }
+      // Libéré, le même port est rendu.
+      expect(
+        await pickFreePort([], {
+          range: { first: held, last: held },
+          ephemeral: () => [],
+          reservations: reservations(),
+        }),
+      ).toBe(held);
+    }
+  });
+
+  it('jamais à deux processus : la réservation d’un processus vivant le refuse, celle d’un mort non', async () => {
+    const dir = reservations();
+    const deps = {
+      range: { first: 30_500, last: 30_500 },
+      ephemeral: () => [],
+      bindable: async () => true,
+      reservations: dir,
+    };
+    // Un autre processus de test, vivant (le parent de celui-ci), tient 30500.
+    writeFileSync(join(dir, `30500.${process.ppid}`), '');
+    await expect(pickFreePort([], deps)).rejects.toThrow('refused: 30500 (reserved)');
+    expect(readdirSync(dir)).toEqual([`30500.${process.ppid}`]);
+    // Le même port, réservé par un processus qui ne tourne plus : rendu.
+    rmSync(join(dir, `30500.${process.ppid}`));
+    const dead = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }).pid!;
+    writeFileSync(join(dir, `30500.${dead}`), '');
+    expect(await pickFreePort([], deps)).toBe(30_500);
+    expect(readdirSync(dir).sort()).toEqual([`30500.${dead}`, `30500.${process.pid}`].sort());
+  });
+
+  it('jamais deux fois au même processus, et rendu à sa sortie', async () => {
+    const dir = reservations();
+    const deps = {
+      range: { first: 30_600, last: 30_600 },
+      ephemeral: () => [],
+      bindable: async () => true,
+      reservations: dir,
+    };
+    expect(await pickFreePort([], deps)).toBe(30_600);
+    await expect(pickFreePort([], deps)).rejects.toThrow('refused: 30600 (reserved)');
+    releaseTestPorts();
+    expect(readdirSync(dir)).toEqual([]);
+    expect(await pickFreePort([], deps)).toBe(30_600);
+  });
+});
+
+describe('readEphemeralRanges', () => {
+  const none = (): string => {
+    throw new Error('not asked');
+  };
+  it('Linux : ip_local_port_range', () => {
+    expect(readEphemeralRanges('linux', { run: none, read: () => '32768\t60999\n' })).toEqual([
+      { first: 32_768, last: 60_999 },
+    ]);
+  });
+  it('Windows : le début et le nombre, IPv4 et IPv6, quelle que soit la langue', () => {
+    const out: Record<string, string> = {
+      ipv4: 'Plage de ports dynamiques du protocole tcp\n---\nPort de démarrage : 49152\nNombre de ports : 16384\n',
+      ipv6: 'Protocol tcp Dynamic Port Range\n---\nStart Port : 1025\nNumber of Ports : 3976\n',
+    };
+    expect(readEphemeralRanges('win32', { run: (_c, args) => out[args[1]!]!, read: none })).toEqual(
+      [
+        { first: 49_152, last: 65_535 },
+        { first: 1_025, last: 5_000 },
+      ],
+    );
+  });
+  it('macOS : net.inet.ip.portrange', () => {
+    expect(readEphemeralRanges('darwin', { run: () => '49152\n65535\n', read: none })).toEqual([
+      { first: 49_152, last: 65_535 },
+    ]);
+  });
+  it('toute lecture qui échoue est UNE erreur nommée, avec ce qui était lu et la cause', () => {
+    const failing = (code: string) => (): string => {
+      throw Object.assign(new Error(`${code}: test`), { code });
+    };
+    const cases: Array<[NodeJS.Platform, Parameters<typeof readEphemeralRanges>[1], string]> = [
+      // une commande absente, en échec, hors délai
+      [
+        'win32',
+        { run: failing('ENOENT'), read: none },
+        'netsh int ipv4 show dynamicport tcp: failed (ENOENT: test)',
+      ],
+      [
+        'win32',
+        { run: failing('ETIMEDOUT'), read: none },
+        'netsh int ipv4 show dynamicport tcp: failed (ETIMEDOUT: test)',
+      ],
+      [
+        'darwin',
+        { run: failing('EPERM'), read: none },
+        'sysctl -n net.inet.ip.portrange.first net.inet.ip.portrange.last: failed (EPERM: test)',
+      ],
+      // un fichier illisible
+      [
+        'linux',
+        { run: none, read: failing('EACCES') },
+        '/proc/sys/net/ipv4/ip_local_port_range: failed (EACCES: test)',
+      ],
+      // une réponse qui n'est pas deux numéros de port
+      ['linux', { run: none, read: () => '' }, '/proc/sys/net/ipv4/ip_local_port_range: gave ""'],
+      ['linux', { run: none, read: () => '32768 99999' }, 'gave "32768 99999"'],
+      ['linux', { run: none, read: () => '60999 32768' }, 'gave the range 60999-32768'],
+      // un système sans moyen connu
+      ['aix', { run: none, read: none }, 'aix: no known way to read its ephemeral ports'],
+    ];
+    for (const [platform, io, said] of cases) {
+      let err: unknown = null;
+      try {
+        readEphemeralRanges(platform, io);
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).toMatch(/^TEST_PORT_RANGE_UNREADABLE: /);
+      expect((err as Error).message).toContain(said);
+    }
   });
 });

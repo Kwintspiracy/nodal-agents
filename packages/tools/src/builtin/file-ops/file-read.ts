@@ -1,7 +1,8 @@
 // file-ops/file-read.ts — read a workspace-scoped file with line pagination
 
 import { createHash } from 'node:crypto';
-import { open, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { openForReading } from './guarded-fs';
 import { z } from 'zod';
 import type { ToolContext, ToolDefinition } from '../../types';
 import { failureText, readCard } from '../../presenters';
@@ -90,7 +91,7 @@ export type FileReadOutput =
 const SNIFF_BYTES = 16;
 
 async function readHead(path: string): Promise<Uint8Array> {
-  const handle = await open(path, 'r');
+  const handle = await openForReading(path);
   try {
     const buf = Buffer.alloc(SNIFF_BYTES);
     const { bytesRead } = await handle.read(buf, 0, SNIFF_BYTES, 0);

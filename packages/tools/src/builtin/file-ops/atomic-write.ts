@@ -31,10 +31,10 @@
 // (`current-content-window.test.ts`).
 
 import { createHash, randomBytes } from 'node:crypto';
-import { rename, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { rename, unlink, writeFile } from './guarded-fs';
+import { basename, dirname, join } from 'node:path';
 import type { ToolContext } from '../../types';
-import { computeSharedOverwriteApproval, WorkspaceError } from './workspace';
+import { computeSharedOverwriteApproval, WorkspaceError, writeScopeOf } from './workspace';
 
 /**
  * Écrit `data` à `path` (déjà résolu) par un fichier temporaire du même
@@ -48,9 +48,10 @@ export async function writeFileAtomically(
   data: string | Uint8Array,
 ): Promise<void> {
   const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
-  const tmp = `${dirname(path)}/.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`;
+  const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`);
+  const scope = await writeScopeOf(ctx);
   try {
-    await writeFile(tmp, bytes);
+    await writeFile(scope, tmp, bytes);
     if (
       ctx.sharedOverwriteUnattended === true &&
       (await computeSharedOverwriteApproval(ctx, path)) === 'require_approval'
@@ -62,9 +63,9 @@ export async function writeFileAtomically(
           `be asked before it is overwritten.`,
       );
     }
-    await rename(tmp, path);
+    await rename(scope, tmp, path);
   } catch (err) {
-    await unlink(tmp).catch(() => undefined);
+    await unlink(scope, tmp).catch(() => undefined);
     throw err;
   }
   ctx.reportWrittenContent?.(path, createHash('sha256').update(bytes).digest('hex'));

@@ -352,6 +352,17 @@ async function deplacer(
   return res.output as FileMoveOutput;
 }
 
+/**
+ * Un appel que le seam refuse AVANT l'approbation (#1252) : une cible qui ne
+ * se résout pas pour l'écriture ne peut tourner, quoi qu'on réponde. L'erreur
+ * porte le code de la résolution en tête.
+ */
+async function refuseAuSeam(input: Record<string, unknown>): Promise<string> {
+  const res = await executeTool(fileMoveTool, input as never, ctx(), sansRegle);
+  if (res.outcome !== 'error') throw new Error(`appel non refusé : ${JSON.stringify(res)}`);
+  return res.error;
+}
+
 const existe = async (p: string): Promise<boolean> => (await stat(p).catch(() => null)) !== null;
 
 describe('file_move — déplacer et copier @cap:travailler-sur-des-fichiers/moteur', () => {
@@ -474,9 +485,8 @@ describe('file_move — le périmètre est celui de file_write, des deux côtés
     const dehors = join(racine, 'dehors');
     await mkdir(dehors, { recursive: true });
     await writeFile(join(dehors, 'secret.pdf'), OCTETS);
-    const out = await deplacer({ source: join(dehors, 'secret.pdf'), destination: 'docs/' });
-    expect(out.ok).toBe(false);
-    expect(!out.ok && out.reason).toContain('does not reside in any configured workspace');
+    const refus = await refuseAuSeam({ source: join(dehors, 'secret.pdf'), destination: 'docs/' });
+    expect(refus).toMatch(/^path_traversal_blocked: .*does not reside in any configured workspace/);
     expect(await readFile(join(dehors, 'secret.pdf'))).toEqual(OCTETS);
     expect(await readdir(DOCS)).toEqual([]);
   });
@@ -485,9 +495,11 @@ describe('file_move — le périmètre est celui de file_write, des deux côtés
     await writeFile(join(DOCS, 'scan.pdf'), OCTETS);
     const dehors = join(racine, 'dehors');
     await mkdir(dehors, { recursive: true });
-    const out = await deplacer({ source: 'docs/scan.pdf', destination: join(dehors, 'scan.pdf') });
-    expect(out.ok).toBe(false);
-    expect(!out.ok && out.reason).toContain('does not reside in any configured workspace');
+    const refus = await refuseAuSeam({
+      source: 'docs/scan.pdf',
+      destination: join(dehors, 'scan.pdf'),
+    });
+    expect(refus).toMatch(/^path_traversal_blocked: .*does not reside in any configured workspace/);
     expect(await readFile(join(DOCS, 'scan.pdf'))).toEqual(OCTETS);
     expect(await existe(join(dehors, 'scan.pdf'))).toBe(false);
   });
@@ -498,9 +510,11 @@ describe('file_move — le périmètre est celui de file_write, des deux côtés
     await mkdir(dehors, { recursive: true });
     // Une jonction sous Windows (sans privilège), un lien de dossier ailleurs.
     await symlink(dehors, join(ARCHIVE, 'sortie'), 'junction');
-    const out = await deplacer({ source: 'docs/scan.pdf', destination: 'archive/sortie/scan.pdf' });
-    expect(out.ok).toBe(false);
-    expect(!out.ok && out.reason).toContain('outside the workspace');
+    const refus = await refuseAuSeam({
+      source: 'docs/scan.pdf',
+      destination: 'archive/sortie/scan.pdf',
+    });
+    expect(refus).toMatch(/^path_traversal_blocked: .*outside the workspace/);
     expect(await existe(join(dehors, 'scan.pdf'))).toBe(false);
     expect(await readFile(join(DOCS, 'scan.pdf'))).toEqual(OCTETS);
   });

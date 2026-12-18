@@ -21,7 +21,7 @@
 // Offered through the "Speech generation" tool group (Tools tab), never on by
 // default (invariant #9).
 
-import { mkdir } from 'node:fs/promises';
+import { mkdir } from './file-ops/guarded-fs';
 import { dirname, extname } from 'node:path';
 import { writeFileAtomically } from './file-ops/atomic-write';
 import { z } from 'zod';
@@ -29,7 +29,10 @@ import type { ToolDefinition, ToolSpeech } from '../types';
 import { failureText, writtenFile } from '../presenters';
 import { deliverableTypeForWrittenFile } from '../verification/written-file-type';
 import {
-  resolveAndCheckPath,
+  resolveWritePath,
+  writeScopeOf,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
   MAX_WRITE_BYTES,
   WorkspaceError,
@@ -95,7 +98,7 @@ export const GenerateSpeechInputSchema = z.object({
 export type GenerateSpeechInput = z.infer<typeof GenerateSpeechInputSchema>;
 export type GenerateSpeechOutput =
   | { ok: true; written: true; path: string; bytes: number; model: string; voice: string }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 /** `intro` → `intro.wav`, `intro.WAV` → `intro.wav`; any other extension is refused. */
 function wavPath(path: string): string | null {
@@ -133,12 +136,18 @@ export const generateSpeechTool: ToolDefinition<
       ? writtenFile(output.path, 'written', { bytes: output.bytes })
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The WAV file, judged before anyone is asked (#1252). A path that is not a
+  // WAV is refused by `execute`, with its own reason.
+  resolveWriteTargets: async (input, ctx) => {
+    const target = wavPath(input.path);
+    return target === null ? [] : [await resolveWritePath(ctx, target)];
+  },
   resolveMutationTargets: async (input, ctx) => {
     const target = wavPath(input.path);
     if (target === null) return [];
     let path: string;
     try {
-      path = await resolveAndCheckPath(ctx, target);
+      path = await resolveWritePath(ctx, target);
     } catch {
       return [];
     }
@@ -171,7 +180,7 @@ export const generateSpeechTool: ToolDefinition<
     const model = input.model ?? workspace.model;
     const voice = input.voice ?? workspace.voice;
     try {
-      const path = await resolveAndCheckPath(ctx, target);
+      const path = await resolveWritePath(ctx, target);
       const spoken = await workspace.speech.synthesize({
         model,
         text: input.text,
@@ -203,7 +212,7 @@ export const generateSpeechTool: ToolDefinition<
         };
       }
       const dir = dirname(path);
-      await mkdir(dir, { recursive: true });
+      await mkdir(await writeScopeOf(ctx), dir, { recursive: true });
       // Atomic write, last ownership check and written-content fingerprint (#505).
       await writeFileAtomically(ctx, path, audio);
       return {
@@ -215,7 +224,7 @@ export const generateSpeechTool: ToolDefinition<
         voice,
       };
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       const message = err instanceof Error ? err.message : String(err);
       return { ok: false, reason: `Speech generation failed: ${message.slice(0, 400)}` };
     }

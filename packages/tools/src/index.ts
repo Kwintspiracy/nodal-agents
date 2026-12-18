@@ -326,7 +326,7 @@ export type { RoutineLintResult } from './builtin/meta-ops/routine-lint';
 export { SHARED_WORKSPACE_LABEL } from './builtin/file-ops/workspace';
 // The one rule for a Windows device name: the file tools' guard and the names
 // the runner gives the files a person sends (#899).
-export { windowsDeviceName } from './builtin/file-ops/workspace';
+export { windowsDeviceName, isGitDirectoryName } from './builtin/file-ops/workspace';
 export {
   resolveWorkspaceList,
   resolveRunWorkspaces,

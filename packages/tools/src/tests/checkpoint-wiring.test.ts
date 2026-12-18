@@ -519,9 +519,13 @@ describe('workspace injoignable — le constat 2 de la passe 2', () => {
     // parce que `archive` etait sur un disque demonte. L ecriture etait refusee
     // alors que sa cible reelle etait saine et deja couverte.
     const fantome = join(root, 'jamais-cree');
+    // `shared/a.txt` : la cible est dans `shared`, le workspace sain. Un
+    // `a.txt` nu visait `archive` (le seul workspace propre de l'agent), et
+    // le « success » d'avant #1252 était le REFUS rendu par l'outil ; le seam
+    // le refuse désormais avant tout, faute de pouvoir l'écrire.
     const res = await executeTool(
       fileWriteTool as never,
-      { path: 'a.txt', content: 'ok' },
+      { path: 'shared/a.txt', content: 'ok' },
       ctx({
         workspaces: [
           { label: 'shared', path: ws } as never,
