@@ -1,7 +1,7 @@
 // start-lock.test.ts — one start at a time, per Nodal folder.
 //
 // The lock file is real (a temporary folder); the two OS questions about a
-// holder (is the pid running, when did it start) are given by the test, so
+// holder (is the pid running, which birth mark does it carry) are given by the test, so
 // every verdict is reached on every platform. The last block takes the lock in
 // real child processes with the real OS probes: kept alive, ended through
 // process.exit, and killed outright.
@@ -32,20 +32,20 @@ function newDir(): string {
   return dir;
 }
 
-const ME_STARTED = 1_700_000_000_000;
-/** This process runs and started at ME_STARTED; `others` say what other pids are. */
-function probes(others: Record<number, { running: boolean; startedAt: number | null }> = {}) {
+const MY_BIRTH = 'test:me';
+/** This process runs and carries MY_BIRTH; `others` say what other pids are. */
+function probes(others: Record<number, { running: boolean; birth: string | null }> = {}) {
   return {
     isRunning: (pid: number) => (pid === process.pid ? true : (others[pid]?.running ?? false)),
-    startedAtMs: async (pid: number) =>
-      pid === process.pid ? ME_STARTED : (others[pid]?.startedAt ?? null),
+    birthMark: async (pid: number) =>
+      pid === process.pid ? MY_BIRTH : (others[pid]?.birth ?? null),
   } satisfies HolderProbes;
 }
 
 function holder(over: Partial<StartLockHolder> = {}): StartLockHolder {
   return {
     pid: 424242,
-    startedAt: 1_600_000_000_000,
+    birth: 'test:holder',
     nonce: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     command: 'up',
     since: '2026-12-18T08:00:00.000Z',
@@ -71,21 +71,27 @@ async function refusal(p: Promise<unknown>): Promise<StartLockError> {
 
 describe('judgeHolder: a holder is gone only on a proof @cap:installer-et-demarrer/moteur', () => {
   it('a pid that no longer runs is gone', () => {
-    expect(judgeHolder(holder(), { running: false, startedAt: null }).state).toBe('gone');
+    expect(judgeHolder(holder(), { running: false, birth: null }).state).toBe('gone');
   });
-  it('a running pid born at another time is gone (a recycled pid)', () => {
-    const h = holder();
-    expect(judgeHolder(h, { running: true, startedAt: h.startedAt! + 60_000 }).state).toBe('gone');
+  it('a running pid carrying another birth mark is gone (a recycled pid)', () => {
+    for (const other of ['test:other', 'test:holder ', 'test:holde', 'TEST:HOLDER']) {
+      expect(judgeHolder(holder(), { running: true, birth: other }).state).toBe('gone');
+    }
   });
-  it('a running pid born at the recorded time is alive', () => {
-    const h = holder();
-    expect(judgeHolder(h, { running: true, startedAt: h.startedAt! + 40 }).state).toBe('alive');
+  it('a running pid carrying the recorded birth mark is alive: equality, not closeness', () => {
+    const h = holder({ birth: 'linux:0b1e2c3d-boot:123456' });
+    expect(judgeHolder(h, { running: true, birth: 'linux:0b1e2c3d-boot:123456' }).state).toBe(
+      'alive',
+    );
+    expect(judgeHolder(h, { running: true, birth: 'linux:0b1e2c3d-boot:123457' }).state).toBe(
+      'gone',
+    );
   });
-  it('a running pid with no recorded start time, or none readable, is unknown, never gone', () => {
-    expect(judgeHolder(holder({ startedAt: null }), { running: true, startedAt: 5 }).state).toBe(
+  it('a running pid with no recorded birth mark, or none readable, is unknown, never gone', () => {
+    expect(judgeHolder(holder({ birth: null }), { running: true, birth: 'test:x' }).state).toBe(
       'unknown',
     );
-    expect(judgeHolder(holder(), { running: true, startedAt: null }).state).toBe('unknown');
+    expect(judgeHolder(holder(), { running: true, birth: null }).state).toBe('unknown');
   });
 });
 
@@ -94,7 +100,7 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
     const dir = newDir();
     const lock = await acquireStartLock('up', { dir, probes: probes() });
     const written = readHolder(lock.path);
-    expect(written).toMatchObject({ pid: process.pid, startedAt: ME_STARTED, command: 'up' });
+    expect(written).toMatchObject({ pid: process.pid, birth: MY_BIRTH, command: 'up' });
     expect(lock.tookOver).toBeNull();
     lock.release();
     expect(existsSync(lock.path)).toBe(false);
@@ -109,7 +115,7 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
     const err = await refusal(
       acquireStartLock('up', {
         dir,
-        probes: probes({ [h.pid]: { running: true, startedAt: h.startedAt } }),
+        probes: probes({ [h.pid]: { running: true, birth: h.birth } }),
       }),
     );
     expect(err.code).toBe('START_LOCK_HELD');
@@ -130,30 +136,30 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
     lock.release();
   });
 
-  it('a holder whose pid now runs another process (other start time) is taken over', async () => {
+  it('a holder whose pid now runs another process (another birth mark) is taken over', async () => {
     const dir = newDir();
     const h = holder();
     plant(dir, h);
     const lock = await acquireStartLock('up', {
       dir,
-      probes: probes({ [h.pid]: { running: true, startedAt: h.startedAt! + 3_600_000 } }),
+      probes: probes({ [h.pid]: { running: true, birth: 'test:someone-else' } }),
     });
     expect(lock.tookOver?.nonce).toBe(h.nonce);
     lock.release();
   });
 
-  it('a running pid whose start time is unknown is NOT taken over: START_LOCK_UNCONFIRMED', async () => {
+  it('a running pid whose birth mark is unknown is NOT taken over: START_LOCK_UNCONFIRMED', async () => {
     for (const [recorded, live] of [
-      [null, 1_600_000_000_000],
-      [1_600_000_000_000, null],
+      [null, 'test:holder'],
+      ['test:holder', null],
     ] as const) {
       const dir = newDir();
-      const h = holder({ startedAt: recorded });
+      const h = holder({ birth: recorded });
       const path = plant(dir, h);
       const err = await refusal(
         acquireStartLock('up', {
           dir,
-          probes: probes({ [h.pid]: { running: true, startedAt: live } }),
+          probes: probes({ [h.pid]: { running: true, birth: live } }),
         }),
       );
       expect(err.code).toBe('START_LOCK_UNCONFIRMED');

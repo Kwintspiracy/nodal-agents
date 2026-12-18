@@ -17,13 +17,16 @@
 // nothing.
 //
 // The lock is a FILE created exclusively (`createFileExclusive`, shared with
-// the web's project files), holding who took it: pid, the process start time
-// the OS reports, a random nonce. A holder that died without releasing it (a
-// hard kill, a power cut) leaves the file behind. It is taken over only when
-// the holder is PROVEN gone: its pid no longer runs, or the pid now belongs to
-// a process that started at another time (a recycled pid). A pid alone proves
-// nothing, so a live pid whose start time cannot be read is never taken over:
-// the start stops and names the file (invariant #4).
+// the web's project files), holding who took it: pid, the mark the OS gave
+// that process at its creation (process-birth.ts), a random nonce. A holder
+// that died without releasing it (a hard kill, a power cut) leaves the file
+// behind. It is taken over only when the holder is PROVEN gone: its pid no
+// longer runs, or the pid now carries another birth mark (a recycled pid). The
+// marks are compared by equality, with no tolerance: they come from the OS's
+// own record of the creation, not from the wall clock, so setting the clock
+// does not make a live holder look like another process (review of #1251, pass
+// 2). A pid alone proves nothing, so a live pid whose mark cannot be read is
+// never taken over: the start stops and names the file (invariant #4).
 //
 // Taking over is itself exclusive. The right to remove a dead holder's file is
 // a lock of its own, keyed by that holder's nonce, taken with the same rule. Of
@@ -37,8 +40,8 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { createFileExclusive } from '@nodal-agents/shared/exclusive-create';
 import { CONFIG_DIR } from './config.ts';
-import { START_TIME_TOLERANCE_MS } from './orphans.ts';
-import { isPidRunning, processStartedAtMs, queryPidDirectWin } from './postgres.ts';
+import { isPidRunning } from './postgres.ts';
+import { processBirthMark } from './process-birth.ts';
 
 /** The lock's file name, in the Nodal folder. */
 export const START_LOCK_FILE = 'start.lock';
@@ -46,8 +49,8 @@ export const START_LOCK_FILE = 'start.lock';
 /** Who holds the lock, as written in the file. */
 const HolderSchema = z.object({
   pid: z.number().int().positive(),
-  /** Epoch ms, as the OS reports the holder's creation. Null where it could not be read. */
-  startedAt: z.number().nullable(),
+  /** The OS's mark of the holder's creation (process-birth.ts). Null where it could not be read. */
+  birth: z.string().min(1).nullable(),
   nonce: z.string().min(8),
   /** The command that took it: `up`, `init`. */
   command: z.string(),
@@ -74,16 +77,13 @@ export class StartLockError extends Error {
 export interface HolderProbes {
   /** False only when the OS says no process has this pid (ESRCH). */
   isRunning(pid: number): boolean;
-  /** Epoch ms of the process's creation, or null when it cannot be read. */
-  startedAtMs(pid: number): Promise<number | null>;
+  /** The OS's mark of the process's creation, or null when it cannot be read. */
+  birthMark(pid: number): Promise<string | null>;
 }
 
 export const systemProbes: HolderProbes = {
   isRunning: (pid) => isPidRunning(pid),
-  startedAtMs: async (pid) => {
-    if (process.platform === 'win32') return (await queryPidDirectWin(pid))?.startedAt ?? null;
-    return processStartedAtMs(pid);
-  },
+  birthMark: (pid) => processBirthMark(pid),
 };
 
 export type HolderVerdict =
@@ -95,33 +95,32 @@ export type HolderVerdict =
  * Is the holder written in the lock still the process that took it?
  *
  * `gone` is the only verdict that licenses a takeover, and it needs a proof:
- * the pid runs no more, or it runs a process born at another time. Anything
+ * the pid runs no more, or it now carries another birth mark. Anything
  * unreadable is `unknown`, never `gone`.
  */
 export function judgeHolder(
   holder: StartLockHolder,
-  live: { running: boolean; startedAt: number | null },
+  live: { running: boolean; birth: string | null },
 ): HolderVerdict {
   if (!live.running) return { state: 'gone', reason: `pid ${holder.pid} is no longer running` };
-  if (holder.startedAt === null) {
+  if (holder.birth === null) {
     return {
       state: 'unknown',
-      reason: `pid ${holder.pid} is running, and its start time was not recorded`,
+      reason: `pid ${holder.pid} is running, and its creation was not recorded`,
     };
   }
-  if (live.startedAt === null) {
+  if (live.birth === null) {
     return {
       state: 'unknown',
-      reason: `pid ${holder.pid} is running, and its start time cannot be read`,
+      reason: `pid ${holder.pid} is running, and its creation cannot be read`,
     };
   }
-  if (Math.abs(live.startedAt - holder.startedAt) > START_TIME_TOLERANCE_MS) {
+  if (live.birth !== holder.birth) {
     return {
       state: 'gone',
       reason:
-        `pid ${holder.pid} now belongs to a process started at ` +
-        `${new Date(live.startedAt).toISOString()}, not to the one that took the lock ` +
-        `(started at ${new Date(holder.startedAt).toISOString()})`,
+        `pid ${holder.pid} now belongs to another process (created ${live.birth}, ` +
+        `not ${holder.birth})`,
     };
   }
   return { state: 'alive' };
@@ -152,7 +151,7 @@ export async function acquireStartLock(
   const path = join(opts.dir ?? CONFIG_DIR, START_LOCK_FILE);
   const me: StartLockHolder = {
     pid: process.pid,
-    startedAt: await probes.startedAtMs(process.pid),
+    birth: await probes.birthMark(process.pid),
     nonce: randomBytes(16).toString('hex'),
     command,
     since: new Date().toISOString(),
@@ -206,7 +205,7 @@ async function take(
     const running = probes.isRunning(holder.pid);
     const verdict = judgeHolder(holder, {
       running,
-      startedAt: running ? await probes.startedAtMs(holder.pid) : null,
+      birth: running ? await probes.birthMark(holder.pid) : null,
     });
     if (verdict.state === 'alive') {
       throw new StartLockError(
