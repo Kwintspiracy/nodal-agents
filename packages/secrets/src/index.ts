@@ -134,6 +134,11 @@ export class MasterKeyError extends Error {
  * are built apart; a reload during development evaluates it again), and the
  * check belongs to the process. A module-level map would leave the copy that
  * saves a secret without the check the other copy made.
+ *
+ * Kept by the key file's path, not by database: a premise not checked
+ * (backlog), that a process checks its key against one database only, the
+ * one it then writes to. A process that opened a second database would
+ * encrypt for it with a key checked against the first.
  */
 const checkedMasterKeys: Map<string, Buffer> = ((): Map<string, Buffer> => {
   const slot = Symbol.for('nodal-agents.secrets.checked-master-keys');

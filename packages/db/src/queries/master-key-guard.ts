@@ -133,6 +133,11 @@ async function inspect(
 /**
  * The key `key` against the values of the database: refused when there are
  * values and it opens NONE of them, else the report of those it does not open.
+ *
+ * Cost, a premise not checked (backlog): every stored value is read and
+ * opened, with no bound on their number, and a start does it three times
+ * (`up` before it starts anything, the runner at boot, the dashboard at
+ * start). It holds while an install stores tens or hundreds of secrets.
  */
 function judge(keyPath: string, key: Buffer, values: readonly EncryptedValue[]): MasterKeyReport {
   const closed = values.filter((v) => !decryptsWith(v.blob, key));
