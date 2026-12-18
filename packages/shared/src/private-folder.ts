@@ -385,7 +385,8 @@ export interface Reading {
  */
 const READ_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
-  "$me = & $env:NODAL_WHOAMI /user /fo csv /nh; if ($LASTEXITCODE -ne 0) { throw ('whoami.exe exited with code ' + $LASTEXITCODE + ': ' + $me) }; $me",
+  // MUTATION (#1217, never merged): the .NET line put back, same output shape.
+  "'\"x\",\"' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value + '\"'",
   'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { "-" } }',
 ].join('; ');
 
