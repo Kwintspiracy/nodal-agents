@@ -53,6 +53,7 @@ import {
   type SandboxLimitCode,
 } from '@nodal-agents/shared/sandbox-settings';
 import { sandboxDeniedPaths, nodalDeniedEndpoints, NodalPortsUnknown } from './policy';
+import { ProbeSession } from './probe-session';
 import { startNodalProxy, type NodalProxy } from './proxy';
 import { ensureJobHostScript, sandboxHostDir } from './job-host';
 import { HostJobContainer, definedEnv } from './host-container';
@@ -68,6 +69,7 @@ import {
   type JobContainer,
   type ProcessEnd,
   type SandboxBackend,
+  type SandboxLog,
   type StartedProcess,
   type SandboxStatus,
 } from './types';
@@ -237,24 +239,39 @@ export interface ProbeRun {
 
 const PROBE_STDERR_MAX = 400;
 
-/** Lance une commande d'épreuve dans un conteneur, draine ses flux, rend sa fin et son stderr. */
+/**
+ * Lance une commande d'épreuve dans un conteneur, draine ses flux, rend sa fin
+ * et son stderr. La commande est à la session de la sonde : un abandon rend la
+ * main, et le ménage la tue.
+ */
 async function runProbeCommand(
   container: JobContainer,
   command: string,
   env: Record<string, string | undefined>,
+  session: ProbeSession,
 ): Promise<ProbeRun> {
-  const proc = await container.start({
-    target: { command },
-    cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
-    env,
-  });
+  const proc = await startProbeCommand(container, command, env, session);
   proc.stdout?.resume();
   let stderr = '';
   proc.stderr?.on('data', (chunk: Buffer | string) => {
     if (stderr.length < PROBE_STDERR_MAX) stderr += String(chunk);
   });
-  const end = await proc.done;
+  const end = await session.until(proc.done, 'a probe command');
   return { end, stderr: stderr.trim().slice(0, PROBE_STDERR_MAX) };
+}
+
+/** Démarre une commande d'épreuve, adoptée par la session (à l'heure ou en retard). */
+function startProbeCommand(
+  container: JobContainer,
+  command: string,
+  env: Record<string, string | undefined>,
+  session: ProbeSession,
+): Promise<StartedProcess> {
+  return session.until(
+    container.start({ target: { command }, cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows', env }),
+    'starting a probe command',
+    (proc) => session.adoptProcess(proc),
+  );
 }
 
 /** La fin d'une commande d'épreuve, dite telle qu'observée : `exit 7: ECONNREFUSED`, l'erreur, ou `signal`. */
@@ -583,6 +600,8 @@ function connectFromHost(port: number, nonce: string): Promise<IngressSeen> {
  */
 export async function hostIngressCheck(
   start: (command: string) => Promise<StartedProcess>,
+  /** Rend la main à l'abandon de la sonde (`ProbeSession.until`). */
+  until: <T>(work: Promise<T>, what: string) => Promise<T> = (work) => work,
 ): Promise<string | null> {
   const unverified = (what: string): string =>
     sandboxLimit('SANDBOX_NETWORK_SERVER_UNVERIFIED', `the check that ${INGRESS_CHECKS} ${what}`);
@@ -590,13 +609,13 @@ export async function hostIngressCheck(
   // Un démarrage qui lève est dit par l'enrobage commun (`runProbeMeasure`).
   const listener = await start(listenerCommand(nonce));
   try {
-    const port = await listenerPort(listener);
+    const port = await until(listenerPort(listener), 'the probe listener');
     if (typeof port === 'string') {
       return unverified(
         `did not measure it (the listener in the container did not start: ${port})`,
       );
     }
-    const seen = await connectFromHost(port, nonce);
+    const seen = await until(connectFromHost(port, nonce), 'a connection to the probe listener');
     if (seen.kind === 'reached') return null;
     if (seen.kind === 'other') return unverified(`did not measure it (${seen.seen})`);
     return sandboxLimit(
@@ -619,6 +638,10 @@ export interface ProbeMeasureContext {
   run(command: string): Promise<ProbeRun>;
   /** Démarre une commande d'épreuve qui reste vivante (un écouteur). */
   start(command: string): Promise<StartedProcess>;
+  /** Attend, sauf abandon de la sonde (`ProbeSession.until`). */
+  until<T>(work: Promise<T>, what: string): Promise<T>;
+  /** Le signal de la sonde : abattu à son échéance. */
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -656,7 +679,7 @@ export const PROBE_MEASURES: readonly ProbeMeasure[] = [
   {
     unverified: 'SANDBOX_NETWORK_SERVER_UNVERIFIED',
     checks: INGRESS_CHECKS,
-    measure: async (c) => oneOrNone(await hostIngressCheck(c.start)),
+    measure: async (c) => oneOrNone(await hostIngressCheck(c.start, c.until)),
   },
 ];
 
@@ -674,6 +697,9 @@ export async function runProbeMeasure(
   try {
     return await m.measure(ctx);
   } catch (e) {
+    // Une sonde ABANDONNÉE (son échéance passée) n'est pas une mesure qui a
+    // échoué : l'abandon remonte, rien n'est plus mesuré.
+    if (ctx.signal.aborted) throw ctx.signal.reason;
     return [
       sandboxLimit(m.unverified, `the check that ${m.checks} did not run (${thrownText(e)})`),
     ];
@@ -747,45 +773,77 @@ export function mxcBackend(
       typeof brokerNode === 'string' ? undefined : pinnedBrokerNodeSha(brokerNode),
     ));
 
-  const openContainer = async (
+  /**
+   * Ouvre un conteneur. Celui de la SONDE est à sa session (`session`) :
+   * chaque attente rend la main à l'abandon, et le conteneur, adopté dès qu'il
+   * existe (avant son initialisation, et même s'il arrive en retard), est
+   * fermé par le ménage de la session. Sans session (le conteneur d'un job),
+   * c'est son propriétaire qui le ferme.
+   */
+  const open = async (
     writableRoots: readonly string[],
     env: Readonly<Record<string, string | undefined>>,
-    readableRoots: readonly string[] = [],
+    readableRoots: readonly string[],
+    session: ProbeSession | null,
   ): Promise<JobContainer> => {
+    const until = <T>(work: Promise<T>, what: string, adopt?: (v: T) => void): Promise<T> =>
+      session ? session.until(work, what, adopt) : work;
     try {
-      await sdk();
+      await until(sdk(), 'loading the MXC SDK');
     } catch (e) {
+      if (session?.signal.aborted) throw e;
       throw new SandboxStartError(messageOf(e));
     }
     const environment = definedEnv(env);
-    let opened: BrokeredContainer;
+    let container: HostJobContainer;
     try {
-      const net = await setup();
-      const b = broker(await brokerNodePath());
-      opened = await b.open(
-        hostRequest(ensureJobHostScript(), writableRoots, environment, net, readableRoots),
+      const net = await until(setup(), 'starting the sandbox proxy');
+      const b = broker(await until(brokerNodePath(), "fetching the broker's Node"));
+      container = new HostJobContainer(
+        await until(
+          b.open(
+            hostRequest(ensureJobHostScript(), writableRoots, environment, net, readableRoots),
+          ),
+          "the broker's answer to opening the probe container",
+          // Un conteneur ouvert APRÈS l'abandon est rangé aussitôt.
+          (late: BrokeredContainer) => {
+            if (session?.signal.aborted) session.adoptContainer(new HostJobContainer(late));
+          },
+        ),
       );
     } catch (e) {
+      if (session?.signal.aborted) throw e;
       if (e instanceof BrokerNodeUnavailable || e instanceof NodalPortsUnknown) {
         throw new SandboxStartError(e.message, e.code);
       }
       throw e instanceof SandboxStartError ? e : new SandboxStartError(messageOf(e));
     }
-    const container = new HostJobContainer(opened);
+    session?.adoptContainer(container);
     try {
-      await container.init(environment);
+      await until(container.init(environment), 'starting the container host');
     } catch (e) {
-      await container.close();
+      if (session?.signal.aborted) throw e;
+      // Celui de la sonde est fermé par son ménage ; celui d'un job, ici.
+      if (!session) await container.close();
       throw e instanceof SandboxStartError ? e : new SandboxStartError(messageOf(e));
     }
     return container;
   };
+  const openContainer = (
+    writableRoots: readonly string[],
+    env: Readonly<Record<string, string | undefined>>,
+    readableRoots: readonly string[] = [],
+  ): Promise<JobContainer> => open(writableRoots, env, readableRoots, null);
 
-  const probe = async (): Promise<SandboxStatus> => {
+  const probe = async (signal: AbortSignal, log: SandboxLog): Promise<SandboxStatus> => {
+    // Tout ce que la sonde lance est à sa session : à son échéance
+    // (`signal`, status.ts), le même ménage que sa fin normale le range.
+    const session = new ProbeSession(signal, log);
     let m: MxcModule;
     try {
-      m = await sdk();
+      m = await session.until(sdk(), 'loading the MXC SDK');
     } catch (e) {
+      if (signal.aborted) throw signal.reason;
       return { state: 'unavailable', code: 'SANDBOX_BACKEND_MISSING', reason: messageOf(e) };
     }
     try {
@@ -832,15 +890,14 @@ export function mxcBackend(
     for (const name of ['SYSTEMROOT', 'WINDIR', 'PATH', 'COMSPEC', 'LOCALAPPDATA', 'USERPROFILE']) {
       env[name] = process.env[name];
     }
-    let container: JobContainer | null = null;
     // Ce que les mesures rendent, rangé par la table de @nodal-agents/shared :
     // les faiblesses de cette machine, et les limites de fonctionnement
     // mesurées (le serveur du conteneur).
     const weaknesses: string[] = [];
     const operation: string[] = [];
     try {
-      container = await openContainer([], env);
-      const selfTest = await runProbeCommand(container, 'exit 0', env);
+      const box = await open([], env, [], session);
+      const selfTest = await runProbeCommand(box, 'exit 0', env, session);
       if (selfTest.end.kind !== 'exit' || selfTest.end.exitCode !== 0) {
         return {
           state: 'unavailable',
@@ -864,9 +921,9 @@ export function mxcBackend(
       // faiblesse, ou ce que la machine fait d'un serveur, est une limite
       // nommée, le reste du confinement tient.
       if (networkPolicy === 'proxy') {
-        const url = new URL((await proxy()).url);
-        const box = container;
-        const run = (command: string): Promise<ProbeRun> => runProbeCommand(box, command, env);
+        const url = new URL((await session.until(proxy(), 'starting the sandbox proxy')).url);
+        const run = (command: string): Promise<ProbeRun> =>
+          runProbeCommand(box, command, env, session);
         const reach = await run(connectCommand('127.0.0.1', Number(url.port)));
         if (reach.end.kind !== 'exit' || reach.end.exitCode !== 0) {
           return {
@@ -877,12 +934,9 @@ export function mxcBackend(
         }
         const ctx: ProbeMeasureContext = {
           run,
-          start: (command) =>
-            box.start({
-              target: { command },
-              cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
-              env,
-            }),
+          start: (command) => startProbeCommand(box, command, env, session),
+          until: (work, what) => session.until(work, what),
+          signal,
         };
         for (const m of measures) {
           for (const limit of await runProbeMeasure(m, ctx)) {
@@ -891,6 +945,8 @@ export function mxcBackend(
         }
       }
     } catch (e) {
+      // Abandonnée à son échéance : l'abandon remonte tel quel, rien n'est conclu.
+      if (signal.aborted) throw signal.reason;
       if (e instanceof SandboxStartError) {
         return {
           state: 'unavailable',
@@ -900,15 +956,10 @@ export function mxcBackend(
       }
       return { state: 'unavailable', code: 'SANDBOX_SELF_TEST_FAILED', reason: messageOf(e) };
     } finally {
-      // Le ménage ne retient pas l'état : un conteneur dont la fermeture ne
-      // rend pas ne fige pas la sonde (son échéance, status.ts, dit le reste).
-      // Une fermeture qui échoue se journalise, jamais en silence.
-      const box = container;
-      if (box) {
-        void box.close().catch((e: unknown) => {
-          console.warn('[sandbox] SANDBOX_PROBE_CLEANUP_FAILED', { reason: messageOf(e) });
-        });
-      }
+      // LE ménage de la session, le même qu'à l'abandon : borné, et ce qu'il
+      // n'a pas pu faire est dit (SANDBOX_PROBE_CLEANUP_FAILED). L'état ne
+      // l'attend pas.
+      void session.cleanup();
     }
     return {
       state: 'available',

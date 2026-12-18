@@ -42,6 +42,9 @@ import {
 } from '../index';
 import { tier, tierLabel } from './mxc-tier';
 
+// Une sonde que personne n'abandonne (son échéance est l'affaire de createSandbox), journal muet.
+const NOT_ABANDONED = [new AbortController().signal, () => undefined] as const;
+
 const isWindows = process.platform === 'win32';
 
 /**
@@ -473,7 +476,7 @@ describe('sandbox proxy regime — what an unavailable status must say per tier 
     const status = await mxcBackend(
       () => Promise.resolve(sdkOfTier('appcontainer-dacl')),
       'proxy',
-    ).probe();
+    ).probe(...NOT_ABANDONED);
     expect(status).toEqual({
       state: 'unavailable',
       code: 'SANDBOX_PLATFORM_UNSUPPORTED',
@@ -489,7 +492,7 @@ describe('sandbox proxy regime — what an unavailable status must say per tier 
         throw new Error('must not be called');
       },
     } as never;
-    const status = await mxcBackend(() => Promise.resolve(sdk), 'proxy').probe();
+    const status = await mxcBackend(() => Promise.resolve(sdk), 'proxy').probe(...NOT_ABANDONED);
     expect(status).toEqual({
       state: 'unavailable',
       code: 'SANDBOX_PLATFORM_UNSUPPORTED',

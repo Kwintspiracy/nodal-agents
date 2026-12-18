@@ -27,6 +27,8 @@ export interface FakeMxcSdk {
   load: () => Promise<never>;
   /** Chaque demande que le faux a REÇUE, dans l'ordre. */
   received: () => Array<Record<string, unknown>>;
+  /** Le pid de chaque « conteneur » (l'hôte de job) que le faux a lancé, dans l'ordre. */
+  spawned: () => number[];
   cleanup: () => void;
 }
 
@@ -58,6 +60,7 @@ export function fakeMxcSdk(
   const sdkDir = join(dir, 'node_modules', '@microsoft', 'mxc-sdk');
   mkdirSync(sdkDir, { recursive: true });
   const record = join(dir, 'received.ndjson');
+  const pids = join(dir, 'spawned.txt');
   writeFileSync(
     join(sdkDir, 'package.json'),
     JSON.stringify({ name: '@microsoft/mxc-sdk', exports: { './v1': './v1.mjs' } }),
@@ -96,6 +99,7 @@ net.Server.prototype.listen = function (...args) {
   const run = `const argv = [...request.command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
   const c = spawnChild(argv[0], argv.slice(1), { cwd: request.workingDirectory, env: { ...request.environment, ...${extraEnv} }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   await new Promise((res, rej) => { c.once('spawn', res); c.once('error', rej); });
+  appendFileSync(${JSON.stringify(pids)}, c.pid + '\\n');
   const exited = new Promise((r) => c.once('exit', (code) => r({ exitCode: code })));
   return { id: c.pid, standardInput: c.stdin, standardOutput: c.stdout, standardError: c.stderr, wait: () => exited, kill() { c.kill(); }, dispose() {} };`;
   writeFileSync(
@@ -118,6 +122,13 @@ export async function spawn(request) {
             .trim()
             .split('\n')
             .map((l) => JSON.parse(l) as Record<string, unknown>)
+        : [],
+    spawned: () =>
+      existsSync(pids)
+        ? readFileSync(pids, 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => Number(l))
         : [],
     cleanup: () => {
       try {

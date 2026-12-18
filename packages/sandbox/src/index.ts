@@ -53,6 +53,7 @@ export {
   type SandboxStatus,
   type SandboxUnavailableCode,
   type SandboxLimitCode,
+  type SandboxLog,
   type SandboxWeaknessCode,
   type StartedProcess,
   SandboxStartError,
@@ -63,8 +64,10 @@ export {
   defaultSandbox,
   getSandboxStatus,
   SANDBOX_PROBE_DEADLINE_MS,
+  SandboxProbeAbandoned,
   _setProcessSandboxForTests,
 } from './status';
+export { ProbeSession, SANDBOX_PROBE_CLEANUP_MS } from './probe-session';
 export {
   JobProcessScope,
   type OwnedProcessOptions,

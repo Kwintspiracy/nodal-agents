@@ -18,7 +18,7 @@ import {
   sandboxLimitCode,
 } from '@nodal-agents/shared/sandbox-settings';
 import { mxcBackend } from './windows-mxc';
-import type { SandboxBackend, SandboxStatus } from './types';
+import type { SandboxBackend, SandboxLog, SandboxStatus } from './types';
 
 /** Le backend de ce système, ou `null` quand aucun n'existe encore. */
 function platformBackend(platform: NodeJS.Platform): SandboxBackend | null {
@@ -33,7 +33,7 @@ export interface Sandbox {
   readonly backend: SandboxBackend | null;
 }
 
-type Log = (code: string, fields: Record<string, unknown>) => void;
+type Log = SandboxLog;
 const defaultLog: Log = (code, fields) => {
   console.warn(`[sandbox] ${code}`, fields);
 };
@@ -55,6 +55,14 @@ const defaultLog: Log = (code, fields) => {
  */
 export const SANDBOX_PROBE_DEADLINE_MS = 30_000;
 
+/** La raison de l'abandon d'une sonde : son échéance est passée. */
+export class SandboxProbeAbandoned extends Error {
+  readonly code = 'SANDBOX_PROBE_TIMEOUT';
+  constructor(deadlineMs: number) {
+    super(`the sandbox probe did not finish within ${deadlineMs / 1000} s`);
+  }
+}
+
 /**
  * Construit un bac à sable autour d'un backend. Exporté pour les tests (un
  * backend indisponible, un backend qui refuse de démarrer) ; le reste du
@@ -64,10 +72,14 @@ export const SANDBOX_PROBE_DEADLINE_MS = 30_000;
  *   - une sonde qui lève : `unavailable`, `SANDBOX_SELF_TEST_FAILED`, avec ce
  *     qu'elle a levé ;
  *   - une sonde qui n'a pas fini à l'échéance : `unavailable`,
- *     `SANDBOX_PROBE_TIMEOUT`. Ce qu'elle fait ensuite (son ménage compris)
- *     continue en fond sans retenir l'état, et sa fin tardive est journalisée
- *     (`SANDBOX_PROBE_LATE`) : l'état du processus ne change plus, un
- *     redémarrage de Nodal le remesure.
+ *     `SANDBOX_PROBE_TIMEOUT`. Celui qui pose l'échéance POSSÈDE l'annulation :
+ *     le signal de la sonde est abattu, et le backend arrête son travail
+ *     (ses commandes tuées, son conteneur fermé, par le ménage borné de
+ *     probe-session.ts, qui dit ce qu'il n'a pas pu faire :
+ *     `SANDBOX_PROBE_CLEANUP_FAILED`). L'état n'attend pas ce ménage ;
+ *   - une sonde qui finit quand même après l'échéance, sans tenir compte du
+ *     signal : sa fin est journalisée (`SANDBOX_PROBE_LATE`) et ne change
+ *     rien. Un redémarrage de Nodal remesure.
  */
 export function createSandbox(
   backend: SandboxBackend | null,
@@ -77,32 +89,42 @@ export function createSandbox(
   const platform = opts.platform ?? process.platform;
   const deadlineMs = opts.deadlineMs ?? SANDBOX_PROBE_DEADLINE_MS;
   let cached: Promise<SandboxStatus> | undefined;
-  const probed = (probe: () => Promise<SandboxStatus>): Promise<SandboxStatus> => {
+  const probed = (b: SandboxBackend): Promise<SandboxStatus> => {
+    const abandon = new AbortController();
+    const abandoned = new SandboxProbeAbandoned(deadlineMs);
+    const timedOut: SandboxStatus = {
+      state: 'unavailable',
+      code: 'SANDBOX_PROBE_TIMEOUT',
+      reason: abandoned.message,
+    };
     let settled = false;
-    const outcome = probe().then(
-      (s): SandboxStatus => s,
-      (e: unknown): SandboxStatus => ({
-        state: 'unavailable',
-        code: 'SANDBOX_SELF_TEST_FAILED',
-        reason: `the sandbox probe failed: ${e instanceof Error ? e.message : String(e)}`,
-      }),
-    );
+    const outcome = Promise.resolve()
+      .then(() => b.probe(abandon.signal, log))
+      .then(
+        (s): SandboxStatus => s,
+        (e: unknown): SandboxStatus =>
+          e === abandoned
+            ? timedOut
+            : {
+                state: 'unavailable',
+                code: 'SANDBOX_SELF_TEST_FAILED',
+                reason: `the sandbox probe failed: ${e instanceof Error ? e.message : String(e)}`,
+              },
+      );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<SandboxStatus>((resolve) => {
-      timer = setTimeout(
-        () =>
-          resolve({
-            state: 'unavailable',
-            code: 'SANDBOX_PROBE_TIMEOUT',
-            reason: `the sandbox probe did not finish within ${deadlineMs / 1000} s`,
-          }),
-        deadlineMs,
-      );
+      timer = setTimeout(() => {
+        // L'état d'abord, puis l'abandon : l'état n'attend pas le ménage.
+        resolve(timedOut);
+        abandon.abort(abandoned);
+      }, deadlineMs);
       timer.unref?.();
     });
     void outcome.then((late) => {
       clearTimeout(timer);
-      if (settled) {
+      // Une sonde qui a suivi son signal n'a rien de plus à dire : son ménage
+      // parle s'il n'a pas tout rangé. Une sonde qui finit malgré lui, si.
+      if (settled && late !== timedOut) {
         log('SANDBOX_PROBE_LATE', {
           state: late.state,
           ...(late.state === 'unavailable' ? { code: late.code, reason: late.reason } : {}),
@@ -117,7 +139,7 @@ export function createSandbox(
   const status = (): Promise<SandboxStatus> =>
     (cached ??= (async (): Promise<SandboxStatus> => {
       const s: SandboxStatus = backend
-        ? await probed(() => backend.probe())
+        ? await probed(backend)
         : {
             state: 'unavailable',
             code: 'SANDBOX_NOT_IMPLEMENTED',

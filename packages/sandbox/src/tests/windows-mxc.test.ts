@@ -42,12 +42,15 @@ import type { ProcessEnd, SandboxStatus, StartedProcess } from '../types';
 import { mxcErrorText } from '../mxc-broker';
 import { SandboxStartError } from '../types';
 
+// Une sonde que personne n'abandonne (son échéance est l'affaire de createSandbox), journal muet.
+const NOT_ABANDONED = [new AbortController().signal, () => undefined] as const;
+
 describe('mxcBackend — SDK absent (tous systèmes)', () => {
   it('la sonde dit SANDBOX_BACKEND_MISSING avec la raison du chargement ; un démarrage est refusé', async () => {
     const backend = mxcBackend(() =>
       Promise.reject(new Error("Cannot find package '@microsoft/mxc-sdk'")),
     );
-    expect(await backend.probe()).toEqual({
+    expect(await backend.probe(...NOT_ABANDONED)).toEqual({
       state: 'unavailable',
       code: 'SANDBOX_BACKEND_MISSING',
       reason: "Cannot find package '@microsoft/mxc-sdk'",
@@ -398,6 +401,8 @@ describe('runProbeMeasure — a measure that THROWS is its `…_UNVERIFIED` limi
   const throwing: ProbeMeasureContext = {
     run: () => Promise.reject(new Error('host channel closed')),
     start: () => Promise.reject(new Error('host channel closed')),
+    until: (work) => work,
+    signal: new AbortController().signal,
   };
 
   it.each(PROBE_MEASURES.map((m) => [m.unverified, m] as const))(
@@ -476,7 +481,7 @@ describe('mxcBackend — the container request MXC actually receives, through th
         process.execPath,
         fixedProxy,
         sdk.sdkFrom,
-      ).probe();
+      ).probe(...NOT_ABANDONED);
       // A machine that cannot hold this form: MXC refuses before any
       // container exists, and the sandbox says so with MXC's own words.
       expect(status).toEqual({
@@ -529,7 +534,7 @@ describe('mxcBackend — the container request MXC actually receives, through th
         process.execPath,
         fixedProxy,
         sdk.sdkFrom,
-      ).probe();
+      ).probe(...NOT_ABANDONED);
       expect(status).toEqual({
         state: 'unavailable',
         code: 'SANDBOX_SELF_TEST_FAILED',
@@ -580,7 +585,7 @@ describe.runIf(process.platform === 'win32')(
           process.execPath,
           () => Promise.resolve(proxyUrl === undefined ? proxy : { ...proxy, url: proxyUrl }),
           sdk.sdkFrom,
-        ).probe();
+        ).probe(...NOT_ABANDONED);
         return { status, received: sdk.received() };
       } finally {
         await proxy.close();
@@ -684,7 +689,7 @@ describe('mxcBackend — palier d’isolation (tous systèmes)', () => {
       },
     };
     const backend = mxcBackend(() => Promise.resolve(sdk as never));
-    expect(await backend.probe()).toEqual({
+    expect(await backend.probe(...NOT_ABANDONED)).toEqual({
       state: 'unavailable',
       code: 'SANDBOX_PLATFORM_UNSUPPORTED',
       reason: `isolationTier=appcontainer-dacl | ${warning}`,
@@ -709,7 +714,7 @@ describe('mxcBackend — palier que la sonde du SDK n’a pas pu lire (tous syst
       },
     };
     const backend = mxcBackend(() => Promise.resolve(sdk as never));
-    expect(await backend.probe()).toEqual({
+    expect(await backend.probe(...NOT_ABANDONED)).toEqual({
       state: 'unavailable',
       code: 'SANDBOX_PLATFORM_UNSUPPORTED',
       reason: `isolationTier=${tierLabel(undefined)}`,
@@ -749,7 +754,7 @@ describe.runIf(isWindows && tier !== 'base-container')(
   'mxcBackend — le vrai MXC, palier autre que base-container (Windows Server, Windows plus ancien)',
   () => {
     it('la sonde dit SANDBOX_PLATFORM_UNSUPPORTED et cite le palier, sans lancer de commande', async () => {
-      const status = await mxcBackend().probe();
+      const status = await mxcBackend().probe(...NOT_ABANDONED);
       expect(status.state).toBe('unavailable');
       expect(status.state === 'unavailable' && status.code).toBe('SANDBOX_PLATFORM_UNSUPPORTED');
       expect(status.state === 'unavailable' && status.reason).toMatch(
@@ -795,7 +800,7 @@ describe.runIf(isWindows && tier === 'base-container')(
             refusedCount: () => 0,
             close: () => Promise.resolve(),
           }),
-        ).probe();
+        ).probe(...NOT_ABANDONED);
       } finally {
         listener.close();
       }
@@ -803,7 +808,7 @@ describe.runIf(isWindows && tier === 'base-container')(
 
     it('régime proxy (produit) : `available` avec ses limites nommées si la machine laisse le conteneur joindre l’hôte ; sinon SANDBOX_PROXY_UNREACHABLE', async (ctx) => {
       const control = await controlStatus();
-      const status = await mxcBackend().probe();
+      const status = await mxcBackend().probe(...NOT_ABANDONED);
       if (control.state === 'unavailable') {
         // Le témoin n'est injoignable que par la machine : tout autre refus
         // (conteneur qui ne s'ouvre pas, palier) est un autre défaut, rouge.
@@ -847,7 +852,7 @@ describe.runIf(isWindows && tier === 'base-container')(
     }, 240_000);
 
     it('régime deny-all (valeur de test de la CI) : `available`, aucun réseau, aucune limite réseau à dire (seule celle du dossier de données)', async () => {
-      const status = await mxcBackend(undefined, 'deny-all').probe();
+      const status = await mxcBackend(undefined, 'deny-all').probe(...NOT_ABANDONED);
       expect(status, JSON.stringify(status)).toMatchObject({
         state: 'available',
         backend: MXC_BACKEND_NAME,
@@ -888,7 +893,7 @@ describe.runIf(isWindows && tier === 'base-container' && !nodeInMxcRange)(
     // celui de l'utilisateur. Donc le bac à sable est DISPONIBLE même ici, où
     // `process.versions.node` est trop ancien pour les flux natifs du SDK.
     it('le bac à sable est `available` via le Node dédié du courtier', async () => {
-      const status = await mxcBackend().probe();
+      const status = await mxcBackend().probe(...NOT_ABANDONED);
       expect(status, JSON.stringify(status)).toMatchObject({
         state: 'available',
         backend: MXC_BACKEND_NAME,
@@ -898,7 +903,9 @@ describe.runIf(isWindows && tier === 'base-container' && !nodeInMxcRange)(
     // Et la preuve que c'est bien le Node dédié qui sauve : forcé sur le Node
     // de l'utilisateur, le même backend échoue, en nommant les versions.
     it('forcé sur le Node de l’utilisateur, il échoue et nomme les versions requises', async () => {
-      const status = await mxcBackend(undefined, undefined, process.execPath).probe();
+      const status = await mxcBackend(undefined, undefined, process.execPath).probe(
+        ...NOT_ABANDONED,
+      );
       expect(status.state).toBe('unavailable');
       if (status.state !== 'unavailable') return;
       expect(status.code).toBe('SANDBOX_SELF_TEST_FAILED');
@@ -927,7 +934,7 @@ describe.runIf(isWindows)(
         expect((await import('@microsoft/mxc-sdk/v1')).getPlatformSupport().isolationTier).toBe(
           undefined,
         );
-        const status = await mxcBackend().probe();
+        const status = await mxcBackend().probe(...NOT_ABANDONED);
         expect(status).toEqual({
           state: 'unavailable',
           code: 'SANDBOX_PLATFORM_UNSUPPORTED',

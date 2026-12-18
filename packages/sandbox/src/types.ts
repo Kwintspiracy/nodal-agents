@@ -145,10 +145,22 @@ export interface JobContainer {
   close(): Promise<void>;
 }
 
+/** Le journal du bac à sable : un code stable, et ce qui a été vu. */
+export type SandboxLog = (code: string, fields: Record<string, unknown>) => void;
+
 /** Ce qu'un backend sait faire. */
 export interface SandboxBackend {
-  /** Sonde UNE fois par processus ; le résultat est mis en cache par l'appelant. */
-  probe(): Promise<SandboxStatus>;
+  /**
+   * Sonde UNE fois par processus ; le résultat est mis en cache par l'appelant.
+   *
+   * `signal` : celui qui pose l'échéance de la sonde (`createSandbox`) l'abat
+   * quand elle est passée (#1243). Le backend arrête alors son travail : ses
+   * commandes tuées, son conteneur fermé, par le même ménage borné que sa fin
+   * normale ; ce que ce ménage n'a pas pu faire se dit dans `log`
+   * (`SANDBOX_PROBE_CLEANUP_FAILED`). Une sonde abandonnée rejette avec
+   * `signal.reason`.
+   */
+  probe(signal: AbortSignal, log: SandboxLog): Promise<SandboxStatus>;
   /**
    * Ouvre un conteneur dont seuls `writableRoots` (déjà résolus) sont
    * inscriptibles. `env` est l'environnement de son hôte. `readableRoots` :

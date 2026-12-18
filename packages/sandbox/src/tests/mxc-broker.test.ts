@@ -15,6 +15,9 @@ import { MxcBroker } from '../mxc-broker';
 import { mxcBackend } from '../windows-mxc';
 import { SandboxStartError } from '../types';
 
+// Une sonde que personne n'abandonne (son échéance est l'affaire de createSandbox), journal muet.
+const NOT_ABANDONED = [new AbortController().signal, () => undefined] as const;
+
 const MISSING_NODE = join(tmpdir(), 'nodal-no-such-dir', 'node.exe');
 const request = { command: 'exit 0' } as ContainerRequest;
 
@@ -155,7 +158,7 @@ describe('MxcBroker — a broker that cannot start leaves nothing pending @cap:e
       ],
     };
     const backend = mxcBackend(() => Promise.resolve(sdk as never), 'deny-all', MISSING_NODE);
-    const r = await settled(backend.probe());
+    const r = await settled(backend.probe(...NOT_ABANDONED));
     expect('ok' in r).toBe(true);
     const status = (r as { ok: Awaited<ReturnType<typeof backend.probe>> }).ok;
     expect(status.state).toBe('unavailable');
