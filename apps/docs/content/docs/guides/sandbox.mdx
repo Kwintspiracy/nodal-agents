@@ -74,16 +74,20 @@ The Sandbox screen lists these limits by name, and the agent is told them:
 
 - **This computer is open** (`SANDBOX_NETWORK_LOCAL_OPEN`): see above.
 - **The internet goes through the proxy only**
-  (`SANDBOX_NETWORK_INTERNET_PROXY_ONLY`): a program that ignores
-  `HTTP_PROXY`, or a protocol other than HTTP (ssh, a raw TCP or UDP client),
-  has no route to the internet. Windows PowerShell 5.1 web cmdlets
-  (`Invoke-WebRequest`, `Invoke-RestMethod`) ignore the variable: pass
-  `-Proxy $env:HTTPS_PROXY`.
+  (`SANDBOX_NETWORK_INTERNET_PROXY_ONLY`): the internet is reached through
+  the proxy named in `HTTPS_PROXY` only. A program that ignores that variable
+  must be given the proxy explicitly. For example, the web cmdlets of Windows
+  PowerShell 5.1 (`Invoke-WebRequest`, `Invoke-RestMethod`) ignore it:
+  pass `-Proxy $env:HTTPS_PROXY`. A protocol other than HTTP (ssh, a raw TCP
+  or UDP client) has no route to the internet.
 - **A server stays within its run** (`SANDBOX_NETWORK_SERVER_SAME_JOB`): a
   server a command starts is reached by the same run only, not by another run
   and not by your browser. Windows lets nothing outside a container connect to
   a listener inside it. To open a development server in your browser, turn the
   sandbox off for that workspace.
+- **App execution aliases do not start**: a command that runs a Windows app
+  execution alias, such as `winget`, fails in the container with "The system
+  cannot execute the specified program" (exit code 9020).
 - **A new file in Nodal's data folder** (`SANDBOX_DATA_DIR_NEW_CHILD`): the
   folder is refused entry by entry, computed when a container opens. A file
   created there while a container runs is refused from the next one on. The

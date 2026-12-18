@@ -204,7 +204,7 @@ const LIMIT_WORDS: Record<string, string> = {
   SANDBOX_NETWORK_LOCAL_OPEN:
     "Commands reach every service on this computer, Nodal's too. Nodal answers only callers that hold its key.",
   SANDBOX_NETWORK_INTERNET_PROXY_ONLY:
-    'The internet is reached over HTTP and HTTPS only, through the sandbox proxy. Other protocols have no route.',
+    'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
   SANDBOX_NETWORK_SERVER_SAME_JOB:
     'A server a command starts is reached by the same run only, not by another run or your browser.',
 };

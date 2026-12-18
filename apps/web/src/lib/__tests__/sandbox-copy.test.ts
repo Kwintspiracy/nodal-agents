@@ -84,7 +84,7 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
       detail: 'what the backend said',
     });
     expect(limitWords('SANDBOX_NETWORK_INTERNET_PROXY_ONLY: x').words).toBe(
-      'The internet is reached over HTTP and HTTPS only, through the sandbox proxy. Other protocols have no route.',
+      'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
     );
     expect(limitWords('SANDBOX_NETWORK_SERVER_SAME_JOB: x').words).toBe(
       'A server a command starts is reached by the same run only, not by another run or your browser.',

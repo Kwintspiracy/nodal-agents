@@ -96,9 +96,11 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
  *   - LE PRIX de la forme : une commande confinée parle à tout ce qui écoute
  *     sur la machine, ports de Nodal compris (ceux-ci exigent la preuve de
  *     l'appelant, #1225) ;
- *   - internet n'est joint qu'en HTTP(S), par le proxy, et par un client qui
- *     lit `HTTP(S)_PROXY`. Windows PowerShell 5.1 ne les lit pas (mesuré :
- *     connexion directe, refusée) ; `-Proxy $env:HTTPS_PROXY` le répare ;
+ *   - internet n'est joint qu'en HTTP(S), par le proxy que nomme
+ *     `HTTPS_PROXY` ; un client qui ignore cette variable doit recevoir le
+ *     proxy explicitement (exemple MESURÉ : Windows PowerShell 5.1, dont les
+ *     commandes web partent en direct et sont refusées, et qu'un
+ *     `-Proxy $env:HTTPS_PROXY` fait passer) ;
  *   - un serveur qu'une commande lance n'est joint que par les commandes
  *     suivantes du MÊME job : chaque job a son conteneur, et Windows ne laisse
  *     rien de l'extérieur d'un conteneur se connecter à un écouteur qui y est
@@ -110,7 +112,7 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
 const LOCAL_OPEN_LIMIT =
   "SANDBOX_NETWORK_LOCAL_OPEN: a confined command reaches every service that listens on this machine, over any protocol: local tools (ComfyUI, Ollama), databases, and Nodal's own ports, which answer only a caller that proves Nodal's key";
 const INTERNET_LIMIT =
-  'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: a confined command reaches the internet only over HTTP and HTTPS, through the sandbox proxy that HTTP_PROXY and HTTPS_PROXY name; a direct connection (ssh, raw TCP, UDP, or a client that ignores those variables) is refused. Windows PowerShell 5.1 web cmdlets ignore them: pass -Proxy $env:HTTPS_PROXY';
+  'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: a confined command reaches the internet only over HTTP and HTTPS, through the sandbox proxy named in HTTPS_PROXY and HTTP_PROXY; a client that ignores those variables must be given the proxy explicitly (for example Windows PowerShell 5.1: -Proxy $env:HTTPS_PROXY), and any other direct connection (ssh, raw TCP, UDP) is refused';
 const SERVER_LIMIT =
   'SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job only, not by a command of another job and not by a program on this machine outside the sandbox (a browser included): Windows lets nothing outside a container connect to a listener inside it (MXC: unresolved ingress limitation)';
 /** La limite du refus du dossier de données (policy.ts, `sandboxDeniedPaths`). */
