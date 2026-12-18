@@ -1,13 +1,13 @@
-// file-ops/guarded-fs.ts — the ONLY writes to disk of the tools package.
+// file-ops/guarded-fs.ts — the ONLY disk writes of the tools package.
 //
 // Every file tool that creates, replaces, moves, renames, links or removes a
-// path writes through these functions, and each of them runs the .git guard
+// path writes through these functions, and each of them runs the guard
 // (`guardWritePath`, `guardRemovedPath`, workspace.ts) on every path it
-// writes, right before the system call. A tool cannot write in a `.git`
-// without going through here: `architecture.test.ts` refuses any import of a
-// writing function of `node:fs` elsewhere in the package
-// (`scanForFsWritesOutsideGuard`, @nodal-agents/test-kit), and any `open`
-// with a writing flag.
+// writes, right before the system call, below the roots the write was
+// resolved under (`roots`: the workspace roots, or the skill folder). A tool
+// cannot write in git's data without going through here:
+// `architecture.test.ts` refuses, anywhere else in the package, any import of
+// a writing function of `node:fs`, and any `open` with a writing flag.
 //
 // The tools also resolve their targets with `resolveWritePath`, which applies
 // the same guard: the refusal then comes before an approval card or an
@@ -15,7 +15,7 @@
 // the temporary files, reservations and links a tool makes along the way.
 //
 // Same names and signatures as `node:fs/promises`, for the forms the package
-// uses.
+// uses, with the roots first.
 
 import {
   copyFile as fsCopyFile,
@@ -30,75 +30,90 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import type { MakeDirectoryOptions } from 'node:fs';
-import { guardRemovedPath, guardWritePath } from './workspace';
+import { guardRemovedPath, guardWritePath, type WriteRoots } from './workspace';
+
+/** The guard on every path the write changes. */
+async function judge(roots: WriteRoots, ...paths: string[]): Promise<void> {
+  for (const path of paths) await guardWritePath(roots, path);
+}
 
 /** Writes `data` to `path` (created or replaced in place). */
 export async function writeFile(
+  roots: WriteRoots,
   path: string,
   data: string | Uint8Array,
   encoding?: BufferEncoding,
 ): Promise<void> {
-  await guardWritePath(path);
+  await judge(roots, path);
   await fsWriteFile(path, data, encoding);
 }
 
 /**
  * Renames `from` to `to`: both are written, and `from` is removed from where
- * it was. A `from` that is a folder holding a `.git` is refused
+ * it was. A `from` that is a folder holding git's data is refused
  * (`guardRemovedPath`): this is the one primitive that can carry a
  * repository away.
  */
-export async function rename(from: string, to: string): Promise<void> {
-  await guardRemovedPath(from);
-  await guardWritePath(to);
+export async function rename(roots: WriteRoots, from: string, to: string): Promise<void> {
+  await judge(roots, to);
+  await guardRemovedPath(roots, from);
   await fsRename(from, to);
 }
 
 /** Removes the file `path` (a directory is never removed by `unlink`). */
-export async function unlink(path: string): Promise<void> {
-  await guardWritePath(path);
+export async function unlink(roots: WriteRoots, path: string): Promise<void> {
+  await judge(roots, path);
   await fsUnlink(path);
 }
 
-/** Removes the EMPTY directory `path`: an empty one holds no `.git`. */
-export async function rmdir(path: string): Promise<void> {
-  await guardWritePath(path);
+/** Removes the EMPTY directory `path`: an empty one holds no git data. */
+export async function rmdir(roots: WriteRoots, path: string): Promise<void> {
+  await judge(roots, path);
   await fsRmdir(path);
 }
 
 /** Creates the directory `path` (and its parents with `recursive`). */
 export async function mkdir(
+  roots: WriteRoots,
   path: string,
   options?: MakeDirectoryOptions,
 ): Promise<string | undefined> {
-  await guardWritePath(path);
+  await judge(roots, path);
   return fsMkdir(path, options);
 }
 
 /** Copies `source` (read) to `destination` (written). */
-export async function copyFile(source: string, destination: string): Promise<void> {
-  await guardWritePath(destination);
+export async function copyFile(
+  roots: WriteRoots,
+  source: string,
+  destination: string,
+): Promise<void> {
+  await judge(roots, destination);
   await fsCopyFile(source, destination);
 }
 
 /**
  * Gives the file `existing` a second name `newPath`. Both are judged: a
- * second name of a file in `.git` would let a later write reach it.
+ * second name of a file in git's data would let a later write reach it.
  */
-export async function link(existing: string, newPath: string): Promise<void> {
-  await guardWritePath(existing);
-  await guardWritePath(newPath);
+export async function link(roots: WriteRoots, existing: string, newPath: string): Promise<void> {
+  await judge(roots, existing, newPath);
   await fsLink(existing, newPath);
 }
 
 /** Sets the access and modification times of `path`. */
-export async function utimes(path: string, atime: Date, mtime: Date): Promise<void> {
-  await guardWritePath(path);
+export async function utimes(
+  roots: WriteRoots,
+  path: string,
+  atime: Date,
+  mtime: Date,
+): Promise<void> {
+  await judge(roots, path);
   await fsUtimes(path, atime, mtime);
 }
 
 /** Creates `path` for writing, failing with EEXIST when the name is taken (O_EXCL). */
-export async function openExclusive(path: string): Promise<FileHandle> {
-  await guardWritePath(path);
+export async function openExclusive(roots: WriteRoots, path: string): Promise<FileHandle> {
+  await judge(roots, path);
   return fsOpen(path, 'wx');
 }

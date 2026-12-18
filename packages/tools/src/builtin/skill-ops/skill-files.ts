@@ -163,8 +163,8 @@ export async function resolveWithinSkill(realRoot: string, requestedPath: string
 
 /**
  * `resolveWithinSkill` for a path `skill_file_write` is about to write: the
- * same boundary, then the `.git` guard of every file tool (`guardWritePath`),
- * as `resolveWritePath` does for a workspace path.
+ * same boundary, then the guard of every file tool (`guardWritePath`) below
+ * the skill folder, as `resolveWritePath` does below a workspace root.
  */
 export async function resolveSkillWritePath(
   realRoot: string,
@@ -176,7 +176,7 @@ export async function resolveSkillWritePath(
   const lexical = isAbsolute(requestedPath)
     ? resolvePath(requestedPath)
     : resolvePath(realRoot, requestedPath);
-  await guardWritePath(lexical, requestedPath);
+  await guardWritePath([realRoot], lexical, requestedPath);
   return target;
 }
 
@@ -526,8 +526,8 @@ export const skillFileWriteTool: ToolDefinition<
 
       // Parent dirs are created within the boundary (dirname of an in-boundary
       // path is itself in-boundary, so this cannot escape).
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, input.content, 'utf8');
+      await mkdir([realRoot], dirname(target), { recursive: true });
+      await writeFile([realRoot], target, input.content, 'utf8');
       return {
         ok: true,
         path: input.path,

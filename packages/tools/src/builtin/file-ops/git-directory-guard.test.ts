@@ -2,9 +2,12 @@
 //
 // Rule (owner's decision, 2026-12-18): file_write, file_edit, file_move,
 // generate_speech, render_pdf, the Office writers, register_project and
-// skill_file_write refuse any path that is, or is inside, a `.git` directory
-// or `.git` file, with the stable code `git_directory_write_refused`. Reading
-// stays allowed. Git work goes through a git command.
+// skill_file_write refuse any path that is, or is inside, git's own data (a
+// `.git` directory or `.git` file, a folder git reads as a git directory),
+// with the stable code `git_directory_write_refused`, BEFORE anyone is asked
+// to approve it. Reading stays allowed. Git work goes through a git command.
+// Only what lies below the workspace root (or the skill folder) is judged:
+// the owner chose the root.
 //
 // Real folders on disk. For every refused call, the WHOLE tree is read before
 // and after (every entry, its type, its bytes): nothing may be created,
@@ -44,7 +47,12 @@ import { renderPdfTool, RenderPdfInputSchema } from '../render-pdf';
 import { docxCreateTool } from '../office-ops/docx';
 import { registerProjectTool, RegisterProjectInputSchema } from '../register-project';
 import { skillFileWriteTool, SkillFileWriteInputSchema } from '../skill-ops/skill-files';
-import { isGitDirectoryName, resolveWritePath, SHARED_WORKSPACE_LABEL } from './workspace';
+import {
+  guardWritePath,
+  isGitDirectoryName,
+  resolveWritePath,
+  SHARED_WORKSPACE_LABEL,
+} from './workspace';
 import * as guarded from './guarded-fs';
 
 const GIT = 'git_directory_write_refused';
@@ -192,7 +200,6 @@ const DIR_CASES: DirCase[] = [
   { name: '.git. (trailing dot, stripped by Windows)', dir: () => 'repo/.git.' },
   { name: '".git " (trailing space, stripped by Windows)', dir: () => 'repo/.git ' },
   { name: '".git. ." (trailing dots and spaces)', dir: () => 'repo/.git. .' },
-  { name: 'GIT~1 (the 8.3 short name, as text)', dir: () => 'repo/GIT~1' },
   { name: 'backslash separators', dir: () => 'repo\\.git' },
   { name: '.g<U+200C>it (HFS+ ignorable code point)', dir: () => 'repo/.g\u200cit' },
   { name: 'absolute path', dir: () => join(WS, 'repo', '.git') },
@@ -368,7 +375,6 @@ describe('file tools refuse to write in a .git directory @cap:travailler-sur-des
     'sub/../.git/config',
     '.GIT/config',
     '.git./config',
-    'GIT~1/config',
     'linked/.git/config',
     '.git',
   ]) {
@@ -543,7 +549,7 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
     // and a grandparent (the .git is two levels down).
     for (const folder of ['repo', 'wt', 'grand']) {
       await expect(
-        guarded.rename(join(WS, folder), join(WS, `${folder}-moved`)),
+        guarded.rename([WS], join(WS, folder), join(WS, `${folder}-moved`)),
       ).rejects.toMatchObject({ code: GIT });
     }
     expect(await tree(WS)).toEqual(before);
@@ -552,40 +558,53 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
   // Every write primitive of the package, called straight on a path in .git:
   // the guard is in the primitive itself, whatever resolved the path.
   const PRIMITIVES: Array<{ name: string; call: () => Promise<unknown> }> = [
-    { name: 'writeFile', call: () => guarded.writeFile(join(WS, 'repo', '.git', 'config'), 'NEW') },
+    {
+      name: 'writeFile',
+      call: () => guarded.writeFile([WS], join(WS, 'repo', '.git', 'config'), 'NEW'),
+    },
     {
       name: 'writeFile (new file)',
-      call: () => guarded.writeFile(join(WS, 'repo', '.git', 'new'), 'NEW'),
+      call: () => guarded.writeFile([WS], join(WS, 'repo', '.git', 'new'), 'NEW'),
     },
-    { name: 'mkdir', call: () => guarded.mkdir(join(WS, 'fresh', '.git'), { recursive: true }) },
-    { name: 'unlink', call: () => guarded.unlink(join(WS, 'repo', '.git', 'config')) },
-    { name: 'rmdir', call: () => guarded.rmdir(join(WS, 'repo', '.git', 'hooks')) },
+    {
+      name: 'mkdir',
+      call: () => guarded.mkdir([WS], join(WS, 'fresh', '.git'), { recursive: true }),
+    },
+    { name: 'unlink', call: () => guarded.unlink([WS], join(WS, 'repo', '.git', 'config')) },
+    { name: 'rmdir', call: () => guarded.rmdir([WS], join(WS, 'repo', '.git', 'hooks')) },
     {
       name: 'rename (into .git)',
-      call: () => guarded.rename(join(WS, 'src.txt'), join(WS, 'repo', '.git', 'config')),
+      call: () => guarded.rename([WS], join(WS, 'src.txt'), join(WS, 'repo', '.git', 'config')),
     },
     {
       name: 'rename (out of .git)',
-      call: () => guarded.rename(join(WS, 'repo', '.git', 'config'), join(WS, 'out')),
+      call: () => guarded.rename([WS], join(WS, 'repo', '.git', 'config'), join(WS, 'out')),
     },
     {
       name: 'copyFile (into .git)',
-      call: () => guarded.copyFile(join(WS, 'src.txt'), join(WS, 'repo', '.git', 'copied')),
+      call: () => guarded.copyFile([WS], join(WS, 'src.txt'), join(WS, 'repo', '.git', 'copied')),
     },
     {
       name: 'link (a second name in .git)',
-      call: () => guarded.link(join(WS, 'src.txt'), join(WS, 'repo', '.git', 'linked')),
+      call: () => guarded.link([WS], join(WS, 'src.txt'), join(WS, 'repo', '.git', 'linked')),
     },
     {
       name: 'link (a second name OF a file in .git)',
-      call: () => guarded.link(join(WS, 'repo', '.git', 'config'), join(WS, 'config-link')),
+      call: () => guarded.link([WS], join(WS, 'repo', '.git', 'config'), join(WS, 'config-link')),
     },
     {
       name: 'utimes',
-      call: () => guarded.utimes(join(WS, 'repo', '.git', 'config'), new Date(0), new Date(0)),
+      call: () =>
+        guarded.utimes([WS], join(WS, 'repo', '.git', 'config'), new Date(0), new Date(0)),
     },
-    { name: 'openExclusive', call: () => guarded.openExclusive(join(WS, 'repo', '.git', 'x')) },
-    { name: 'through a junction', call: () => guarded.writeFile(join(WS, 'j', 'config'), 'NEW') },
+    {
+      name: 'openExclusive',
+      call: () => guarded.openExclusive([WS], join(WS, 'repo', '.git', 'x')),
+    },
+    {
+      name: 'through a junction',
+      call: () => guarded.writeFile([WS], join(WS, 'j', 'config'), 'NEW'),
+    },
   ];
   for (const prim of PRIMITIVES) {
     it(`guarded-fs ${prim.name} refuses a path in .git, and changes nothing`, async () => {
@@ -598,7 +617,7 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
   it('a folder without a .git moves', async () => {
     await mkdir(join(WS, 'plain', 'deep'), { recursive: true });
     await writeFile(join(WS, 'plain', 'deep', 'a.txt'), 'A');
-    await guarded.rename(join(WS, 'plain'), join(WS, 'plain-moved'));
+    await guarded.rename([WS], join(WS, 'plain'), join(WS, 'plain-moved'));
     expect(await readFile(join(WS, 'plain-moved', 'deep', 'a.txt'), 'utf8')).toBe('A');
   });
 
@@ -739,8 +758,6 @@ describe('isGitDirectoryName — the names git treats as its own directory', () 
     '.git.',
     '.git ',
     '.git. . ',
-    'git~1',
-    'GIT~1',
     '.git:x',
     '.git::$INDEX_ALLOCATION',
     '.g\u200cit',
@@ -759,8 +776,197 @@ describe('isGitDirectoryName — the names git treats as its own directory', () 
     'projet.git',
     'git',
     ' .git',
+    // An 8.3 short name is judged on the disk, never as text (Codex, #1252):
+    // `git~1` that shortens nothing is an ordinary folder.
+    'git~1',
+    'GIT~1',
     'git~2',
   ])('%j is not', (name) => {
     expect(isGitDirectoryName(name)).toBe(false);
+  });
+});
+
+// ─── Git's data by what a folder holds, not only by its name ────────────────
+
+/** A bare repository as `git init --bare` lays it out: HEAD, objects/, refs/. */
+async function bareRepo(dir: string, head = 'ref: refs/heads/main\n'): Promise<void> {
+  await mkdir(join(dir, 'objects', 'info'), { recursive: true });
+  await mkdir(join(dir, 'refs', 'heads'), { recursive: true });
+  await writeFile(join(dir, 'HEAD'), head);
+  await writeFile(join(dir, 'config'), 'ORIGINAL');
+}
+
+/** file_write of `path`, through the tool: the refusal and the untouched tree. */
+async function fileWrite(path: string): Promise<unknown> {
+  return fileWriteTool.execute({ path, content: 'NEW', create_dirs: true }, ctx());
+}
+
+describe('a folder git reads as its own is git data, whatever its name @cap:travailler-sur-des-fichiers/moteur', () => {
+  it('a bare repository (project.git/): its config, a new object, a ref, refused', async () => {
+    await bareRepo(join(WS, 'project.git'));
+    for (const p of [
+      'project.git/config',
+      'project.git/objects/ab/cdef',
+      'project.git/refs/heads/x',
+    ]) {
+      await expectRefused(() => fileWrite(p), GIT);
+    }
+  });
+
+  it('a bare repository whose HEAD is a detached object id: refused', async () => {
+    await bareRepo(join(WS, 'detached'), `${'a'.repeat(40)}\n`);
+    await expectRefused(() => fileWrite('detached/config'), GIT);
+  });
+
+  it("the folder a worktree's .git FILE points to (gitdir: ../metadata): refused", async () => {
+    await bareRepo(join(WS, 'metadata'));
+    await mkdir(join(WS, 'checkout'));
+    await writeFile(join(WS, 'checkout', '.git'), 'gitdir: ../metadata');
+    await expectRefused(() => fileWrite('metadata/config'), GIT);
+  });
+
+  it("a linked worktree's git directory (HEAD + commondir): refused", async () => {
+    await mkdir(join(WS, 'wtmeta'));
+    await writeFile(join(WS, 'wtmeta', 'HEAD'), 'ref: refs/heads/feature\n');
+    await writeFile(join(WS, 'wtmeta', 'commondir'), '../..\n');
+    await expectRefused(() => fileWrite('wtmeta/index'), GIT);
+  });
+
+  it('a write that COMPLETES a git directory: HEAD into objects/ + refs/, objects/ into HEAD + refs/', async () => {
+    await mkdir(join(WS, 'half', 'objects'), { recursive: true });
+    await mkdir(join(WS, 'half', 'refs'), { recursive: true });
+    await expectRefused(() => fileWrite('half/HEAD'), GIT);
+    // The name as Windows or macOS would create it is judged the same way.
+    await expectRefused(() => fileWrite('half/head.'), GIT);
+    await mkdir(join(WS, 'half2', 'refs'), { recursive: true });
+    await writeFile(join(WS, 'half2', 'HEAD'), 'ref: refs/heads/main\n');
+    await expectRefused(() => fileWrite('half2/objects/pack/x'), GIT);
+    await expectRefused(() => fileWrite('half2/commondir'), GIT);
+  });
+
+  it('every guarded write refuses a path in a bare repository', async () => {
+    await bareRepo(join(WS, 'bare'));
+    await expect(guarded.writeFile([WS], join(WS, 'bare', 'config'), 'X')).rejects.toMatchObject({
+      code: GIT,
+    });
+    await expect(guarded.mkdir([WS], join(WS, 'bare', 'hooks'))).rejects.toMatchObject({
+      code: GIT,
+    });
+    await expect(
+      guarded.rename([WS], join(WS, 'bare'), join(WS, 'bare-moved')),
+    ).rejects.toMatchObject({ code: GIT });
+    // A folder that HOLDS a bare repository moves the repository with it.
+    await mkdir(join(WS, 'holder'));
+    await bareRepo(join(WS, 'holder', 'inner'));
+    const holder = await tree(WS);
+    await expect(
+      guarded.rename([WS], join(WS, 'holder'), join(WS, 'holder-moved')),
+    ).rejects.toMatchObject({ code: GIT });
+    expect(await tree(WS)).toEqual(holder);
+  });
+
+  it('folders that only LOOK like one stay writable', async () => {
+    // HEAD that git would not read as a ref, next to objects/ and refs/.
+    await bareRepo(join(WS, 'notes-head'), 'remember the meeting\n');
+    // objects/ and refs/ without HEAD, and a HEAD alone.
+    await mkdir(join(WS, 'assets', 'objects'), { recursive: true });
+    await mkdir(join(WS, 'assets', 'refs'), { recursive: true });
+    await mkdir(join(WS, 'lonely'));
+    await writeFile(join(WS, 'lonely', 'HEAD'), 'ref: refs/heads/main\n');
+    // An empty x.git, and a folder named git~1 that shortens nothing.
+    await mkdir(join(WS, 'x.git'));
+    await mkdir(join(WS, 'plain', 'git~1'), { recursive: true });
+    for (const p of [
+      'notes-head/config',
+      'assets/notes.md',
+      'assets/objects/cube.obj',
+      'lonely/notes.md',
+      'x.git/readme.md',
+      'plain/git~1/a.txt',
+      'fresh/git~1/a.txt',
+    ]) {
+      const out = (await fileWrite(p)) as { ok: boolean };
+      expect(out.ok, p).toBe(true);
+      expect(await readFile(join(WS, ...p.split('/')), 'utf8')).toBe('NEW');
+    }
+  });
+});
+
+// ─── Only what lies below the root is judged ────────────────────────────────
+
+describe('the folders above a workspace root are the owner’s, never judged @cap:travailler-sur-des-fichiers/moteur', () => {
+  /** A workspace configured at `parts` under the temporary folder. */
+  async function workspaceUnder(...parts: string[]): Promise<ToolContext> {
+    const root = join(WS, ...parts);
+    await mkdir(root, { recursive: true });
+    return { ...ctx(), workspaces: [{ label: 'ws', path: root }] };
+  }
+
+  for (const parts of [
+    ['srv', 'git~1', 'project'],
+    ['srv', '.git', 'project'],
+    ['srv', '.GIT.', 'project'],
+  ]) {
+    it(`a workspace under ${parts.slice(0, -1).join('/')}/: every writer writes in it`, async () => {
+      const c = await workspaceUnder(...parts);
+      const root = join(WS, ...parts);
+      const w = (await fileWriteTool.execute(
+        { path: 'notes/a.txt', content: 'A', create_dirs: true },
+        c,
+      )) as { ok: boolean };
+      expect(w.ok).toBe(true);
+      expect(await readFile(join(root, 'notes', 'a.txt'), 'utf8')).toBe('A');
+      const e = (await fileEditTool.execute(
+        { path: 'notes/a.txt', old_string: 'A', new_string: 'B', replace_all: false },
+        c,
+      )) as { ok: boolean };
+      expect(e.ok).toBe(true);
+      const m = (await fileMoveTool.execute(
+        FileMoveInputSchema.parse({ source: 'notes/a.txt', destination: 'notes/b.txt' }),
+        c,
+      )) as { ok: boolean };
+      expect(m.ok).toBe(true);
+      expect(await readFile(join(root, 'notes', 'b.txt'), 'utf8')).toBe('B');
+      const d = (await docxCreateTool.execute(
+        { path: 'doc.docx', paragraphs: [{ text: 'x' }], overwrite: false } as never,
+        c,
+      )) as { ok: boolean };
+      expect(d.ok).toBe(true);
+      // register_project: the folder it would create is judged writable
+      // (registering itself needs a database this test does not give).
+      expect(
+        await registerProjectTool.resolveWriteTargets!(
+          RegisterProjectInputSchema.parse({ path: 'proj' }),
+          c,
+        ),
+      ).toEqual([join(root, 'proj')]);
+      // And the guard still holds BELOW the root.
+      await expect(resolveWritePath(c, 'sub/.git/config')).rejects.toMatchObject({ code: GIT });
+    });
+  }
+
+  it('a skill folder under a folder named .git: skill_file_write writes in it', async () => {
+    const store = join(WS, 'home', '.git', 'skills');
+    await mkdir(join(store, 'demo'), { recursive: true });
+    await writeFile(join(store, 'demo', 'SKILL.md'), '# demo');
+    const out = (await skillFileWriteTool.execute(
+      SkillFileWriteInputSchema.parse({ purpose: 't', skill: 'demo', path: 'a.txt', content: 'S' }),
+      { ...ctx(), skillStoreDir: store },
+    )) as { ok: boolean; reason?: string };
+    expect(out.ok, out.reason).toBe(true);
+    expect(await readFile(join(store, 'demo', 'a.txt'), 'utf8')).toBe('S');
+  });
+
+  it('the guard itself: names above the roots pass, the same name below is refused', async () => {
+    const root = join(WS, 'srv', '.git', 'project');
+    await mkdir(root, { recursive: true });
+    await guardWritePath([root], join(root, 'a', 'b.txt'));
+    await expect(guardWritePath([root], join(root, '.git', 'config'))).rejects.toMatchObject({
+      code: GIT,
+    });
+    // Under NO root, the whole path is judged (a link that leaves them all).
+    await expect(guardWritePath([], join(root, 'a', 'b.txt'))).rejects.toMatchObject({
+      code: GIT,
+    });
   });
 });

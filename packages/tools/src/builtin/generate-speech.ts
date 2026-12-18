@@ -30,6 +30,7 @@ import { failureText, writtenFile } from '../presenters';
 import { deliverableTypeForWrittenFile } from '../verification/written-file-type';
 import {
   resolveWritePath,
+  writeRootsOf,
   workspaceRefusal,
   type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
@@ -205,7 +206,7 @@ export const generateSpeechTool: ToolDefinition<
         };
       }
       const dir = dirname(path);
-      await mkdir(dir, { recursive: true });
+      await mkdir(await writeRootsOf(ctx), dir, { recursive: true });
       // Atomic write, last ownership check and written-content fingerprint (#505).
       await writeFileAtomically(ctx, path, audio);
       return {
