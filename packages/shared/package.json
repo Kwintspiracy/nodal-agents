@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./exclusive-create": "./src/exclusive-create.ts",
+    "./rename-with-retry": "./src/rename-with-retry.ts",
     "./owned-lock": "./src/owned-lock.ts",
     "./git-binary": "./src/git-binary.ts",
     "./nodal-home": "./src/nodal-home.ts",
