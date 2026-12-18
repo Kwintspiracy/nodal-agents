@@ -37,12 +37,16 @@ export async function register(): Promise<void> {
   // the import below never reaches an edge bundle.
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
   const { holdOwnLoopbackTwin } = await import('@nodal-agents/shared/loopback-twin');
-  await holdOwnLoopbackTwin(
-    {
-      name: 'web',
-      port: Number(process.env.PORT),
-      bind: process.env.HOSTNAME ?? '',
-    },
-    { exit: (code) => process.exit(code), log: console },
+  // MUTATION (to be reverted): the twin taken 3 s later, without making Next wait.
+  await new Promise((r) => setTimeout(r, 0));
+  void new Promise((r) => setTimeout(r, 3000)).then(() =>
+    holdOwnLoopbackTwin(
+      {
+        name: 'web',
+        port: Number(process.env.PORT),
+        bind: process.env.HOSTNAME ?? '',
+      },
+      { exit: (code) => process.exit(code), log: console },
+    ),
   );
 }
