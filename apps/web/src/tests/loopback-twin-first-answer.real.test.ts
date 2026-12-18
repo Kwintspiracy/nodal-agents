@@ -10,9 +10,10 @@
 // **once** when a new Next.js server instance is initiated, and must complete
 // before the server is ready to handle requests".
 //
-// What this test proves on the real server, launched the way the CLI launches
-// it (same arguments, same PORT and HOSTNAME, the install's door set, a child
-// process the test holds):
+// What this test proves on the real server, launched with the arguments and
+// the env the CLI gives it (PORT, HOSTNAME, the install's door), written again
+// here (spawn-env.test.ts proves the CLI's own), in a child process the test
+// holds:
 //   - from the launch, a connection to 127.0.0.1 is tried every 2 ms; the FIRST
 //     one it accepts carries the first request, written at its `connect`
 //     event, and every other kind of request the dashboard serves follows at

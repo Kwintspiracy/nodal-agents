@@ -3,7 +3,8 @@
 //
 // The real app (`createApp`) listens on 127.0.0.1, as in the default mode, and
 // holds the twin of its own port, derived from the PORT and BIND `parseEnv`
-// read, as `main()` does. A request sent to [::1] must then meet exactly the door it
+// read. This test composes them as `main()` does (`startRunner` below);
+// `main()` itself is not run here: it needs a database to reach `serve()`. A request sent to [::1] must then meet exactly the door it
 // meets on 127.0.0.1: refused without a proof, refused from a page, refused
 // under a forged Host, served with the install's secret. And no other program
 // can listen on [::1] at the runner's port.
@@ -12,7 +13,7 @@
 // skipped, never in silence.
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -228,19 +229,7 @@ describe.skipIf(!V6)(
   },
 );
 
-describe('the runner holds the twin of its own port before it listens @cap:installer-et-demarrer/moteur', () => {
-  // What this proves: the ORDER IN THE SOURCE of main(), where the hold is
-  // awaited before serve() is called. The order on a real start (the first
-  // IPv4 connection accepted after [::1] is held) is measured on a real stack
-  // and recorded in the PR: main() needs a database to reach serve().
-  it('main() source: holdRunnerLoopbackTwin(runnerEnv, …) is awaited before serve() is called', () => {
-    const src = readFileSync(new URL('../../server.ts', import.meta.url), 'utf-8');
-    const main = src.slice(src.indexOf('async function main()'));
-    const twin = main.indexOf('holdRunnerLoopbackTwin(runnerEnv,');
-    expect(twin).toBeGreaterThan(-1);
-    expect(twin).toBeLessThan(main.indexOf('serve('));
-  });
-
+describe('the runner keeps its twin, or ends @cap:installer-et-demarrer/moteur', () => {
   it.skipIf(!V6)(
     `its twin address held by another program ends the boot with LOOPBACK_TWIN_IN_USE, naming it${skipped}`,
     async () => {

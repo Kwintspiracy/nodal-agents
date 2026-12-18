@@ -100,9 +100,10 @@ describe('the address the dashboard is TOLD to listen on, in every launch form @
   // both families unless told with -H: the dashboard of a repository start then
   // answered on ::1 and on the network whatever `bind` said.
   //
-  // What this proves: the launch line and the env the CLI hands to Next. NOT
-  // where the real server listens: that is measured on the real launches
-  // (next dev, next start, the package's server.js) and recorded in the PR.
+  // What this proves: the launch line and the env the CLI hands to Next
+  // (`execa` is a fake here). NOT where the real server listens: that is run
+  // on the three real launches by
+  // apps/web/src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job).
   for (const bind of ['loopback', 'lan'] as const) {
     for (const dev of [true, false]) {
       it(`${bind}, ${dev ? 'next dev' : 'next start'}: launched with -H and HOSTNAME set to the bind address`, () => {

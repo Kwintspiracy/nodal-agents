@@ -128,7 +128,11 @@ describe('a service that exits during the start @cap:installer-et-demarrer/moteu
     expect(err).toMatchObject({ service: 'web', exitCode: null, twinReason: null });
     expect((err as Error).message).toBe('web exited during the start (exit code none)');
   });
+});
 
+// The code structure, read in the sources (no behaviour is run here): one
+// translator of the twin exit codes in the CLI.
+describe('architecture: one reader of the twin exit codes in the CLI', () => {
   it('the exit codes are translated in one place: no other CLI source reads the twin codes', () => {
     const readers = sources(CLI_SRC)
       .filter((p) =>

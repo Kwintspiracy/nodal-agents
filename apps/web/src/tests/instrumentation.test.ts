@@ -7,9 +7,9 @@
 // another program, and a squatter there must end the process with the code the
 // launcher reads. In the edge runtime it does nothing at all.
 //
-// Measured on the three real launches (`next dev`, `next start`, the
-// standalone `server.js`) in the pull request: this test proves the hook,
-// those runs prove Next calls it once, before the first request.
+// This test proves the hook. That Next calls it on the three real launches
+// (`next dev`, `next start`, the standalone `server.js`), before the first
+// request is answered, is run by loopback-twin-first-answer.real.test.ts.
 
 import { createServer, request, type Server } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';

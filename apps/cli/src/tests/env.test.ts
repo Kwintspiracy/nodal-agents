@@ -90,7 +90,7 @@ describe('buildEnvForRunner', () => {
 
 // ── buildEnvForWeb ────────────────────────────────────────────────────────────
 
-describe('each server is told its own port and bind, from which it holds its loopback twin @cap:installer-et-demarrer/moteur', () => {
+describe('each server is told its own port and bind, and no list of twins @cap:installer-et-demarrer/moteur', () => {
   // Every port a browser reaches by `localhost` is held on both loopback
   // addresses, by the server itself (packages/shared/src/loopback-twin.ts): it
   // derives its twin from the port and the address it listens on, so those two

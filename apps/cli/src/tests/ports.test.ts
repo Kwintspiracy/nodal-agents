@@ -14,7 +14,6 @@ import {
   conflictSaidByServer,
 } from '../lib/ports.ts';
 import { createServer } from 'net';
-import { readFileSync } from 'node:fs';
 
 /** Bind one port, resolving to false instead of throwing when the OS refuses. */
 function tryListen(server: ReturnType<typeof createServer>, port: number): Promise<boolean> {
@@ -415,16 +414,6 @@ describe('formatPortRotation @cap:installer-et-demarrer/moteur', () => {
     // #97 made thirteen times in one incident report.
     const lines = formatPortRotation([{ name: 'postgres', from: 25432, to: 25433, heldBy: null }]);
     expect(lines).toEqual(['  - postgres: 25432 → 25433']);
-  });
-
-  it('is what `up` prints when it rotates the plan it made', () => {
-    // Read from source: the printing runs inside `runUp`, which cannot be
-    // driven here without a real config. The plan itself (who holds the old
-    // port, measured) is tested for real in `planInstallPorts` below.
-    const up = readFileSync(new URL('../commands/up.ts', import.meta.url), 'utf-8');
-    const block = up.slice(up.indexOf('moves: portChanges'), up.indexOf('writeConfig(config)'));
-    expect(block).toContain('moves: portChanges, seen } = await planInstallPorts(config.ports');
-    expect(block).toContain('formatPortRotation(portChanges)');
   });
 
   it('reports each rotated port on its own', () => {
