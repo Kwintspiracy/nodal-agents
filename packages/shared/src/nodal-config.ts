@@ -103,18 +103,6 @@ export const NodalConfigSchema = z
      * what works.
      */
     postgresPassword: z.string().min(16).optional(),
-    /**
-     * A database password being moved to, not yet confirmed by the database.
-     *
-     * A password change has two steps that cannot be one: write the new value to
-     * this file, then `ALTER USER` on the running cluster. A stop between the two
-     * (a crash, a power cut, Ctrl+C) must lose neither value. So the new one is
-     * written HERE first, beside the confirmed `postgresPassword`; it replaces it
-     * only once the database has accepted it. The next start that finds this
-     * field resumes the change: it connects with whichever of the two the
-     * database accepts and finishes the move (`up`, apps/cli/src/commands/up.ts).
-     */
-    postgresPasswordPending: z.string().min(16).optional(),
     bind: z.enum(['loopback', 'lan']).default('loopback'),
     bearerToken: z.string().optional(),
     /**

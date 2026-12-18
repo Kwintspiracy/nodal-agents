@@ -183,9 +183,9 @@ export function installEvidence(): InstallEvidence {
 }
 
 /**
- * The config of a NEW install: fresh secrets, the default ports, and the
- * database password minted NOW, before the cluster exists, so `initdb` is
- * given it directly and a new install never goes through a password change.
+ * The config of a NEW install: fresh secrets and the default ports. The
+ * database password is not in it yet: the first `up` creates the cluster, then
+ * moves its role to a password of its own and records it (up.ts, SECRET-003).
  */
 export function newInstallConfig(choices: Partial<Config> = {}): Config {
   return NodalConfigSchema.parse({
@@ -194,7 +194,6 @@ export function newInstallConfig(choices: Partial<Config> = {}): Config {
     serverActionsKey: randomBytes(32).toString('base64'),
     // M-4: distinct from workerSecret.
     authSecret: randomBytes(32).toString('base64'),
-    postgresPassword: randomBytes(24).toString('base64url'),
     bind: 'loopback',
     ...choices,
   });

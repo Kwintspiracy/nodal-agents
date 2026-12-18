@@ -25,15 +25,8 @@ import {
   stopOrphanPostgres,
   livePostmasterPid,
   postgresProcessesForDataDir,
-  PostgresAuthError,
+  LEGACY_PG_PASSWORD,
 } from '../lib/postgres.ts';
-import {
-  startWithPassword,
-  finishPasswordChange,
-  passwordMismatchMessage,
-  type PasswordStart,
-} from '../lib/pg-password.ts';
-import { lastGoodCopyPath } from '@nodal-agents/shared/state-files';
 import {
   probeEmbeddedPostgres,
   hydrateEmbeddedPostgres,
@@ -785,40 +778,25 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   //
   // A cluster created before this field exists still carries the old password:
   // initdb sets it once, so the fix has to go through ALTER USER on a running
-  // server. A change is recorded as `postgresPasswordPending` BEFORE it is made
-  // and confirmed only once the database took it, so a start cut in the middle
-  // loses neither value (lib/pg-password.ts).
-  const pgPort = config.ports.postgres;
+  // server. `pgPassword` is what we start WITH; `pendingRotation` is what we
+  // move to once it is up.
+  const pgPassword = config.postgresPassword ?? LEGACY_PG_PASSWORD;
+  const pendingRotation = config.postgresPassword ? null : randomBytes(24).toString('base64url');
+
   const pgSpinner = ora('Starting embedded Postgres…').start();
-  let started: PasswordStart<Awaited<ReturnType<typeof startEmbeddedPostgres>>>;
+  let pg: Awaited<ReturnType<typeof startEmbeddedPostgres>>;
   try {
-    started = await startWithPassword(config, {
-      // `--detach`: the cluster must outlive this launcher, so it is spawned
-      // detached and released from the package's stop-at-exit just before the
-      // exit below (#835). A foreground `up` keeps both: Ctrl+C stops everything.
-      start: (password) =>
-        startEmbeddedPostgres(undefined, pgPort, password, undefined, {
-          detached: opts.detach === true,
-        }),
-      save: (fields) => updateConfig((current) => ({ ...current, ...fields })),
-      mint: () => randomBytes(24).toString('base64url'),
+    // `--detach`: the cluster must outlive this launcher, so it is spawned
+    // detached and released from the package's stop-at-exit just before the
+    // exit below (#835). A foreground `up` keeps both: Ctrl+C stops everything.
+    pg = await startEmbeddedPostgres(undefined, config.ports.postgres, pgPassword, undefined, {
+      detached: opts.detach === true,
     });
     pgSpinner.succeed(chalk.green(`Postgres ready on port ${config.ports.postgres}`));
   } catch (err) {
     pgSpinner.fail('Failed to start Postgres');
-    if (err instanceof PostgresAuthError) {
-      const lastGood = lastGoodCopyPath(CONFIG_FILE);
-      throw new Error(
-        passwordMismatchMessage(CONFIG_FILE, existsSync(lastGood) ? lastGood : null),
-        {
-          cause: err,
-        },
-      );
-    }
     throw err;
   }
-  config = started.config;
-  const pg = started.pg;
 
   // ── 2b. Shutdown handlers — registered HERE, not at the end ───────────────
   // The moment Postgres is up there is something that must be torn down on
@@ -884,16 +862,36 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-  // After the handlers, so a Ctrl+C during the ALTER still stops the cluster.
-  // Not fatal when the ALTER fails: the install keeps working on the previous
-  // password and the recorded change runs again next start. Loud rather than
-  // silent (invariant #4).
-  const finished = await finishPasswordChange(started, {
-    save: (fields) => updateConfig((current) => ({ ...current, ...fields })),
-    warn: (message) => console.warn(chalk.yellow(message.replace(/^/gm, '  '))),
-  });
-  config = finished.config;
-  const effectivePgPassword = finished.password;
+  let effectivePgPassword = pgPassword;
+  if (pendingRotation) {
+    // ORDER MATTERS: persist first, then ALTER, then revert on failure. The
+    // reverse order leaves a window where the role has changed and nothing on
+    // disk knows the new value — an install that cannot open its own database.
+    // This way the worst case is a config naming a password the role does not
+    // have yet, which the next boot simply retries. Both writes name the one
+    // field they change, into the config as it is on disk.
+    await updateConfig((current) => ({ ...current, postgresPassword: pendingRotation }));
+    const rotated = await pg.rotatePassword(pendingRotation);
+    if (rotated) {
+      effectivePgPassword = pendingRotation;
+    } else {
+      // Reverted only if it is still the value this start wrote.
+      await updateConfig((current) =>
+        current.postgresPassword === pendingRotation
+          ? { ...current, postgresPassword: undefined }
+          : current,
+      );
+      // Not fatal: the install keeps working on the legacy password and retries
+      // next boot. Loud rather than silent (invariant #4) — a database still
+      // reachable with a well-known password is something the owner should know.
+      console.warn(
+        chalk.yellow(
+          '  Could not rotate the local Postgres password — still using the shipped default.\n' +
+            '  Any other process on this machine can read the database. Retried on next start.',
+        ),
+      );
+    }
+  }
 
   const databaseUrl = buildDatabaseUrl(config.ports.postgres, effectivePgPassword);
 

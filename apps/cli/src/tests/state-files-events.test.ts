@@ -73,10 +73,13 @@ async function configModule(): Promise<ConfigModule> {
   return import('../lib/config.ts');
 }
 
-/** What an install holds after its first start: config, database folder, master key. */
+/**
+ * What an install holds after its first start: config (with the database
+ * password that start moved the role to), database folder, master key.
+ */
 async function initialisedHome(): Promise<{ password: string; bytes: Buffer }> {
   const cfg = await configModule();
-  const config = cfg.newInstallConfig();
+  const config = cfg.newInstallConfig({ postgresPassword: 'p'.repeat(24) + 'Zoë-1' });
   cfg.createConfig(config);
   mkdirSync(join(home, 'pg-data'), { recursive: true });
   writeFileSync(join(home, 'pg-data', 'PG_VERSION'), '18\n');
@@ -302,12 +305,13 @@ describe('a missing config in a home that holds an install @cap:installer-et-dem
     expect(existsSync(configFile)).toBe(false);
   });
 
-  it('a truly new home is a first run: a config is created, its database password minted', async () => {
+  it('a truly new home is a first run: a config is created with its secrets', async () => {
     const cfg = await configModule();
     cfg.createConfig(cfg.newInstallConfig());
     const config = cfg.readConfig();
-    expect(config?.postgresPassword?.length).toBeGreaterThanOrEqual(16);
-    expect(config?.postgresPasswordPending).toBeUndefined();
+    expect(config?.workerSecret.length).toBeGreaterThanOrEqual(32);
+    expect(config?.authSecret).not.toBe(config?.workerSecret);
+    expect(config?.ports).toEqual({ web: 3000, runner: 3001, postgres: 25432 });
   });
 });
 
