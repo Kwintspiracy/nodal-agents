@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
+import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
 import { join } from 'node:path';
 
 vi.mock('server-only', () => ({}));
@@ -46,7 +46,7 @@ describe('the dashboard under NODALAI_HOME', () => {
   it('reads and merges the config.json of its own instance, never ~/.nodalai', async () => {
     // The folder as `up` leaves it: opened by Nodal, hence private, so the
     // config (it carries secrets) may be written in it.
-    ensureNodalHome(homeB);
+    openNodalHome({ NODALAI_HOME: homeB }, user);
     writeFileSync(join(homeB, 'config.json'), JSON.stringify(VALID));
     const { NODALAI_CONFIG_PATH, updateNodalaiConfig, readNodalaiConfig } =
       await import('../cli-config.ts');

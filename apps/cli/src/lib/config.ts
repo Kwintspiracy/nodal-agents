@@ -3,8 +3,8 @@
 import { join } from 'path';
 import { mkdirSync, existsSync, chmodSync } from 'fs';
 import { randomBytes } from 'crypto';
-import { nodalHome, nodalHomeNotPrivate } from '@nodal-agents/shared/nodal-home';
-import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
+import { nodalHome } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeNotPrivate, openNodalHome } from '@nodal-agents/shared/nodal-instances';
 import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
   createNodalConfigFile,
@@ -59,7 +59,7 @@ export function ensureConfigDir(): void {
 
 /**
  * What `up` says when the Nodal folder could not be made private at its
- * opening (ensureNodalHome), or null. Nodal still runs from it; a secret is
+ * opening (openNodalHome), or null. Nodal still runs from it; a secret is
  * refused at the moment it would be written there (STATE_FILE_NOT_PRIVATE).
  */
 export function homeNotPrivateNotice(dir: string = CONFIG_DIR): string | null {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
+import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
 import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
@@ -26,7 +26,7 @@ afterEach(() => {
 describe('up says when the Nodal folder is not private @cap:installer-et-demarrer/moteur', () => {
   it('a folder made private: nothing to say', () => {
     const home = join(root, 'home');
-    ensureNodalHome(home);
+    openNodalHome({ NODALAI_HOME: home }, root);
     expect(homeNotPrivateNotice(home)).toBeNull();
   });
 
@@ -35,7 +35,7 @@ describe('up says when the Nodal folder is not private @cap:installer-et-demarre
     () => {
       const home = join(root, 'home');
       _setSystemToolTimeoutForTests(1);
-      ensureNodalHome(home);
+      openNodalHome({ NODALAI_HOME: home }, root);
       const said = homeNotPrivateNotice(home);
       expect(said).toContain('PRIVATE_FOLDER_TOOL_TIMEOUT');
       expect(said).toContain(home);

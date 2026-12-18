@@ -24,6 +24,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { z } from 'zod';
+import { PrivateFolderError, makeFolderPrivate } from './private-folder';
 import {
   NODAL_HOME_OVERRIDES,
   type NodalHomeEntry,
@@ -153,7 +154,30 @@ export function openNodalHome(
   platform: NodeJS.Platform = process.platform,
 ): string {
   registerNodalInstance(env, userHome, platform);
-  return ensureNodalHome(nodalHome(env, userHome, platform));
+  const dir = ensureNodalHome(nodalHome(env, userHome, platform));
+  // PRIVÉ au compte qui fait tourner Nodal (private-folder.ts), à chaque
+  // ouverture : une installation d'avant reçoit ainsi son dossier privé. Un
+  // dossier qui ne peut pas l'être (disque sans droits par utilisateur) ne
+  // bloque PAS l'ouverture : on y lit, et on y écrit ce qui n'est pas secret ;
+  // ce qui porte un secret y est refusé au moment de l'écrire (state-files.ts,
+  // STATE_FILE_NOT_PRIVATE). La raison est gardée : `nodalHomeNotPrivate` la
+  // rend, pour qui doit la dire tout de suite (`up`).
+  try {
+    makeFolderPrivate(dir);
+    homesNotPrivate.delete(dir);
+  } catch (err) {
+    if (!(err instanceof PrivateFolderError)) throw err;
+    homesNotPrivate.set(dir, err);
+  }
+  return dir;
+}
+
+/** Les dossiers de Nodal qu'on n'a pas pu rendre privés à leur ouverture, et pourquoi. */
+const homesNotPrivate = new Map<string, PrivateFolderError>();
+
+/** Pourquoi le dossier `dir` n'a pas pu être rendu privé à sa dernière ouverture, ou null. */
+export function nodalHomeNotPrivate(dir: string = nodalHome()): PrivateFolderError | null {
+  return homesNotPrivate.get(dir) ?? null;
 }
 
 /** Retire l'entrée de l'instance de ces variables ; absente, rien à faire. */

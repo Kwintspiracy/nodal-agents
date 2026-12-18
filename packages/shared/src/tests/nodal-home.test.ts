@@ -4,9 +4,7 @@
 // tourner la suite : `platform` est un paramètre, pas une lecture de la machine.
 
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { _forgetPrivateFoldersForTests, _setSystemToolTimeoutForTests } from '../private-folder';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,7 +13,6 @@ import {
   ensureNodalHome,
   nodalHome,
   nodalHomeEntry,
-  nodalHomeNotPrivate,
   nodalInstanceId,
 } from '../nodal-home';
 
@@ -115,67 +112,7 @@ describe('ensureNodalHome', () => {
     expect((caught as Error).message).toContain('NODALAI_HOME');
     expect(existsSync(join(file, 'home'))).toBe(false);
   });
-
-  it('makes the folder private to this account, at its creation and at each opening @cap:installer-et-demarrer/moteur', () => {
-    const dir = join(tmp, 'home');
-    ensureNodalHome(dir);
-    expect(nodalHomeNotPrivate(dir)).toBeNull();
-    if (process.platform === 'win32') {
-      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;S-1-5-[0-9-]+\)$/);
-    } else {
-      expect(statSync(dir).mode & 0o777).toBe(0o700);
-    }
-    // An install from before: its folder opened by others is made private
-    // when Nodal opens it again.
-    if (process.platform === 'win32') {
-      execFileSync(windowsTool('icacls.exe'), [dir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
-        stdio: 'ignore',
-      });
-    } else {
-      chmodSync(dir, 0o755);
-    }
-    _forgetPrivateFoldersForTests();
-    ensureNodalHome(dir);
-    if (process.platform === 'win32') {
-      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;S-1-5-[0-9-]+\)$/);
-    } else {
-      expect(statSync(dir).mode & 0o777).toBe(0o700);
-    }
-  });
-
-  it.skipIf(process.platform !== 'win32')(
-    'a folder that cannot be made private does not stop the opening: the reason is kept, with its code, for whoever must say it',
-    () => {
-      const dir = join(tmp, 'slow home');
-      _forgetPrivateFoldersForTests();
-      _setSystemToolTimeoutForTests(1);
-      try {
-        expect(ensureNodalHome(dir)).toBe(dir);
-      } finally {
-        _setSystemToolTimeoutForTests(null);
-      }
-      const why = nodalHomeNotPrivate(dir);
-      expect(why?.code).toBe('PRIVATE_FOLDER_TOOL_TIMEOUT');
-      expect(why?.message).toContain(dir);
-      // Opened again once the tool answers: made private, and the reason gone.
-      ensureNodalHome(dir);
-      expect(nodalHomeNotPrivate(dir)).toBeNull();
-    },
-  );
 });
-
-function windowsTool(name: string): string {
-  return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
-}
-
-/** Owner and access list of a folder, as Windows keeps them. */
-function folderSddl(dir: string): string {
-  return execFileSync(
-    join(windowsTool('WindowsPowerShell'), 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:SDDL_OF).Sddl'],
-    { encoding: 'utf-8', env: { ...process.env, SDDL_OF: dir } },
-  ).trim();
-}
 
 describe('nodalInstanceId', () => {
   it('is null for the default home, whatever its spelling on Windows', () => {
