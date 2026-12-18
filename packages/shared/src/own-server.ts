@@ -13,7 +13,10 @@
 // A wildcard bind (`0.0.0.0`, `::`) answers on the loopback address of its
 // family; a specific address answers there only. A name is refused, loudly
 // (invariant #4): what it resolves to is exactly what this rule takes out of
-// the picture.
+// the picture. So is an address a URL cannot carry: `node:net` takes an IPv6
+// address with a zone (`fe80::1%eth0`) for an address, the WHATWG URL that
+// `fetch` calls refuses it in every spelling. What is checked here is exactly
+// what the caller needs: that the address composes into the URL it calls.
 //
 // The address a BROWSER is given is another matter (launch links, OAuth
 // redirect addresses, `NEXT_PUBLIC_APP_URL`): it is not built here.
@@ -35,12 +38,24 @@ export class OwnServerAddressError extends Error {
 /** The host part of the address a server bound on `bind` answers on, for a URL. */
 export function ownServerHost(bind: string): string {
   const family = isIP(bind);
-  if (family === 4) return bind === '0.0.0.0' ? '127.0.0.1' : bind;
-  if (family === 6) return bind === '::' ? '[::1]' : `[${bind}]`;
-  throw new OwnServerAddressError(
-    `"${bind}" is not an IP address. A server of this install is called on the address it ` +
-      'listens on, never on a name: set its bind to an IP address (127.0.0.1, 0.0.0.0, ::1, ::).',
-  );
+  const host =
+    family === 4
+      ? bind === '0.0.0.0'
+        ? '127.0.0.1'
+        : bind
+      : family === 6
+        ? bind === '::'
+          ? '[::1]'
+          : `[${bind}]`
+        : undefined;
+  if (host === undefined || !URL.canParse(`http://${host}/`)) {
+    throw new OwnServerAddressError(
+      `"${bind}" is not an IP address a URL can carry. A server of this install is called on ` +
+        'the address it listens on, never on a name: set its bind to an IP address without a ' +
+        'zone (127.0.0.1, 0.0.0.0, ::1, ::).',
+    );
+  }
+  return host;
 }
 
 /** `http://<address>:<port>` of a server of this install bound on `bind`. */
@@ -53,7 +68,13 @@ export function ownServerUrl(bind: string, port: number): string {
 
 /** The address config.json's `bind` makes both servers listen on. */
 export function bindAddress(bind: 'loopback' | 'lan'): '127.0.0.1' | '0.0.0.0' {
-  return bind === 'loopback' ? '127.0.0.1' : '0.0.0.0';
+  if (bind === 'loopback') return '127.0.0.1';
+  if (bind === 'lan') return '0.0.0.0';
+  // Unreachable through a parsed config.json (its `bind` is an enum); a value
+  // that got around it is refused, never opened to the network as "lan".
+  throw new OwnServerAddressError(
+    `config.json's bind "${String(bind)}" is neither "loopback" nor "lan".`,
+  );
 }
 
 /** The address a program of the install calls its runner or its dashboard on. */

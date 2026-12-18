@@ -6,7 +6,13 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bindAddress, installServerUrl, ownServerHost, ownServerUrl } from '../own-server';
+import {
+  bindAddress,
+  installServerUrl,
+  OwnServerAddressError,
+  ownServerHost,
+  ownServerUrl,
+} from '../own-server';
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -40,6 +46,32 @@ describe('ownServerUrl', () => {
     }
   });
 
+  it('an IP address a URL cannot carry (an IPv6 zone) is refused like a name, at the same place', () => {
+    // `node:net` takes these for IPv6 addresses; the WHATWG URL that fetch
+    // calls refuses them. The address is refused where it is composed, so no
+    // caller ever reaches `new URL` with it.
+    for (const zoned of ['fe80::1%eth0', 'fe80::1%25eth0', 'fe80::1%1']) {
+      expect(() => ownServerHost(zoned)).toThrow(OwnServerAddressError);
+      expect(() => ownServerUrl(zoned, 3001)).toThrow(/is not an IP address a URL can carry/);
+    }
+  });
+
+  it('every address given composes into a URL that names that same server', () => {
+    for (const bind of [
+      '127.0.0.1',
+      '0.0.0.0',
+      '10.0.0.7',
+      '::',
+      '::1',
+      'fe80::1',
+      '::ffff:127.0.0.1',
+    ]) {
+      const url = new URL(ownServerUrl(bind, 4321));
+      expect(url.port).toBe('4321');
+      expect(url.protocol).toBe('http:');
+    }
+  });
+
   it('a port no server listens on is refused', () => {
     for (const port of [0, -1, 65536, 3.5, Number.NaN]) {
       expect(() => ownServerUrl('127.0.0.1', port)).toThrow(/not a port/);
@@ -64,6 +96,12 @@ describe('installServerUrl, from config.json', () => {
     for (const bind of ['loopback', 'lan'] as const) {
       expect(installServerUrl({ bind, ports }, 'web')).toBe('http://127.0.0.1:3000');
       expect(installServerUrl({ bind, ports }, 'runner')).toBe('http://127.0.0.1:3001');
+    }
+  });
+
+  it('a bind config.json does not know is refused, never read as "lan"', () => {
+    for (const bind of ['fe80::1%eth0', 'LAN', '']) {
+      expect(() => bindAddress(bind as 'lan')).toThrow(OwnServerAddressError);
     }
   });
 });

@@ -512,13 +512,19 @@ describe('the runner calls itself on the address it listens on @cap:se-connecter
 });
 
 describe('a runner bound on a name refuses to start @cap:se-connecter/moteur', () => {
-  it('BIND=localhost: the environment is refused, naming BIND; an address is accepted', async () => {
+  it('BIND=localhost or an IPv6 zone: the environment is refused, naming BIND; an address is accepted', async () => {
     const { parseEnv, _resetEnvCache } = await import('../../env.ts');
     _resetEnvCache();
     try {
-      expect(() => parseEnv({ DATABASE_URL: 'test://local', BIND: 'localhost' })).toThrow(
-        /BIND: must be an IP address/,
-      );
+      // A name, and an address a URL cannot carry, are refused with the same
+      // words: the runner calls itself on BIND, so BIND must compose into
+      // the URL of that call.
+      for (const bind of ['localhost', 'fe80::1%eth0', 'fe80::1%25eth0']) {
+        _resetEnvCache();
+        expect(() => parseEnv({ DATABASE_URL: 'test://local', BIND: bind })).toThrow(
+          /BIND: "[^"]+" is not an IP address a URL can carry/,
+        );
+      }
       for (const bind of ['127.0.0.1', '0.0.0.0', '::1', '::']) {
         _resetEnvCache();
         expect(parseEnv({ DATABASE_URL: 'test://local', BIND: bind }).BIND).toBe(bind);
