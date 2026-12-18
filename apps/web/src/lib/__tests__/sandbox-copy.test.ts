@@ -79,6 +79,10 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
       'SANDBOX_DATABASE_PASSWORD_KNOWN',
       "Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
     ],
+    [
+      'SANDBOX_DATABASE_PASSWORD_UNVERIFIED',
+      'Nodal could not check whether its database still uses the password it was installed with. Restart Nodal to check again.',
+    ],
   ] as const)(
     'a weakness the probe measured is a known limit with its words, never an unavailable sandbox: %s (#1243)',
     (code, words) => {
@@ -100,9 +104,7 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
             },
           }),
         ),
-      ).toBe(
-        `The sandbox is on, with a weakness on this computer: ${words.charAt(0).toLowerCase()}${words.slice(1, -1)}. See Sandbox settings.`,
-      );
+      ).toBe(`The sandbox is on, with a weakness on this computer. ${words} See Sandbox settings.`);
     },
   );
 
@@ -206,6 +208,82 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
         "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports are unknown.",
       tone: 'warn',
     });
+  });
+
+  it('a weakness rewrites the line of the perimeter it contradicts: the measured state, its words, never the promise (#1243)', () => {
+    const active = (limits: string[]): SandboxState =>
+      state({
+        status: { state: 'available', backend: 'mxc-processcontainer', limits },
+        network: { deniedPorts: [3000] },
+      });
+    const held = perimeterWords(active(['SANDBOX_NETWORK_LOCAL_OPEN: x']));
+    expect(held.read).toEqual({
+      value: "Nodal's data",
+      subtle: 'Its keys, settings and database.',
+      tone: 'default',
+    });
+    const notHeld = perimeterWords(
+      active(['SANDBOX_EGRESS_OPEN: a', 'SANDBOX_NODAL_SECRETS_READABLE: b']),
+    );
+    expect(notHeld.read).toEqual({
+      value: 'Nothing',
+      subtle:
+        "Commands can read Nodal's keys on this computer. With them, a command could act as Nodal.",
+      tone: 'warn',
+    });
+    expect(notHeld.network).toEqual({
+      value: 'Direct internet',
+      subtle:
+        "Commands can reach the internet directly, without Nodal's proxy. This computer's container filter does not hold. Local services on this computer are reachable. Nodal's own ports require its key:",
+      tone: 'warn',
+    });
+    const unchecked = perimeterWords(
+      active(['SANDBOX_EGRESS_UNVERIFIED: a', 'SANDBOX_DATABASE_PASSWORD_UNVERIFIED: b']),
+    );
+    expect(unchecked.network.value).toBe('Not checked');
+    expect(unchecked.read).toEqual({
+      value: 'Not checked',
+      subtle:
+        'Nodal could not check whether its database still uses the password it was installed with. Restart Nodal to check again.',
+      tone: 'warn',
+    });
+    // One not held among the read ones: the line says not held, with every finding.
+    const both = perimeterWords(
+      active(['SANDBOX_NODAL_SECRETS_UNVERIFIED: a', 'SANDBOX_DATABASE_PASSWORD_KNOWN: b']),
+    ).read;
+    expect(both.value).toBe('Nothing');
+    expect(both.subtle).toBe(
+      "Nodal could not check that commands cannot read its keys. Restart Nodal to check again. Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
+    );
+  });
+
+  it('a probe that did not finish: unavailable, said like every unavailable state, by the same words (#1243)', () => {
+    const timedOut = state({
+      status: { state: 'unavailable', code: 'SANDBOX_PROBE_TIMEOUT', reason: 'x' },
+    });
+    expect(sandboxBannerWords(timedOut)).toBe(
+      'The sandbox is unavailable: its check did not finish in time when Nodal started; restart Nodal to check again. Commands run without confinement.',
+    );
+    expect(stateCardWords(timedOut).body).toBe(
+      'Its check did not finish in time when Nodal started; restart Nodal to check again. Commands run without confinement until it works again.',
+    );
+  });
+
+  it('a limit code this version does not know is a weakness: the banner speaks (#1243)', () => {
+    expect(
+      sandboxBannerWords(
+        state({
+          status: {
+            state: 'available',
+            backend: 'mxc-processcontainer',
+            limits: ['SANDBOX_SOMETHING_NEW: x', 'SANDBOX_NETWORK_LOCAL_OPEN: y'],
+          },
+        }),
+      ),
+    ).toBe(
+      'The sandbox is on, with a weakness on this computer. This version of Nodal does not describe this limit yet. See Sandbox settings.',
+    );
+    expect(limitsToggleWords(['SANDBOX_SOMETHING_NEW: x'])).toBe('1 known limit, 1 weakness');
   });
 
   it('a code it does not know is shown as it is, never replaced by a made-up sentence', () => {
