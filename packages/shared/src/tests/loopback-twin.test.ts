@@ -602,9 +602,15 @@ describe.skipIf(!V6 || !posix)(
           // How many descriptors the process holds, at its highest: the proof
           // that it did run out.
           `const { readdirSync } = await import('node:fs');\n` +
+          // Reading the list takes a descriptor itself: refused with EMFILE,
+          // that refusal is the proof.
           `let most = 0;\n` +
-          `setInterval(() => { most = Math.max(most, readdirSync('/proc/self/fd').length); }, 20);\n` +
-          `setInterval(() => console.log('FDS ' + most), 500);\n`,
+          `let refused = false;\n` +
+          `setInterval(() => {\n` +
+          `  try { most = Math.max(most, readdirSync('/proc/self/fd').length); }\n` +
+          `  catch (e) { if (e.code === 'EMFILE') refused = true; }\n` +
+          `}, 20);\n` +
+          `setInterval(() => console.log('FDS ' + most + ' ' + refused), 500);\n`,
       );
       const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href;
       const child = spawn(
@@ -646,11 +652,13 @@ describe.skipIf(!V6 || !posix)(
       await new Promise((r) => setTimeout(r, 1500));
 
       console.warn(`[emfile child] ${lines.filter((l) => !l.startsWith('FDS ')).join(' | ')}`);
-      const most = Math.max(
-        ...lines.filter((l) => l.startsWith('FDS ')).map((l) => Number(l.slice(4))),
+      const fds = lines.filter((l) => l.startsWith('FDS ')).map((l) => l.split(' '));
+      const most = Math.max(0, ...fds.map((f) => Number(f[1])));
+      const refused = fds.some((f) => f[2] === 'true');
+      console.warn(
+        `[emfile child] highest descriptor count ${most} of 256, EMFILE seen: ${refused}`,
       );
-      console.warn(`[emfile child] highest descriptor count ${most} of 256`);
-      expect(most).toBeGreaterThanOrEqual(250);
+      expect(most >= 250 || refused).toBe(true);
       expect(child.exitCode).toBeNull();
       expect(lines.filter((l) => l.startsWith('EXIT '))).toEqual([]);
       expect(lines.some((l) => l.includes('LOOPBACK_TWIN_LOST'))).toBe(false);
