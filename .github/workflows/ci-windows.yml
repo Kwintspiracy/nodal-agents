@@ -221,3 +221,33 @@ jobs:
           name: vitest-reports-windows-${{ matrix.shard }}
           path: ${{ runner.temp }}/vitest-reports
           if-no-files-found: warn
+
+  # ── Aucune fenêtre pour ce que Nodal démarre (#1263) ──────────────────────
+  # Un service démarré pour survivre à son lanceur ne doit donner à aucun
+  # programme une console à lui (une console a une fenêtre sur le bureau). Le
+  # fichier OUVRE des fenêtres tant que le défaut est là : il ne tourne que
+  # dans ce job, qui le déclare (`NODAL_CONSOLE_PROBE=1`), jamais sur un poste.
+  console-windows:
+    runs-on: windows-2025-vs2026
+    # Installation 10 + la mesure 5 + 5 de mise en place.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Consoles and windows of a detached start
+        timeout-minutes: 5
+        env:
+          NODAL_CONSOLE_PROBE: '1'
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/console-window-windows.test.ts
