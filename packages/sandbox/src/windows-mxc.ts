@@ -729,7 +729,8 @@ export function mxcBackend(
    * y met un simple écouteur TCP pour mesurer ce que la MACHINE laisse passer,
    * sans le proxy de Nodal dans la mesure.
    */
-  startProxy: () => Promise<NodalProxy> = () => startNodalProxy(nodalDeniedEndpoints()),
+  startProxy: (signal: AbortSignal) => Promise<NodalProxy> = (signal) =>
+    startNodalProxy(nodalDeniedEndpoints(), { signal }),
   /**
    * Le fichier depuis lequel le COURTIER résout le SDK (mxc-broker.ts) : c'est
    * lui, pas `load`, qui ouvre les conteneurs. Par défaut ce module-ci, donc le
@@ -769,9 +770,19 @@ export function mxcBackend(
   // Le proxy côté hôte, démarré une fois en régime `proxy`. Il refuse les
   // ports de Nodal, lus de la vraie config du runner (nodalDeniedEndpoints).
   let proxyOnce: Promise<NodalProxy> | undefined;
+  /** Le proxy, une fois démarré (avant toute relâche). */
+  let proxyUp: NodalProxy | undefined;
+  // Le démarrage reçoit la vie du backend, et ce qui arrive APRÈS la relâche
+  // est rangé à l'arrivée, par celui qui le reçoit : le proxy de Nodal n'écoute
+  // alors jamais ; un proxy fourni qui ignore le signal est fermé ici avant que
+  // quiconque le reçoive.
   const proxy = (): Promise<NodalProxy> => {
     notReleased();
-    return (proxyOnce ??= startProxy());
+    return (proxyOnce ??= startProxy(lifetime.signal).then(async (p) => {
+      if (!lifetime.signal.aborted) return (proxyUp = p);
+      await p.close();
+      throw lifetime.signal.reason;
+    }));
   };
   const setup = async (): Promise<NetworkSetup> =>
     networkPolicy === 'proxy'
@@ -1003,22 +1014,12 @@ export function mxcBackend(
   const release = (log: SandboxLog): Promise<void> =>
     (released ??= (async (): Promise<void> => {
       lifetime.abort(new SandboxStartError(RELEASED));
-      const proxyStarted = proxyOnce;
+      const up = proxyUp;
       await releaseWithin(
         {
-          now: proxyStarted
-            ? [
-                {
-                  what: 'the sandbox proxy',
-                  close: () =>
-                    proxyStarted.then(
-                      (p) => p.close(),
-                      // Un proxy qui n'a pas démarré n'a rien à fermer.
-                      () => undefined,
-                    ),
-                },
-              ]
-            : [],
+          // Le proxy déjà à l'écoute est fermé tout de suite ; celui qui démarre
+          // encore se range à son arrivée (ci-dessus) : rien à attendre ici.
+          now: up ? [{ what: 'the sandbox proxy', close: () => up.close() }] : [],
           ...(probeSession ? { session: probeSession } : {}),
           after: [
             {

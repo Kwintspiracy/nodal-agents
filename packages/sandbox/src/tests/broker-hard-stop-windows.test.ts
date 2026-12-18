@@ -21,8 +21,12 @@
 // cours d'ouverture tient pourtant la même entrée, du même courtier.
 
 import { describe, it, expect } from 'vitest';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mustDie, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import { mxcBackend } from '../windows-mxc';
 import { tier } from './mxc-tier';
@@ -122,6 +126,94 @@ describe.runIf(process.platform === 'win32' && tier === 'base-container')(
           w.release();
         }
         await backend.release(() => undefined);
+      }
+    }, 120_000);
+  },
+);
+
+/** Une commande qui dit son pid puis ne finit jamais. */
+const PID_COMMAND = `"${process.execPath}" -e "console.log('PID '+process.pid);setInterval(()=>{},1000)"`;
+
+/** Le pid que la commande a dit, lu sur sa sortie. */
+function pidFrom(stream: NodeJS.ReadableStream | null | undefined): Promise<number> {
+  let out = '';
+  return new Promise<number>((resolve) =>
+    stream?.on('data', (d: Buffer | string) => {
+      out += String(d);
+      const m = /PID (\d+)/.exec(out);
+      if (m) resolve(Number(m[1]));
+    }),
+  );
+}
+
+// Les chemins ORDONNÉS : le courtier arrête lui-même ses conteneurs (`c.p.kill()`,
+// mxc-broker.ts). Sur le faux SDK, il n'y a pas de conteneur : une commande
+// lancée par l'hôte lui survit quoi qu'on fasse (essayé). Seul le vrai MXC le
+// prouve.
+describe.runIf(process.platform === 'win32' && tier === 'base-container')(
+  'a command running in a container of the real MXC ends when the sandbox stops in order (#1243, base-container tier) @cap:executer-une-commande/moteur',
+  () => {
+    it("the release (the broker's close, the end of its input): the broker stops the container, the command goes with it, and the broker leaves with nothing open", async () => {
+      const backend = mxcBackend(undefined, 'deny-all');
+      let command: ProcessWatch | undefined;
+      try {
+        const container = await backend.openContainer([], env());
+        const proc = await container.start({
+          target: { command: PID_COMMAND },
+          cwd: process.env['SYSTEMROOT']!,
+          env: env(),
+        });
+        command = await watchProcess(await pidFrom(proc.stdout));
+        const logged: { code: string; fields: Record<string, unknown> }[] = [];
+        await backend.release((code, fields) => logged.push({ code, fields }));
+        await mustDie(command, 'the command in the container', 'the release');
+        // The broker left by its rule, exit 0: not at its bound with the container open.
+        expect(logged).toEqual([]);
+      } finally {
+        command?.kill();
+        command?.release();
+        await backend.release(() => undefined);
+      }
+    }, 120_000);
+
+    it('the Nodal process dies outright while a command runs in a container: the command goes with it', async () => {
+      const here = dirname(fileURLToPath(import.meta.url));
+      const tsx = resolve(here, '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
+      const dir = mkdtempSync(join(tmpdir(), 'nodal-death-real-'));
+      const script = join(dir, 'runner.mts');
+      writeFileSync(
+        script,
+        [
+          `import { mxcBackend } from ${JSON.stringify(pathToFileURL(resolve(here, '..', 'index.ts')).href)};`,
+          `const env = ${JSON.stringify(env())};`,
+          `const c = await mxcBackend(undefined, 'deny-all').openContainer([], env);`,
+          `const p = await c.start({ target: { command: ${JSON.stringify(PID_COMMAND)} }, cwd: env.SYSTEMROOT, env });`,
+          `p.stdout.on('data', (d) => process.stdout.write(String(d)));`,
+          `setInterval(() => {}, 1000);`,
+        ].join('\n'),
+      );
+      const child = spawn(process.execPath, [tsx, script], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: process.env,
+      });
+      let errors = '';
+      child.stderr?.on('data', (d: Buffer) => (errors += String(d)));
+      let command: ProcessWatch | undefined;
+      try {
+        const pid = await Promise.race([
+          pidFrom(child.stdout),
+          new Promise<number>((_, reject) =>
+            setTimeout(() => reject(new Error(`no command pid within 90 s: ${errors}`)), 90_000),
+          ),
+        ]);
+        command = await watchProcess(pid);
+        child.kill();
+        await mustDie(command, 'the command in the container', 'the death of the Nodal process');
+      } finally {
+        child.kill();
+        command?.kill();
+        command?.release();
+        rmSync(dir, { recursive: true, force: true });
       }
     }, 120_000);
   },

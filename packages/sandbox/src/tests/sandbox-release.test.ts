@@ -50,17 +50,18 @@ describe('an unavailable sandbox holds nothing anymore: its broker stopped, its 
   it('the broker never answers the opening of the probe container: SANDBOX_PROBE_TIMEOUT, then the broker is stopped through its handle and the proxy refuses', async () => {
     const sdk = fakeMxcSdk('silent');
     let relay: NodalProxy | undefined;
-    const logged: string[] = [];
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    let backend: ReturnType<typeof mxcBackend> | undefined;
     try {
       const status = await createSandbox(
-        mxcBackend(
+        (backend = mxcBackend(
           sdk.load,
           'proxy',
           process.execPath,
           async () => (relay = await startNodalProxy([])),
           sdk.sdkFrom,
-        ),
-        { log: (code) => logged.push(code), deadlineMs: 5_000 },
+        )),
+        { log: (code, fields) => logged.push({ code, fields }), deadlineMs: 5_000 },
       ).status();
       expect(status).toMatchObject({ state: 'unavailable', code: 'SANDBOX_PROBE_TIMEOUT' });
       const { brokers } = await sdk.held();
@@ -68,7 +69,14 @@ describe('an unavailable sandbox holds nothing anymore: its broker stopped, its 
       await mustDie(brokers[0]!, 'the broker that never answered', AFTER);
       expect(relay, 'the proxy was started').toBeDefined();
       expect(await refusesWithin(relay!.url, 5_000)).toBe(true);
-      expect(logged).toEqual(['SANDBOX_UNAVAILABLE']);
+      await backend.release(() => undefined);
+      // The stop through its handle is a fact, said once by the release.
+      expect(logged.map((l) => l.code)).toEqual(['SANDBOX_UNAVAILABLE', 'SANDBOX_RELEASE_FAILED']);
+      expect(logged[1]!.fields).toEqual({
+        remaining: [
+          'the sandbox broker: SANDBOX_BROKER_STOPPED: the sandbox broker did not leave within its 4 s grace and was stopped through its handle',
+        ],
+      });
     } finally {
       await sdk.stop();
       await relay?.close();
@@ -247,6 +255,88 @@ describe('the release meets each thing the sandbox may have in progress (#1243, 
       sdk.cleanup();
     }
   });
+
+  it('a proxy whose start lasts LONGER than the release bound: named at the bound, and when its start ends nothing listens', async () => {
+    const sdk = fakeMxcSdk('refuse');
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    // Two backends released together: Nodal's proxy, which takes the signal,
+    // and a supplied one that ignores it (closed on arrival by the backend).
+    let nodalStart: Promise<NodalProxy> | undefined;
+    let ignoring: NodalProxy | undefined;
+    const listening = (): number =>
+      process.getActiveResourcesInfo().filter((r) => r === 'TCPServerWrap').length;
+    try {
+      const nodal = mxcBackend(
+        sdk.load,
+        'proxy',
+        process.execPath,
+        async (signal) => {
+          await gate;
+          nodalStart = startNodalProxy([], { signal });
+          return nodalStart;
+        },
+        sdk.sdkFrom,
+      );
+      const other = mxcBackend(
+        sdk.load,
+        'proxy',
+        process.execPath,
+        async () => {
+          await gate;
+          return (ignoring = await startNodalProxy([]));
+        },
+        sdk.sdkFrom,
+      );
+      const logs: Record<string, unknown>[][] = [[], []];
+      const statuses = await Promise.all(
+        [nodal, other].map((b, i) =>
+          createSandbox(b, {
+            log: (code, fields) => logs[i]!.push({ event: code, fields }),
+            deadlineMs: 500,
+          }).status(),
+        ),
+      );
+      for (const st of statuses) {
+        expect(st).toMatchObject({ state: 'unavailable', code: 'SANDBOX_PROBE_TIMEOUT' });
+      }
+      // The releases started by createSandbox reach their bound with the proxy still starting.
+      await Promise.all([nodal.release(() => undefined), other.release(() => undefined)]);
+      for (const l of logs) {
+        expect(l.map((e) => e['event'])).toEqual(['SANDBOX_UNAVAILABLE', 'SANDBOX_RELEASE_FAILED']);
+        // Named once: by the probe that was waiting for it.
+        expect(l[1]!['fields']).toEqual({
+          remaining: ['starting the sandbox proxy: still waiting'],
+        });
+      }
+      const before = listening();
+      open();
+      for (let i = 0; i < 100 && nodalStart === undefined; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      // Nodal's proxy does not listen: its start rejects with the release's reason.
+      await expect(nodalStart).rejects.toThrow(
+        'SANDBOX_RELEASED: the sandbox is unavailable for this process and was released',
+      );
+      for (let i = 0; i < 100 && ignoring === undefined; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(ignoring, 'the supplied proxy did start').toBeDefined();
+      // The one that ignored the signal is closed on its arrival.
+      expect(await refusesWithin(ignoring!.url, 2_000)).toBe(true);
+      // Nothing of either start is left listening (Node drops a closed server
+      // from its list a little after its close callback: read for up to 1 s).
+      for (let i = 0; i < 50 && listening() > before; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(listening()).toBeLessThanOrEqual(before);
+    } finally {
+      open();
+      await ignoring?.close();
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 40_000);
 
   it('an opening that resumes after the release (it was loading the SDK): no broker is started, it says why', async () => {
     const sdk = fakeMxcSdk('run');

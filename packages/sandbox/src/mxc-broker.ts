@@ -53,6 +53,13 @@ export const BROKER_THREADPOOL_SIZE = 128;
  */
 export const BROKER_DRAIN_MS = 3_000;
 
+/**
+ * Le code de sortie d'un courtier parti à sa borne (`BROKER_DRAIN_MS`) avec un
+ * conteneur encore ouvert ou une ouverture en vol. Un courtier qui part sans
+ * rien laisser sort en 0.
+ */
+export const BROKER_EXIT_LEFT_OPEN = 3;
+
 export const MXC_BROKER_SOURCE = `'use strict';
 // Courtier MXC de Nodal (@nodal-agents/sandbox, mxc-broker.ts).
 const { pathToFileURL } = require('url');
@@ -63,9 +70,10 @@ let sdk = null;
 const procs = new Map();
 // LA RÈGLE DU COURTIER (#1243) : un conteneur dont plus personne ne veut est
 // arrêté, qu'il soit déjà ouvert ou qu'il finisse de s'ouvrir APRÈS. Plus
-// personne n'en veut quand son ouverture est annulée ({op:'cancel'}), ou
-// quand l'entrée du courtier est finie (le runner l'a fermé, ou il est mort).
-// Une seule règle pour les deux : unwanted().
+// personne n'en veut quand son ouverture est annulée ({op:'cancel'}), quand
+// son traitement a échoué ici, ou quand plus personne n'écoute le courtier :
+// son entrée est finie (le runner l'a fermé, ou il est mort) ou sa sortie est
+// cassée. Une seule règle : unwanted().
 const cancelled = new Set();
 let ending = false;
 const unwanted = (id) => ending || cancelled.has(id);
@@ -74,10 +82,32 @@ const unwanted = (id) => ending || cancelled.has(id);
 const opening = new Set();
 const DRAIN_MS = ${BROKER_DRAIN_MS};
 const stop = (c) => { try { c.p.kill(); } catch {} };
+// Sa sortie DIT comment il part : 0 quand il ne restait rien, ${BROKER_EXIT_LEFT_OPEN} quand il part
+// à sa borne avec un conteneur encore ouvert ou une ouverture en vol (nommés
+// sur sa sortie juste avant, quand quelqu'un l'écoute encore).
 const leaveWhenDrained = () => {
   if (ending && opening.size === 0 && procs.size === 0) process.exit(0);
 };
-const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const leaveAtBound = () => {
+  if (opening.size === 0 && procs.size === 0) process.exit(0);
+  const quit = () => process.exit(${BROKER_EXIT_LEFT_OPEN});
+  setTimeout(quit, 200);
+  try {
+    process.stdout.write(JSON.stringify({ leftOpen: { containers: [...procs.values()].map((c) => c.p.id), openings: opening.size } }) + '\\n', quit);
+  } catch { quit(); }
+};
+const abandon = () => {
+  if (ending) return;
+  ending = true;
+  for (const c of procs.values()) stop(c);
+  // Borné : une ouverture qui ne rend jamais ne retient pas le courtier.
+  setTimeout(leaveAtBound, DRAIN_MS);
+  leaveWhenDrained();
+};
+// Une sortie cassée (le runner est parti pendant une réponse) : plus personne
+// n'écoute, même règle que la fin de l'entrée.
+process.stdout.on('error', abandon);
+const out = (o) => { try { process.stdout.write(JSON.stringify(o) + '\\n'); } catch { abandon(); } };
 const load = async () => (sdk = sdk || (await import(pathToFileURL(sdkPath).href)));
 let buffer = '';
 process.stdin.setEncoding('utf8');
@@ -89,16 +119,35 @@ process.stdin.on('data', (chunk) => {
     buffer = buffer.slice(at + 1);
     let m;
     try { m = JSON.parse(line); } catch { continue; }
-    void handle(m);
+    // Un traitement qui échoue ne fait pas tomber le courtier (et les
+    // conteneurs des autres) : son conteneur, s'il existe, n'est plus voulu.
+    void handle(m).catch((e) => failed(m, e));
   }
 });
-process.stdin.on('end', () => {
-  ending = true;
-  for (const c of procs.values()) stop(c);
-  // Borné : une ouverture qui ne rend jamais ne retient pas le courtier.
-  setTimeout(() => process.exit(0), DRAIN_MS);
+process.stdin.on('end', abandon);
+function failed(m, e) {
+  opening.delete(m.id);
+  cancelled.add(m.id);
+  const c = procs.get(m.id);
+  if (c) { stop(c); track(m.id, c); }
+  out({ id: m.id, error: { code: 'SANDBOX_BROKER_HANDLER_FAILED', message: String((e && e.message) || e) } });
   leaveWhenDrained();
-});
+}
+// La fin d'un conteneur, suivie une fois : il quitte la liste, sa fin est
+// dite, et le courtier peut sortir s'il ne restait que lui.
+function track(id, c) {
+  if (c.tracked) return;
+  c.tracked = true;
+  let waiting;
+  try { waiting = c.p.wait(); } catch { procs.delete(id); leaveWhenDrained(); return; }
+  Promise.resolve(waiting).then((w) => w.exitCode, () => null).then((code) => {
+    procs.delete(id);
+    cancelled.delete(id);
+    out({ id, exited: code, output: c.output });
+    try { c.p.dispose(); } catch {}
+    leaveWhenDrained();
+  });
+}
 async function handle(m) {
   if (m.op === 'cancel') {
     cancelled.add(m.id);
@@ -131,32 +180,27 @@ async function handle(m) {
     return;
   }
   opening.delete(m.id);
-  // L'entrée de l'hôte est PRISE avant wait() : le SDK ferme une entrée que
-  // personne n'a prise quand on attend la fin du processus (wait(),
-  // container-process.js) — l'hôte lirait aussitôt la fin de son entrée.
-  const stdin = p.standardInput;
-  const c = { p, stdin };
+  const c = { p, stdin: null, output: '', tracked: false };
   procs.set(m.id, c);
-  const wanted = !unwanted(m.id);
-  let output = '';
+  // Les flux de l'hôte sont PRIS avant wait() : le SDK ferme une entrée que
+  // personne n'a prise quand on attend la fin du processus, et refuse ensuite
+  // de rendre sa sortie (wait(), container-process.js) — l'hôte lirait
+  // aussitôt la fin de son entrée. Le conteneur est déjà dans la liste : si
+  // cette prise échoue (failed), il est arrêté et suivi quand même.
+  c.stdin = p.standardInput;
   if (p.standardOutput) {
     p.standardOutput.setEncoding('utf8');
     p.standardOutput.on('data', (d) => out({ id: m.id, o: d }));
   }
   if (p.standardError) {
     p.standardError.setEncoding('utf8');
-    p.standardError.on('data', (d) => { output = (output + d).slice(-2000); });
+    p.standardError.on('data', (d) => { c.output = (c.output + d).slice(-2000); });
   }
+  track(m.id, c);
+  const wanted = !unwanted(m.id);
   // Arrivé alors que plus personne n'en veut : arrêté à l'arrivée, jamais annoncé.
   if (wanted) out({ id: m.id, opened: true, pid: p.id });
   else stop(c);
-  p.wait().then((w) => w.exitCode, () => null).then((code) => {
-    procs.delete(m.id);
-    cancelled.delete(m.id);
-    out({ id: m.id, exited: code, output });
-    try { p.dispose(); } catch {}
-    leaveWhenDrained();
-  });
 }
 `;
 
@@ -239,6 +283,9 @@ export class MxcBroker {
   private readonly pending = new Map<number, Pending>();
   /** Fermé (`close`) : plus aucun courtier n'est lancé. */
   private closed = false;
+  /** Ce que le courtier a dit laisser ouvert en partant à sa borne. */
+  private leftOpen: LeftOpen | undefined;
+  private leftOpenSaid: (() => void) | undefined;
 
   /**
    * `resolveFrom` : le fichier depuis lequel le courtier résout le SDK.
@@ -379,7 +426,12 @@ export class MxcBroker {
     }
   }
 
-  private handle(m: BrokerMessage): void {
+  private handle(m: BrokerMessage | { leftOpen: LeftOpen }): void {
+    if ('leftOpen' in m) {
+      this.leftOpen = m.leftOpen;
+      this.leftOpenSaid?.();
+      return;
+    }
     const p = this.pending.get(m.id);
     if (!p) return;
     if (m.error !== undefined) {
@@ -472,14 +524,19 @@ export class MxcBroker {
    * arrêté dans `graceMs` (un courtier figé), il est arrêté par la poignée que
    * Nodal tient sur lui, jamais par son numéro. Aucun courtier n'est relancé
    * ensuite. Rend la main quand le courtier est arrêté ; c'est l'appelant qui
-   * borne l'attente.
+   * borne l'attente. REJETTE, pour le dire, quand le courtier n'est pas parti
+   * en ordre : arrêté par sa poignée (`SANDBOX_BROKER_STOPPED`), ou parti à sa
+   * borne avec quelque chose encore ouvert (`BROKER_EXIT_LEFT_OPEN`, ce qu'il
+   * a nommé dans le message).
    */
   async close(graceMs: number = BROKER_STOP_GRACE_MS): Promise<void> {
     this.closed = true;
     this.rejectPending('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    const exited = new Promise<number | null>((resolve) =>
+      child.once('exit', (code: number | null) => resolve(code)),
+    );
     child.stdin?.end();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const graceOver = new Promise<'grace-over'>((resolve) => {
@@ -489,8 +546,53 @@ export class MxcBroker {
     const first = await Promise.race([exited, graceOver]);
     clearTimeout(timer);
     if (first === 'grace-over') child.kill();
-    await exited;
+    const code = await exited;
+    // Le courtier DIT comment il est parti : à sa borne, avec un conteneur
+    // encore ouvert ou une ouverture en vol, c'est un fait à dire
+    // (invariant #4), avec ce qu'il a nommé.
+    if (first === 'grace-over') {
+      // Arrêté par sa poignée : il n'est pas parti de lui-même dans sa grâce
+      // (figé, ou sa sortie bloquée). Un fait à dire, avec ce qu'il avait dit.
+      throw new Error(
+        `SANDBOX_BROKER_STOPPED: the sandbox broker did not leave within its ${String(
+          graceMs / 1000,
+        )} s grace and was stopped through its handle${
+          this.leftOpen ? `; it had said: ${leftOpenText(this.leftOpen)}` : ''
+        }`,
+      );
+    }
+    if (code === BROKER_EXIT_LEFT_OPEN) {
+      // Ses derniers mots arrivent par sa sortie, qui peut être lue après
+      // l'événement `exit` : attendus un court instant, jamais plus.
+      if (!this.leftOpen) {
+        await new Promise<void>((resolve) => {
+          this.leftOpenSaid = resolve;
+          setTimeout(resolve, 500).unref?.();
+        });
+      }
+      throw new Error(leftOpenText(this.leftOpen));
+    }
   }
+}
+
+/** Ce qu'un courtier parti à sa borne a laissé : les pids des hôtes, et les ouvertures en vol. */
+interface LeftOpen {
+  containers: number[];
+  openings: number;
+}
+
+function leftOpenText(left: LeftOpen | undefined): string {
+  const what = left
+    ? [
+        ...(left.containers.length > 0
+          ? [`container host(s) still running (pid ${left.containers.join(', ')})`]
+          : []),
+        ...(left.openings > 0 ? [`${String(left.openings)} opening(s) still in flight`] : []),
+      ].join(' and ')
+    : 'something still open (not named: its last words were not read)';
+  return `SANDBOX_BROKER_LEFT_OPEN: the sandbox broker reached its ${String(
+    BROKER_DRAIN_MS / 1000,
+  )} s bound with ${what}`;
 }
 
 interface BrokerMessage {

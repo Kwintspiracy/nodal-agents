@@ -9,9 +9,9 @@ import { join, parse } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { ContainerRequest } from '@microsoft/mxc-sdk/v1';
-import { BROKER_DRAIN_MS, MxcBroker } from '../mxc-broker';
+import { MXC_BROKER_SOURCE, MxcBroker } from '../mxc-broker';
 import { mxcBackend } from '../windows-mxc';
 import { SandboxStartError } from '../types';
 import { fakeMxcSdk, mustDie } from '@nodal-agents/test-kit';
@@ -214,9 +214,9 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       } as unknown as ContainerRequest);
       const { brokers, hosts } = await sdk.held();
       expect(hosts).toHaveLength(1);
-      const started = Date.now();
+      // close() resolves: the broker said it left with nothing open (exit 0),
+      // not at its bound with the container still there (BROKER_EXIT_LEFT_OPEN).
       await broker.close();
-      expect(Date.now() - started).toBeLessThan(BROKER_DRAIN_MS);
       await mustDie(hosts[0]!, 'the open container', 'the close of its broker');
       await mustDie(brokers[0]!, 'the broker', 'its close');
     } finally {
@@ -226,12 +226,94 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
     }
   }, 30_000);
 
-  it('a close that crosses an opening in flight: the broker waits for it, stops the container on arrival, then ends by itself', async () => {
-    // The container opens one second after the request; the close comes first.
+  it('a close that crosses two openings in flight: the broker waits for both, stops each container on arrival, then ends by itself', async () => {
+    // The containers open one second after their request; the close comes first.
     const sdk = fakeMxcSdk('run', { openDelayMs: 1_000 });
     const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    const opening = (): Promise<unknown> =>
+      broker.open({
+        command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+        workingDirectory: tmpdir(),
+        environment: { PATH: process.env['PATH'] ?? '' },
+      } as unknown as ContainerRequest);
     try {
-      const outcome = settled(
+      const outcomes = [settled(opening(), 10_000), settled(opening(), 10_000)];
+      for (let i = 0; i < 100 && sdk.received().length < 2; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(sdk.received(), 'both openings reached the SDK').toHaveLength(2);
+      // close() resolves: the broker said it left with nothing open (exit 0).
+      await broker.close();
+      for (const r of await Promise.all(outcomes)) {
+        expect('err' in r && r.err instanceof SandboxStartError ? r.err.backendMessage : r).toBe(
+          'SANDBOX_BROKER_CLOSED: the sandbox broker was closed',
+        );
+      }
+      // The broker did not leave before the openings arrived: both containers were opened...
+      const { brokers, hosts } = await sdk.held();
+      expect(hosts, 'the broker waited for the openings in flight').toHaveLength(2);
+      // ...and stopped on arrival.
+      for (const h of hosts)
+        await mustDie(h, 'a container that arrived after the close', 'its arrival');
+      await mustDie(brokers[0]!, 'the broker', 'the end of its input');
+    } finally {
+      await broker.close().catch(() => undefined);
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 30_000);
+
+  it.each([
+    [
+      'a container that does not stop',
+      { killIgnored: true },
+      /^SANDBOX_BROKER_LEFT_OPEN: the sandbox broker reached its 3 s bound with container host\(s\) still running \(pid \d+\)$/,
+    ],
+    [
+      'an opening that never arrives',
+      { openDelayMs: 60_000 },
+      /^SANDBOX_BROKER_LEFT_OPEN: the sandbox broker reached its 3 s bound with 1 opening\(s\) still in flight$/,
+    ],
+  ] as const)(
+    'a broker that reaches its bound with %s says so by its exit, and close() names it',
+    async (_what, machine, said) => {
+      const sdk = fakeMxcSdk('run', machine);
+      const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+      try {
+        const opened = broker.open({
+          command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+          workingDirectory: tmpdir(),
+          environment: { PATH: process.env['PATH'] ?? '' },
+        } as unknown as ContainerRequest);
+        opened.catch(() => undefined);
+        if ('killIgnored' in machine) await opened;
+        else {
+          for (let i = 0; i < 100 && sdk.received().length === 0; i++) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+        }
+        const closing = await settled(broker.close(), 10_000);
+        expect('err' in closing ? String((closing.err as Error).message) : 'resolved').toMatch(
+          said,
+        );
+        const { brokers, hosts } = await sdk.held();
+        if ('killIgnored' in machine) {
+          expect(String((closing as { err: Error }).err.message)).toContain(String(hosts[0]!.pid));
+        }
+        await mustDie(brokers[0]!, 'the broker', 'its bound');
+      } finally {
+        await sdk.stop();
+        sdk.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it("a failure in the broker's handling of an open container: the opening is refused with it, the container is stopped, the broker serves on", async () => {
+    const sdk = fakeMxcSdk('run', { outputThrows: true });
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      const r = await settled(
         broker.open({
           command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
           workingDirectory: tmpdir(),
@@ -239,29 +321,75 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
         } as unknown as ContainerRequest),
         10_000,
       );
-      for (let i = 0; i < 100 && (await sdk.held()).brokers.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      const started = Date.now();
-      await broker.close();
-      const closedIn = Date.now() - started;
-      const r = await outcome;
       expect('err' in r && r.err instanceof SandboxStartError ? r.err.backendMessage : r).toBe(
-        'SANDBOX_BROKER_CLOSED: the sandbox broker was closed',
+        'SANDBOX_BROKER_HANDLER_FAILED: fake: the container output cannot be read',
       );
-      // The broker did not leave before the opening arrived: the container was opened...
       const { brokers, hosts } = await sdk.held();
-      expect(hosts, 'the broker waited for the opening in flight').toHaveLength(1);
-      // ...and stopped on arrival by the broker, well before the broker's own exit bound.
-      await mustDie(hosts[0]!, 'the container that arrived after the close', 'its arrival');
-      await mustDie(brokers[0]!, 'the broker', 'the end of its input');
-      // It ended as soon as nothing was left (the opening arrived and stopped),
-      // neither at the end of its drain bound nor through its handle.
-      expect(closedIn).toBeLessThan(BROKER_DRAIN_MS);
-    } finally {
+      expect(hosts).toHaveLength(1);
+      await mustDie(hosts[0]!, 'the container whose handling failed', 'the failure');
+      expect(brokers[0]!.alive(), 'the broker did not fall with it').toBe(true);
+      // Nothing left open: the broker leaves with exit 0, close() resolves.
       await broker.close();
+      await mustDie(brokers[0]!, 'the broker', 'its close');
+    } finally {
+      await broker.close().catch(() => undefined);
       await sdk.stop();
       sdk.cleanup();
+    }
+  }, 30_000);
+
+  it('the broker output breaks while it answers (nobody listens any more): it stops its containers and leaves, exit 0', async () => {
+    const sdk = fakeMxcSdk('run');
+    const dir = mkdtempSync(join(tmpdir(), 'nodal-broker-epipe-'));
+    const script = join(dir, 'broker.cjs');
+    writeFileSync(script, MXC_BROKER_SOURCE);
+    const child = spawn(process.execPath, [script, sdk.sdkFrom], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
+    const ask = (id: number): void => {
+      child.stdin?.write(
+        `${JSON.stringify({
+          op: 'open',
+          id,
+          request: {
+            command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+            workingDirectory: tmpdir(),
+            environment: { PATH: process.env['PATH'] ?? '' },
+          },
+        })}\n`,
+      );
+    };
+    try {
+      let said = '';
+      const opened = new Promise<void>((r) =>
+        child.stdout?.on('data', (d: Buffer) => {
+          said += String(d);
+          if (said.includes('"opened":true')) r();
+        }),
+      );
+      ask(1);
+      await opened;
+      // The runner side of its output goes away; the next answer breaks.
+      child.stdout?.destroy();
+      ask(2);
+      for (let i = 0; i < 200 && sdk.received().length < 2; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const code = await Promise.race([
+        exited,
+        new Promise<string>((r) => setTimeout(() => r('still running'), 10_000)),
+      ]);
+      expect(code, 'it left with nothing open').toBe(0);
+      const { hosts } = await sdk.held();
+      expect(hosts).toHaveLength(2);
+      for (const h of hosts) await mustDie(h, 'a container of the broker', 'its broken output');
+    } finally {
+      child.kill();
+      await sdk.stop();
+      sdk.cleanup();
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
 
@@ -276,7 +404,9 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       const { brokers } = await sdk.held();
       expect(brokers).toHaveLength(1);
       const outcome = settled(waiting, 10_000);
-      await broker.close(200);
+      await expect(broker.close(200)).rejects.toThrow(
+        'SANDBOX_BROKER_STOPPED: the sandbox broker did not leave within its 0.2 s grace and was stopped through its handle',
+      );
       const r = await outcome;
       expect('err' in r && r.err instanceof SandboxStartError ? r.err.backendMessage : r).toBe(
         'SANDBOX_BROKER_CLOSED: the sandbox broker was closed',
@@ -291,6 +421,126 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
     } finally {
       await sdk.stop();
       sdk.cleanup();
+    }
+  }, 30_000);
+});
+
+/**
+ * Un courtier dont le processus existe mais dont le script n'a encore rien lu :
+ * un module préchargé (`NODE_OPTIONS`) bloque son fil `ms` avant que le script
+ * ne commence. Seul le courtier lancé pendant `start` en hérite.
+ */
+function slowStart(ms: number): { start: <T>(fn: () => T) => T; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'nodal-slow-broker-'));
+  const preload = join(dir, 'slow.cjs');
+  writeFileSync(preload, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});\n`);
+  return {
+    start: <T>(fn: () => T): T => {
+      const before = process.env['NODE_OPTIONS'];
+      process.env['NODE_OPTIONS'] = `--require "${preload.replace(/\\/g, '/')}"`;
+      try {
+        return fn();
+      } finally {
+        if (before === undefined) delete process.env['NODE_OPTIONS'];
+        else process.env['NODE_OPTIONS'] = before;
+      }
+    },
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+describe('MxcBroker — a broker whose script has not read anything yet (#1243) @cap:executer-une-commande/moteur', () => {
+  const runRequest = (): ContainerRequest =>
+    ({
+      command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+      workingDirectory: tmpdir(),
+      environment: { PATH: process.env['PATH'] ?? '' },
+    }) as unknown as ContainerRequest;
+
+  it('closed before it reads: it reads the opening and the end together, stops the container on arrival and leaves, exit 0', async () => {
+    const sdk = fakeMxcSdk('run');
+    const slow = slowStart(1_500);
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      const outcome = settled(
+        slow.start(() => broker.open(runRequest())),
+        10_000,
+      );
+      // The child exists, its script is still blocked: nothing reached the SDK.
+      expect(sdk.received()).toEqual([]);
+      await broker.close();
+      const r = await outcome;
+      expect('err' in r && r.err instanceof SandboxStartError ? r.err.backendMessage : r).toBe(
+        'SANDBOX_BROKER_CLOSED: the sandbox broker was closed',
+      );
+      const { brokers, hosts } = await sdk.held();
+      expect(brokers).toHaveLength(1);
+      for (const h of hosts)
+        await mustDie(h, 'a container opened by a closed broker', 'its arrival');
+      await mustDie(brokers[0]!, 'the broker', 'its close');
+    } finally {
+      await broker.close().catch(() => undefined);
+      await sdk.stop();
+      sdk.cleanup();
+      slow.cleanup();
+    }
+  }, 30_000);
+
+  it('cancelled before it reads (the probe deadline): it reads the opening then the cancel, and stops the container on arrival', async () => {
+    const sdk = fakeMxcSdk('run');
+    const slow = slowStart(1_500);
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    const abort = new AbortController();
+    try {
+      const outcome = settled(
+        slow.start(() => broker.open(runRequest(), abort.signal)),
+        10_000,
+      );
+      expect(sdk.received()).toEqual([]);
+      abort.abort(new Error('the probe deadline'));
+      const r = await outcome;
+      expect('err' in r ? String((r.err as Error).message) : r).toBe('the probe deadline');
+      for (let i = 0; i < 200 && (await sdk.held()).hosts.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const { brokers, hosts } = await sdk.held();
+      expect(hosts).toHaveLength(1);
+      await mustDie(hosts[0]!, 'the container of a cancelled opening', 'its arrival');
+      expect(brokers[0]!.alive(), 'the broker serves on').toBe(true);
+      await broker.close();
+    } finally {
+      await broker.close().catch(() => undefined);
+      await sdk.stop();
+      sdk.cleanup();
+      slow.cleanup();
+    }
+  }, 30_000);
+
+  it('still not reading when its grace is over: stopped through its handle, and it never opened anything', async () => {
+    const sdk = fakeMxcSdk('run');
+    const slow = slowStart(5_000);
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      const outcome = settled(
+        slow.start(() => broker.open(runRequest())),
+        10_000,
+      );
+      const started = Date.now();
+      await expect(broker.close(200)).rejects.toThrow(
+        'SANDBOX_BROKER_STOPPED: the sandbox broker did not leave within its 0.2 s grace and was stopped through its handle',
+      );
+      // It returned once the broker was dead: stopped through its handle, well before its script could run.
+      expect(Date.now() - started).toBeLessThan(5_000);
+      await outcome;
+      // Give a container the time to appear, if the script had run.
+      await new Promise((r) => setTimeout(r, 500));
+      expect(sdk.received()).toEqual([]);
+      expect((await sdk.held()).hosts).toEqual([]);
+    } finally {
+      await broker.close().catch(() => undefined);
+      await sdk.stop();
+      sdk.cleanup();
+      slow.cleanup();
     }
   }, 30_000);
 });

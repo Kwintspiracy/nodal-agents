@@ -344,3 +344,56 @@ describe('startNodalProxy — publicOnly @cap:travailler-sur-des-fichiers/moteur
     });
   });
 });
+
+describe('startNodalProxy — the life of whoever starts it (#1243) @cap:executer-une-commande/moteur', () => {
+  const listening = (): number =>
+    process.getActiveResourcesInfo().filter((r) => r === 'TCPServerWrap').length;
+  /**
+   * Les serveurs de ce processus reviennent à `n`, relu jusqu'à 1 s : Node
+   * retire un serveur fermé de sa liste un peu APRÈS le rappel de `close`.
+   */
+  const backTo = async (n: number): Promise<number> => {
+    for (let i = 0; i < 50 && listening() > n; i++) await new Promise((r) => setTimeout(r, 20));
+    return listening();
+  };
+  /** Le compte une fois retombés les serveurs que les tests d'avant ont fermés. */
+  const quiet = async (): Promise<number> => {
+    let last = listening();
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const now = listening();
+      if (now === last) return now;
+      last = now;
+    }
+    return last;
+  };
+
+  it('started after the abandon: it rejects with the reason and never listens', async () => {
+    const before = await quiet();
+    const reason = new Error('released');
+    await expect(startNodalProxy([], { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    // Read AT ONCE: a server that had listened then closed would still be in
+    // Node's list here (it leaves it a little after its close callback).
+    expect(listening()).toBe(before);
+  });
+
+  it('abandoned while its listen is in flight: closed in its own callback, before it answers', async () => {
+    const before = await quiet();
+    const abort = new AbortController();
+    const starting = startNodalProxy([], { signal: abort.signal });
+    const reason = new Error('released');
+    abort.abort(reason);
+    await expect(starting).rejects.toBe(reason);
+    expect(await backTo(before)).toBeLessThanOrEqual(before);
+  });
+
+  it('not abandoned: it listens, as before', async () => {
+    const abort = new AbortController();
+    const proxy = await startNodalProxy([], { signal: abort.signal });
+    try {
+      expect(proxy.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    } finally {
+      await proxy.close();
+    }
+  });
+});

@@ -168,6 +168,13 @@ export interface NodalProxyDeps {
   readonly localAddresses?: () => Set<string>;
   /** Toutes les adresses d'un nom, dans l'ordre du résolveur. */
   readonly lookup?: (host: string) => Promise<string[]>;
+  /**
+   * La vie de celui qui démarre le proxy (#1243). Abattu, le proxy n'écoute
+   * jamais : il ne commence pas, et une écoute déjà en vol est refermée dans
+   * son propre rappel, avant de rendre la main (le démarrage rejette avec la
+   * raison du signal).
+   */
+  readonly signal?: AbortSignal;
 }
 
 const systemLookup = async (host: string): Promise<string[]> =>
@@ -402,7 +409,15 @@ export async function startNodalProxy(
     })();
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const signal = deps.signal;
+  if (signal?.aborted) throw signal.reason;
+  await new Promise<void>((resolve, reject) =>
+    server.listen(0, '127.0.0.1', () => {
+      // Arrivé après l'abandon : rangé à l'arrivée, par lui-même.
+      if (signal?.aborted) server.close(() => reject(signal.reason));
+      else resolve();
+    }),
+  );
   const port = (server.address() as AddressInfo).port;
   return {
     url: `http://127.0.0.1:${port}`,

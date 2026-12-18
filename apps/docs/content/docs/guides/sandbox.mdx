@@ -107,14 +107,15 @@ what the sandbox relies on.
   (`SANDBOX_PROBE_TIMEOUT`), so that nothing waits for it: commands run
   without confinement, and say so. Nodal then stops the check, as below.
   Restart Nodal to check again.
-- **That an unavailable sandbox keeps nothing running.** Whatever the reason
-  it is unavailable, Nodal stops everything the sandbox had started, within
-  one limit of 10 seconds counted from that moment. The proxy for commands
-  is closed at once. The check's pending requests are cancelled, its
-  commands are ended, then its container is closed, then its helper process
-  is stopped. A container that finishes opening after that is stopped as it
-  arrives. Anything still running at the limit is named once, in a single
-  entry of the runner's log (`SANDBOX_RELEASE_FAILED`).
+- **That an unavailable sandbox stops what it started.** Whatever the
+  reason it is unavailable, Nodal tries for 10 seconds to stop everything the
+  sandbox had started: the proxy for commands is closed at once; the check's
+  pending requests are cancelled, its commands ended, then its container
+  closed, then its helper process stopped. Whatever has not ended at the 10
+  seconds is named, once, in a single entry of the runner's log
+  (`SANDBOX_RELEASE_FAILED`). Something that finishes starting after that (a
+  container, the proxy) is closed as it arrives: the proxy never starts
+  listening, and the helper process stops a container as soon as it opens.
 - **That a check which succeeded leaves nothing behind.** Its commands are
   ended and its container closed. Anything that could not be ended within 10
   seconds is named in the runner's log (`SANDBOX_PROBE_CLEANUP_FAILED`).

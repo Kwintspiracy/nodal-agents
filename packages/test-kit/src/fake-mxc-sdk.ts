@@ -64,14 +64,24 @@ export interface FakeMxcSdk {
  *     `127.0.0.2`, et dit le même port) : ce que Windows fait sur certaines
  *     versions ;
  *   - `openDelayMs` : le conteneur ne s'ouvre qu'après ce délai (une machine
- *     lente), le temps qu'une ouverture soit annulée.
+ *     lente), le temps qu'une ouverture soit annulée ;
+ *   - `killIgnored` : tuer le conteneur ne fait rien (un conteneur coincé que
+ *     son courtier ne sait pas arrêter) ;
+ *   - `outputThrows` : lire la sortie du conteneur lève, APRÈS qu'il existe (un
+ *     traitement du courtier qui échoue avec un conteneur ouvert).
  *
  * Seul Windows lance l'hôte de job (cmd.exe) : `run` ne sert qu'aux suites
  * Windows.
  */
 export function fakeMxcSdk(
   mode: 'refuse' | 'run' | 'silent',
-  machine: { offline?: boolean; ingressRefused?: boolean; openDelayMs?: number } = {},
+  machine: {
+    offline?: boolean;
+    ingressRefused?: boolean;
+    openDelayMs?: number;
+    killIgnored?: boolean;
+    outputThrows?: boolean;
+  } = {},
 ): FakeMxcSdk {
   const dir = mkdtempSync(join(tmpdir(), 'nodal-fake-mxc-'));
   const sdkDir = join(dir, 'node_modules', '@microsoft', 'mxc-sdk');
@@ -121,7 +131,7 @@ net.Server.prototype.listen = function (...args) {
   await new Promise((res, rej) => { c.once('spawn', res); c.once('error', rej); });
   appendFileSync(${JSON.stringify(pids)}, c.pid + '\\n');
   const exited = new Promise((r) => c.once('exit', (code) => r({ exitCode: code })));
-  return { id: c.pid, standardInput: c.stdin, standardOutput: c.stdout, standardError: c.stderr, wait: () => exited, kill() { c.kill(); }, dispose() {} };`;
+  return { id: c.pid, standardInput: c.stdin, ${machine.outputThrows ? `get standardOutput() { throw new Error('fake: the container output cannot be read'); }` : 'standardOutput: c.stdout'}, standardError: c.stderr, wait: () => exited, kill() { ${machine.killIgnored ? '' : 'c.kill();'} }, dispose() {} };`;
   writeFileSync(
     join(sdkDir, 'v1.mjs'),
     `import { spawn as spawnChild } from 'node:child_process';
