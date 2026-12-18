@@ -29,9 +29,10 @@ function generateSecret(bytes = 32): string {
  * existing cluster refuses for good (EMBEDDED_POSTGRES_PASSWORD_REFUSED). So it
  * is carried over from the config.json on disk, read at the moment of the write.
  *
- * Under the start lock (lib/start-lock.ts), like every read-modify-write of
- * config.json: a `up` starting at the same moment either finishes its writes
- * before this one reads, or finds the lock taken and stops.
+ * Under the start lock (lib/start-lock.ts), like the other CLI commands that
+ * write config.json: a `up` starting at the same moment either finishes its
+ * writes before this one reads, or finds the lock taken and stops. The
+ * dashboard's own writes of config.json are not ordered by this lock (#1217).
  */
 async function saveConfig(config: Config): Promise<Config> {
   // The folder alone before the lock, the rest under it (as in `up`).

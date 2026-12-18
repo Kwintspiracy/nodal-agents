@@ -11,8 +11,12 @@
 // it does not exclude, and it only recognises a stack whose runner already
 // answers.
 //
-// So every command that writes config.json from what it read takes this lock
-// first, and holds it until what it wrote is settled. The loser stops at once
+// So the CLI commands that write config.json from what they read (`up`,
+// `init`) take this lock first, and hold it until what they wrote is settled:
+// they are ordered among themselves (`reset` takes it too, since it moves the
+// whole folder aside). The dashboard writes config.json as well, and does not
+// take this lock: the order between those writers is not this lock's, it is
+// #1217's. The loser stops at once
 // with a named error that says who holds it and which folder. It waits for
 // nothing and writes nothing in the folder: the only thing done before the
 // lock is creating the folder itself, when it is missing, since the lock lives

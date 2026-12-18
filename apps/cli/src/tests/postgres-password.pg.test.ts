@@ -624,6 +624,52 @@ describe.skipIf(!setup.ok)(
       });
     }, 300_000);
 
+    it('a config.json from an older version, without serverActionsKey and authSecret: `up` adds both, under its lock, and nothing else changes', async () => {
+      const install = await newInstall('older-config');
+      const older = {
+        ports: install.picked,
+        workerSecret: randomBytes(32).toString('hex'),
+        bind: 'loopback',
+      };
+      writeFileSync(join(install.home, 'config.json'), JSON.stringify(older));
+      // Who holds the start lock when the secrets first appear in the file.
+      let holderWhenWritten: number | null | undefined;
+      const fields = () =>
+        JSON.parse(readFileSync(join(install.home, 'config.json'), 'utf-8')) as Record<
+          string,
+          unknown
+        >;
+
+      const run = await runUp(install, {
+        watch: async () => {
+          if (holderWhenWritten !== undefined) return;
+          let seen: Record<string, unknown>;
+          try {
+            seen = fields();
+          } catch {
+            return; // read while `up` writes it: looked at again 25 ms later
+          }
+          if (seen['authSecret'] !== undefined) holderWhenWritten = lockHolderPid(install);
+        },
+        until: async ([output]) => output!.includes('Postgres ready on port'),
+      });
+
+      expect(run.reached, run.output).toBe(true);
+      const after = fields();
+      for (const key of ['serverActionsKey', 'authSecret']) {
+        expect(after[key], key).toEqual(expect.stringMatching(/^[A-Za-z0-9+/]{43}=$/));
+      }
+      expect(after['authSecret']).not.toBe(after['workerSecret']);
+      // Written by this `up`, while it held the start lock.
+      expect(holderWhenWritten, run.output).toBe(run.pid);
+      // Nothing else it read was changed (the database password is `up`'s own
+      // addition, before the cluster exists).
+      expect(after).toMatchObject(older);
+      expect(Object.keys(after).sort()).toEqual(
+        [...Object.keys(older), 'serverActionsKey', 'authSecret', 'postgresPassword'].sort(),
+      );
+    }, 300_000);
+
     it('4. cut after the write, before ALTER ROLE: the next start moves the role to the written password', async () => {
       const install = await newInstall('written-not-applied');
       await makeShippedCluster(install);
