@@ -1,0 +1,410 @@
+// owned-lock.test.ts — a lock file whose holder is known.
+//
+// The lock files are real (a temporary folder). The OS questions about a
+// holder (is its pid running, which birth mark does it carry) are given by the
+// test in most cases, so every verdict is reached on every platform, by both
+// forms (synchronous and asynchronous). The last blocks ask the real OS, with
+// a real child process as the holder.
+
+import { afterAll, describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  OwnedLockError,
+  birthMark,
+  birthMarkSync,
+  judgeHolder,
+  linuxBirthMark,
+  ownBirthMark,
+  ownBirthMarkSync,
+  parseDarwinBirth,
+  parseWindowsBirth,
+  readLockHolder,
+  takeOwnedLock,
+  takeOwnedLockSync,
+  type LockHolder,
+  type OwnedLock,
+  type OwnedLockOptions,
+} from '../owned-lock';
+
+const root = mkdtempSync(join(tmpdir(), 'nodal-owned-lock-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+let n = 0;
+function newDir(): string {
+  const dir = join(root, String(n++));
+  mkdirSync(dir);
+  return dir;
+}
+
+const MY_BIRTH = 'test:me';
+type Others = Record<number, { running: boolean; birth: string | null }>;
+
+function holder(over: Partial<LockHolder> = {}): LockHolder {
+  return {
+    pid: 424242,
+    birth: 'test:holder',
+    nonce: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    purpose: 'a test holder',
+    since: '2026-12-18T08:00:00.000Z',
+    ...over,
+  };
+}
+
+function plant(dir: string, h: LockHolder, name = 'x.lock'): string {
+  const path = join(dir, name);
+  writeFileSync(path, JSON.stringify(h));
+  return path;
+}
+
+/** The two forms behind one signature, so every case runs on both. */
+interface Form {
+  name: string;
+  take(
+    path: string,
+    others?: Others,
+    opts?: Partial<OwnedLockOptions> & { onTakeover?: (dead: LockHolder) => void | Promise<void> },
+  ): Promise<OwnedLock>;
+}
+
+const isRunning = (others: Others) => (pid: number) =>
+  pid === process.pid ? true : (others[pid]?.running ?? false);
+const markOf = (others: Others) => (pid: number) =>
+  pid === process.pid ? MY_BIRTH : (others[pid]?.birth ?? null);
+
+const forms: Form[] = [
+  {
+    name: 'takeOwnedLockSync',
+    take: async (path, others = {}, opts = {}) =>
+      takeOwnedLockSync(path, {
+        purpose: 'a test',
+        ...opts,
+        probes: {
+          isRunning: isRunning(others),
+          birthMark: markOf(others),
+          ownBirth: () => MY_BIRTH,
+        },
+        hooks: { takeoverHeld: (dead) => void opts.onTakeover?.(dead) },
+      }),
+  },
+  {
+    name: 'takeOwnedLock',
+    take: (path, others = {}, opts = {}) =>
+      takeOwnedLock(path, {
+        purpose: 'a test',
+        ...opts,
+        probes: {
+          isRunning: isRunning(others),
+          birthMark: async (pid) => markOf(others)(pid),
+          ownBirth: async () => MY_BIRTH,
+        },
+        hooks: { takeoverHeld: (dead) => opts.onTakeover?.(dead) },
+      }),
+  },
+];
+
+async function refusal(p: Promise<unknown>): Promise<OwnedLockError> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof OwnedLockError) return err;
+    throw err;
+  }
+  throw new Error('the lock was taken');
+}
+
+describe('judgeHolder: a holder is gone only on a proof @cap:installer-et-demarrer/moteur', () => {
+  it('a pid that no longer runs is gone', () => {
+    expect(judgeHolder(holder(), { running: false, birth: null }).state).toBe('gone');
+  });
+  it('a running pid carrying another birth mark is gone (a recycled pid)', () => {
+    for (const other of ['test:other', 'test:holder ', 'test:holde', 'TEST:HOLDER']) {
+      expect(judgeHolder(holder(), { running: true, birth: other }).state).toBe('gone');
+    }
+  });
+  it('a running pid carrying the recorded mark is alive: equality, not closeness', () => {
+    const h = holder({ birth: 'linux:0b1e2c3d-boot:123456' });
+    expect(judgeHolder(h, { running: true, birth: 'linux:0b1e2c3d-boot:123456' }).state).toBe(
+      'alive',
+    );
+    expect(judgeHolder(h, { running: true, birth: 'linux:0b1e2c3d-boot:123457' }).state).toBe(
+      'gone',
+    );
+  });
+  it('a running pid with no recorded mark, or none readable, is unknown, never gone', () => {
+    expect(judgeHolder(holder({ birth: null }), { running: true, birth: 'test:x' }).state).toBe(
+      'unknown',
+    );
+    expect(judgeHolder(holder(), { running: true, birth: null }).state).toBe('unknown');
+  });
+});
+
+describe('birth marks @cap:installer-et-demarrer/moteur', () => {
+  const BOOT = '0b1e2c3d-4e5f-6071-8293-a4b5c6d7e8f9';
+  const procFiles =
+    (stat: string, boot = BOOT) =>
+    (path: string): string => {
+      if (path === '/proc/4242/stat') return stat;
+      if (path === '/proc/sys/kernel/random/boot_id') return `${boot}\n`;
+      throw Object.assign(new Error(`ENOENT ${path}`), { code: 'ENOENT' });
+    };
+  const after = (starttime: string) =>
+    `S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 ${starttime} 1000 100 ` +
+    '18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0';
+
+  it('Linux: boot id and starttime ticks as the kernel keeps them, whatever the name holds', () => {
+    expect(linuxBirthMark(4242, procFiles(`4242 (node) ${after('987654')}`))).toBe(
+      `linux:${BOOT}:987654`,
+    );
+    expect(linuxBirthMark(4242, procFiles(`4242 (a) b (c) ${after('987654')}`))).toBe(
+      `linux:${BOOT}:987654`,
+    );
+    expect(
+      linuxBirthMark(4242, procFiles(`4242 (node) ${after('987654')}`, BOOT.replace('0b', 'ff'))),
+    ).not.toBe(`linux:${BOOT}:987654`);
+    expect(linuxBirthMark(4242, procFiles('4242 (node) S 1'))).toBeNull();
+    expect(linuxBirthMark(4242, procFiles(`4242 (node) ${after('987654')}`, ''))).toBeNull();
+  });
+
+  it('Windows and macOS: one exact value, or null', () => {
+    expect(parseWindowsBirth('134420637718409760\r\n')).toBe('win32:134420637718409760');
+    expect(parseWindowsBirth('Exception calling "GetProcessById"')).toBeNull();
+    expect(parseDarwinBirth('Fri Dec  8 10:32:01 2026\n')).toBe('darwin:Fri Dec 8 10:32:01 2026');
+    expect(parseDarwinBirth('')).toBeNull();
+  });
+
+  it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
+    'on this system: one process one mark, by both forms; another process another; none once ended',
+    async () => {
+      const mine = birthMarkSync(process.pid);
+      expect(mine).not.toBeNull();
+      expect(await birthMark(process.pid)).toBe(mine);
+      expect(ownBirthMarkSync()).toBe(mine);
+      expect(await ownBirthMark()).toBe(mine);
+
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      try {
+        const theirs = await birthMark(child.pid!);
+        expect(theirs).not.toBeNull();
+        expect(theirs).not.toBe(mine);
+        expect(birthMarkSync(child.pid!)).toBe(theirs);
+      } finally {
+        child.kill('SIGKILL');
+        await exited;
+      }
+      expect(await birthMark(child.pid!)).toBeNull();
+    },
+    60_000,
+  );
+});
+
+describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
+  it('writes who holds it, and release removes it', async () => {
+    const path = join(newDir(), 'x.lock');
+    const lock = await form.take(path);
+    expect(readLockHolder(path)).toMatchObject({
+      pid: process.pid,
+      birth: MY_BIRTH,
+      purpose: 'a test',
+    });
+    expect(lock.holder.nonce).toBe(readLockHolder(path)?.nonce);
+    expect(lock.tookOver).toBeNull();
+    lock.release();
+    expect(existsSync(path)).toBe(false);
+    lock.release(); // idempotent
+  });
+
+  it('a live holder: LOCK_HELD naming it and the file, which is left untouched', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    const before = readFileSync(path, 'utf-8');
+    const err = await refusal(form.take(path, { [h.pid]: { running: true, birth: h.birth } }));
+    expect(err.code).toBe('LOCK_HELD');
+    expect(err.path).toBe(path);
+    expect(err.holder?.nonce).toBe(h.nonce);
+    expect(err.message).toContain(`${path} is held by a test holder (pid ${h.pid}`);
+    expect(readFileSync(path, 'utf-8')).toBe(before);
+  });
+
+  it('waits a bounded time for a live holder, then says how long', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    const started = Date.now();
+    const err = await refusal(
+      form.take(path, { [h.pid]: { running: true, birth: h.birth } }, { waitMs: 150 }),
+    );
+    expect(Date.now() - started).toBeGreaterThanOrEqual(140);
+    expect(err.code).toBe('LOCK_HELD');
+    expect(err.message).toContain('It was still held after 150 ms.');
+  });
+
+  it('a holder that ends while it is waited for: the lock is taken within the wait', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    // Read at each question, so the synchronous form (which blocks the thread
+    // while it waits) sees the end too.
+    const endsAt = Date.now() + 60;
+    const others: Others = {
+      get [h.pid]() {
+        return Date.now() < endsAt
+          ? { running: true, birth: h.birth }
+          : { running: false, birth: null };
+      },
+    };
+    const lock = await form.take(path, others, { waitMs: 5_000 });
+    expect(lock.tookOver?.nonce).toBe(h.nonce);
+    expect(readLockHolder(path)?.nonce).toBe(lock.holder.nonce);
+    lock.release();
+  });
+
+  it('a file-system failure on the lock itself is LOCK_FAILED, with the file and its cause', async () => {
+    const path = join(newDir(), 'not-there', 'x.lock');
+    const err = await refusal(form.take(path));
+    expect(err.code).toBe('LOCK_FAILED');
+    expect(err.message).toContain(path);
+    expect(err.message).toContain('ENOENT');
+  });
+
+  it('a holder whose pid no longer runs is taken over, and said', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    const lock = await form.take(path);
+    expect(lock.tookOver).toEqual(h);
+    expect(readLockHolder(path)?.pid).toBe(process.pid);
+    expect(existsSync(`${path}.takeover-${h.nonce}`)).toBe(false);
+    lock.release();
+  });
+
+  it('a holder whose pid now carries another birth mark is taken over', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    const lock = await form.take(path, { [h.pid]: { running: true, birth: 'test:someone-else' } });
+    expect(lock.tookOver?.nonce).toBe(h.nonce);
+    lock.release();
+  });
+
+  it('a running pid whose mark is unknown is NOT taken over: LOCK_UNCONFIRMED, never waited for', async () => {
+    for (const [recorded, live] of [
+      [null, 'test:holder'],
+      ['test:holder', null],
+    ] as const) {
+      const h = holder({ birth: recorded });
+      const path = plant(newDir(), h);
+      const started = Date.now();
+      const err = await refusal(
+        form.take(path, { [h.pid]: { running: true, birth: live } }, { waitMs: 2_000 }),
+      );
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(err.code).toBe('LOCK_UNCONFIRMED');
+      expect(err.message).toContain(path);
+      expect(readLockHolder(path)?.nonce).toBe(h.nonce);
+    }
+  });
+
+  it('a file that says nothing readable: LOCK_UNREADABLE, left as it is', async () => {
+    const path = join(newDir(), 'x.lock');
+    writeFileSync(path, '{"pid":');
+    const err = await refusal(form.take(path));
+    expect(err.code).toBe('LOCK_UNREADABLE');
+    expect(readFileSync(path, 'utf-8')).toBe('{"pid":');
+  });
+
+  it('release never removes a file another holder wrote', async () => {
+    const dir = newDir();
+    const lock = await form.take(join(dir, 'x.lock'));
+    const other = holder({ nonce: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
+    plant(dir, other);
+    lock.release();
+    expect(readLockHolder(lock.path)?.nonce).toBe(other.nonce);
+  });
+
+  it('a takeover cut short by its own death is finished by the next taker', async () => {
+    const dir = newDir();
+    const dead = holder();
+    const path = plant(dir, dead);
+    plant(dir, holder({ pid: 434343, nonce: 'c'.repeat(32) }), `x.lock.takeover-${dead.nonce}`);
+    const lock = await form.take(path);
+    expect(lock.tookOver?.nonce).toBe(dead.nonce);
+    expect(readLockHolder(path)?.pid).toBe(process.pid);
+    expect(existsSync(`${path}.takeover-${dead.nonce}`)).toBe(false);
+    lock.release();
+  });
+
+  // Two takers find the same dead holder. The first is stopped at the exact
+  // point where it holds the right to remove that holder's file and has not
+  // removed it yet (a barrier, not a wait), and the second runs to its end
+  // there. Without the takeover's own lock, the second would remove the dead
+  // holder's file, take the lock, and the first would then find it taken.
+  it('two takers on one dead holder: the one taking it over wins, the other is told so', async () => {
+    const dead = holder();
+    const path = plant(newDir(), dead);
+    // The second taker is started inside the first one's stop: the synchronous
+    // form runs it there to its end; the asynchronous one is awaited there.
+    let secondRun: Promise<OwnedLock | OwnedLockError> | null = null;
+    const first = await form.take(
+      path,
+      {},
+      {
+        onTakeover: async () => {
+          secondRun = form.take(path).catch((e: unknown) => e as OwnedLockError);
+          await secondRun;
+        },
+      },
+    );
+    const second = await secondRun;
+    expect(second).toBeInstanceOf(OwnedLockError);
+    const err = second as unknown as OwnedLockError;
+    expect(err.code).toBe('LOCK_HELD');
+    expect(err.message).toContain(`${path} is being taken over by a test (pid ${process.pid})`);
+    expect(first.tookOver?.nonce).toBe(dead.nonce);
+    expect(readLockHolder(path)?.nonce).toBe(first.holder.nonce);
+    expect(existsSync(`${path}.takeover-${dead.nonce}`)).toBe(false);
+    first.release();
+    expect(existsSync(path)).toBe(false);
+  });
+});
+
+describe('with the real OS probes, a real process as the holder @cap:installer-et-demarrer/moteur', () => {
+  it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
+    'held by a live process: refused by both forms; killed outright: taken over',
+    async () => {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      const path = join(newDir(), 'x.lock');
+      try {
+        const theirs = holder({ pid: child.pid!, birth: await birthMark(child.pid!) });
+        expect(theirs.birth).not.toBeNull();
+        writeFileSync(path, JSON.stringify(theirs));
+        const sync = await refusal(
+          Promise.resolve().then(() => takeOwnedLockSync(path, { purpose: 't' })),
+        );
+        const async_ = await refusal(takeOwnedLock(path, { purpose: 't' }));
+        for (const err of [sync, async_]) {
+          expect(err.code).toBe('LOCK_HELD');
+          expect(err.message).toContain(`pid ${child.pid}`);
+        }
+      } finally {
+        // Outright, through the handle we hold (#841).
+        child.kill('SIGKILL');
+        await exited;
+      }
+      const lock = takeOwnedLockSync(path, { purpose: 't' });
+      expect(lock.tookOver?.pid).toBe(child.pid);
+      expect(readLockHolder(path)).toMatchObject({
+        pid: process.pid,
+        birth: birthMarkSync(process.pid),
+      });
+      lock.release();
+    },
+    60_000,
+  );
+});

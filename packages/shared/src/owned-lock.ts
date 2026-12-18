@@ -1,0 +1,627 @@
+// owned-lock.ts — a lock file whose holder is known, shared by every Nodal
+// program that needs one: the CLI's start lock (one `up` at a time per Nodal
+// folder, held for minutes) and a short lock around a read-modify-write of a
+// state file, taken by the CLI and the dashboard alike (held for milliseconds).
+//
+// Both ask the same question when they find the lock taken: is its holder
+// still at work, or did it die without releasing it? There is one answer in
+// the repository, here (invariant #11).
+//
+// THE LOCK. A file created exclusively (`createFileExclusiveSync`: a hard
+// link, never follows a planted link), holding who took it: pid, the mark the
+// OS gave that process when it created it, a random nonce, what it is for, and
+// since when. Released by removing it, only when it still holds our nonce.
+//
+// THE HOLDER'S IDENTITY. A pid names a process only while it lives: once it
+// ends, the OS hands the number to the next one. So a holder is its pid AND
+// its birth mark, compared by EQUALITY, with no tolerance. A mark is the OS's
+// own record of the creation, never derived from the wall clock: setting the
+// clock does not make a live holder look like another process (review of
+// #1251, pass 2).
+//
+//   Linux    `/proc/<pid>/stat` field 22, `starttime`: clock ticks since boot,
+//            counted by the kernel; with the boot id
+//            (`/proc/sys/kernel/random/boot_id`), since the count restarts at
+//            every boot.
+//   Windows  the creation time the kernel stores with the process (FILETIME,
+//            100 ns since 1601, UTC), read through .NET's `Process.StartTime`
+//            and turned back to that FILETIME in the same call. Node has no API
+//            for it and `wmic` is gone from current Windows, so it costs one
+//            PowerShell run: measured 150 to 200 ms (see `ownBirthMark`).
+//   macOS    `p_starttime`, recorded in the process structure at fork, read
+//            through `ps -o lstart=` in the C locale and UTC, to the second.
+//            Two processes given the same pid within one second would share a
+//            mark; pids are handed out in increasing order up to 99999 before
+//            they wrap, and the error would read as "alive", the side that
+//            stops rather than takes over.
+//
+// TAKING OVER. Only on a PROOF that the holder is gone: its pid runs no more
+// (ESRCH), or it now carries another birth mark (a recycled pid). A live pid
+// whose mark cannot be read is never taken over (LOCK_UNCONFIRMED, naming the
+// file: invariant #4). Taking over is itself exclusive: the right to remove a
+// dead holder's file is a lock of its own, keyed by that holder's nonce and
+// judged by the same rule. Of two processes that find the same dead holder,
+// one removes it and the other is told the lock is held.
+//
+// SYNCHRONOUS OR NOT. Both forms run the same steps (`attempt` below):
+//   - `takeOwnedLock` is ASYNCHRONOUS: the marks are read by child processes
+//     it awaits, and a bounded wait (`waitMs`) sleeps on timers. For callers
+//     that can await: the CLI's start lock.
+//   - `takeOwnedLockSync` is SYNCHRONOUS from end to end: the marks are read by
+//     child processes it blocks on, and a bounded wait blocks the thread. For
+//     a short lock around a synchronous write. It blocks for a PowerShell run
+//     (Windows) or a `ps` run (macOS) only the first time in a process (its
+//     own mark, kept: `ownBirthMarkSync`) and when it finds the lock held (the
+//     holder's mark); on Linux every reading is a file read.
+//   - `release()` is synchronous in both: it also runs at process exit.
+
+import { execFile, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { z } from 'zod';
+import { createFileExclusiveSync } from './exclusive-create';
+
+// ─── Birth marks ──────────────────────────────────────────────────────────────
+
+const PROBE_TIMEOUT_MS = 10_000;
+
+/** The PowerShell that prints `pid`'s creation FILETIME. .NET only: no module is loaded. */
+function windowsBirthArgs(pid: number): string[] {
+  return [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
+  ];
+}
+
+const DARWIN_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C', TZ: 'UTC0' });
+
+/** Linux: `linux:<boot id>:<starttime ticks>`. `read` is injectable for the tests. */
+export function linuxBirthMark(
+  pid: number,
+  read: (path: string, encoding: 'utf-8') => string,
+): string | null {
+  try {
+    const stat = read(`/proc/${pid}/stat`, 'utf-8');
+    // Field 2 is the executable name in parentheses and may itself contain
+    // spaces or parentheses; everything after the LAST ')' is unambiguous.
+    // Counting from there, `starttime` (field 22) is index 19.
+    const ticks = stat
+      .slice(stat.lastIndexOf(')') + 2)
+      .split(' ')[19]
+      ?.trim();
+    if (ticks === undefined || !/^\d+$/.test(ticks)) return null;
+    const bootId = read('/proc/sys/kernel/random/boot_id', 'utf-8').trim();
+    if (!/^[0-9a-f-]{8,}$/i.test(bootId)) return null;
+    return `linux:${bootId}:${ticks}`;
+  } catch {
+    return null;
+  }
+}
+
+/** `win32:<FILETIME>` from what PowerShell printed; null unless it is one integer. */
+export function parseWindowsBirth(stdout: string): string | null {
+  const line = stdout.trim();
+  return /^\d{15,}$/.test(line) ? `win32:${line}` : null;
+}
+
+/** `darwin:<lstart>` from `ps -o lstart=` in the C locale and UTC; null when empty. */
+export function parseDarwinBirth(stdout: string): string | null {
+  const line = stdout.trim().replace(/\s+/g, ' ');
+  return /^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(line)
+    ? `darwin:${line}`
+    : null;
+}
+
+function validPid(pid: number): boolean {
+  return Number.isInteger(pid) && pid > 0;
+}
+
+/**
+ * The birth mark of `pid`, blocking until it is read; null when this system
+ * cannot give it now (another platform, no permission, a process that ended).
+ * Null is never a match nor a mismatch for the caller.
+ */
+export function birthMarkSync(pid: number): string | null {
+  if (!validPid(pid)) return null;
+  try {
+    if (process.platform === 'linux') return linuxBirthMark(pid, readFileSync);
+    if (process.platform === 'win32') {
+      const out = execFileSync('powershell', windowsBirthArgs(pid), {
+        encoding: 'utf8',
+        timeout: PROBE_TIMEOUT_MS,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return parseWindowsBirth(out);
+    }
+    if (process.platform === 'darwin') {
+      const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: PROBE_TIMEOUT_MS,
+        env: DARWIN_ENV(),
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return parseDarwinBirth(out);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** The birth mark of `pid`, read without blocking; same values as `birthMarkSync`. */
+export function birthMark(pid: number): Promise<string | null> {
+  if (!validPid(pid)) return Promise.resolve(null);
+  if (process.platform === 'linux') return Promise.resolve(linuxBirthMark(pid, readFileSync));
+  const run = (file: string, args: string[], env?: NodeJS.ProcessEnv) =>
+    new Promise<string | null>((resolve) => {
+      execFile(
+        file,
+        args,
+        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, windowsHide: true, env },
+        (err, stdout) => resolve(err ? null : stdout),
+      );
+    });
+  if (process.platform === 'win32') {
+    return run('powershell', windowsBirthArgs(pid)).then((o) =>
+      o === null ? null : parseWindowsBirth(o),
+    );
+  }
+  if (process.platform === 'darwin') {
+    return run('ps', ['-o', 'lstart=', '-p', String(pid)], DARWIN_ENV()).then((o) =>
+      o === null ? null : parseDarwinBirth(o),
+    );
+  }
+  return Promise.resolve(null);
+}
+
+/**
+ * This process's own mark, read ONCE per process and kept: a process's mark
+ * never changes, and on Windows each reading is a PowerShell run (150 to
+ * 200 ms measured). A reading that fails is not kept: the next lock tries
+ * again, and until then the locks it writes say their holder's mark is
+ * unknown, which makes another process stop rather than take them over.
+ */
+let ownMark: string | undefined;
+let ownMarkReading: Promise<string | null> | undefined;
+
+export function ownBirthMarkSync(): string | null {
+  if (ownMark !== undefined) return ownMark;
+  const mark = birthMarkSync(process.pid);
+  if (mark !== null) ownMark = mark;
+  return mark;
+}
+
+export function ownBirthMark(): Promise<string | null> {
+  if (ownMark !== undefined) return Promise.resolve(ownMark);
+  ownMarkReading ??= birthMark(process.pid).then((mark) => {
+    ownMarkReading = undefined;
+    if (mark !== null) ownMark ??= mark;
+    return ownMark ?? null;
+  });
+  return ownMarkReading;
+}
+
+/** False only when the OS says no process has this pid (ESRCH); EPERM is a live process. */
+export function isPidRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+// ─── The holder ───────────────────────────────────────────────────────────────
+
+const HolderSchema = z.object({
+  pid: z.number().int().positive(),
+  /** The OS's mark of the holder's creation. Null where it could not be read. */
+  birth: z.string().min(1).nullable(),
+  nonce: z.string().min(8),
+  /** What the lock is held for, as the holder said it (`nodal-agents up`, …). */
+  purpose: z.string(),
+  /** ISO instant the lock was taken. */
+  since: z.string(),
+});
+export type LockHolder = z.infer<typeof HolderSchema>;
+
+export type OwnedLockCode = 'LOCK_HELD' | 'LOCK_UNCONFIRMED' | 'LOCK_UNREADABLE' | 'LOCK_FAILED';
+
+/** The lock was not taken. `detail` says why, naming the file; callers add their own sentence. */
+export class OwnedLockError extends Error {
+  constructor(
+    readonly code: OwnedLockCode,
+    readonly path: string,
+    readonly detail: string,
+    readonly holder: LockHolder | null,
+    options?: { cause?: unknown },
+  ) {
+    super(`${code}: ${detail}`, options);
+    this.name = 'OwnedLockError';
+  }
+}
+
+export type HolderVerdict =
+  | { state: 'alive' }
+  | { state: 'gone'; reason: string }
+  | { state: 'unknown'; reason: string };
+
+/**
+ * Is the holder written in the lock still the process that took it?
+ *
+ * `gone` is the only verdict that licenses a takeover, and it needs a proof:
+ * the pid runs no more, or it now carries another birth mark. Anything
+ * unreadable is `unknown`, never `gone`.
+ */
+export function judgeHolder(
+  holder: LockHolder,
+  live: { running: boolean; birth: string | null },
+): HolderVerdict {
+  if (!live.running) return { state: 'gone', reason: `pid ${holder.pid} is no longer running` };
+  if (holder.birth === null) {
+    return {
+      state: 'unknown',
+      reason: `pid ${holder.pid} is running, and its creation was not recorded`,
+    };
+  }
+  if (live.birth === null) {
+    return {
+      state: 'unknown',
+      reason: `pid ${holder.pid} is running, and its creation cannot be read`,
+    };
+  }
+  if (live.birth !== holder.birth) {
+    return {
+      state: 'gone',
+      reason:
+        `pid ${holder.pid} now belongs to another process (created ${live.birth}, ` +
+        `not ${holder.birth})`,
+    };
+  }
+  return { state: 'alive' };
+}
+
+/** The holder written in `path`; null when there is no file. Throws LOCK_UNREADABLE otherwise. */
+export function readLockHolder(path: string): LockHolder | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new OwnedLockError(
+      'LOCK_UNREADABLE',
+      path,
+      `${path} cannot be read (${(err as Error).message}).`,
+      null,
+      { cause: err },
+    );
+  }
+  try {
+    return HolderSchema.parse(JSON.parse(raw));
+  } catch {
+    throw new OwnedLockError(
+      'LOCK_UNREADABLE',
+      path,
+      `${path} does not say who holds it. If no process holds it, delete that file.`,
+      null,
+    );
+  }
+}
+
+// ─── Taking it ────────────────────────────────────────────────────────────────
+
+/** The OS questions asked, injectable for the tests. Synchronous form. */
+export interface SyncLockProbes {
+  /** False only when the OS says no process has this pid. */
+  isRunning(pid: number): boolean;
+  /** Another process's mark, or null. */
+  birthMark(pid: number): string | null;
+  /** This process's mark (kept once read), or null. */
+  ownBirth(): string | null;
+}
+
+/** The same questions, asynchronous form. */
+export interface LockProbes {
+  isRunning(pid: number): boolean;
+  birthMark(pid: number): Promise<string | null>;
+  ownBirth(): Promise<string | null>;
+}
+
+export const systemSyncProbes: SyncLockProbes = {
+  isRunning: isPidRunning,
+  birthMark: birthMarkSync,
+  ownBirth: ownBirthMarkSync,
+};
+
+export const systemProbes: LockProbes = {
+  isRunning: isPidRunning,
+  birthMark,
+  ownBirth: ownBirthMark,
+};
+
+/**
+ * Points where a test stops a taker to interleave another one (a barrier,
+ * not a wait). `takeoverHeld`: the right to remove a dead holder's file is
+ * held, the file not removed yet.
+ */
+export interface LockHooks<R> {
+  takeoverHeld?: (deadHolder: LockHolder) => R;
+}
+
+export interface OwnedLockOptions {
+  /** What the lock is held for, written in it and quoted to whoever finds it held. */
+  purpose: string;
+  /**
+   * How long to keep trying while a LIVE holder has it, in ms; 0 (the default)
+   * fails at once. Never applies to an unconfirmed or unreadable lock.
+   */
+  waitMs?: number;
+  /** Interval between two tries while waiting, in ms (default 20). */
+  pollMs?: number;
+}
+
+export interface OwnedLock {
+  readonly path: string;
+  /** Who holds it: this process. */
+  readonly holder: LockHolder;
+  /** A holder found gone and taken over on the way in, for the caller to say. */
+  readonly tookOver: LockHolder | null;
+  /**
+   * Remove the file if it still holds our nonce. Synchronous and idempotent;
+   * never throws (it also runs at process exit): a removal that fails is
+   * written to stderr as LOCK_NOT_RELEASED, and the next taker finds the
+   * holder gone once this process has ended.
+   */
+  release(): void;
+}
+
+type Need = { kind: 'birth'; pid: number } | { kind: 'takeoverHeld'; holder: LockHolder };
+
+/**
+ * The steps of one attempt, written once for both forms: they yield when an
+ * answer must be awaited (a mark) or a test may stop them (a hook).
+ */
+function* attempt(
+  path: string,
+  me: LockHolder,
+  isRunning: (pid: number) => boolean,
+): Generator<Need, LockHolder | null, string | null | undefined> {
+  let tookOver: LockHolder | null = null;
+  // Three rounds cover every interleaving that ends well: the holder released
+  // between our attempt and our read, or a takeover done and the file created
+  // again by somebody faster (who is then alive, and stops us next round).
+  for (let round = 0; round < 3; round++) {
+    try {
+      createFileExclusiveSync(path, JSON.stringify(me));
+      return tookOver;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw lockFailed(path, 'created', err);
+    }
+    const holder = readLockHolder(path);
+    if (holder === null) continue; // released in between: try again
+    const running = isRunning(holder.pid);
+    const birth = running ? ((yield { kind: 'birth', pid: holder.pid }) ?? null) : null;
+    const verdict = judgeHolder(holder, { running, birth });
+    if (verdict.state === 'alive') {
+      throw new OwnedLockError(
+        'LOCK_HELD',
+        path,
+        `${path} is held by ${holder.purpose} (pid ${holder.pid}, since ${holder.since}), ` +
+          'which is still running.',
+        holder,
+      );
+    }
+    if (verdict.state === 'unknown') {
+      throw new OwnedLockError(
+        'LOCK_UNCONFIRMED',
+        path,
+        `${path} is held by ${holder.purpose} (since ${holder.since}): ${verdict.reason}, ` +
+          'so it cannot be told apart from a holder still at work. ' +
+          'If no such process is running, delete that file.',
+        holder,
+      );
+    }
+    // Gone. The right to remove ITS file is exclusive, keyed by its nonce.
+    const takeover = `${path}.takeover-${holder.nonce}`;
+    try {
+      yield* attempt(takeover, me, isRunning);
+    } catch (err) {
+      if (err instanceof OwnedLockError && err.code === 'LOCK_HELD') {
+        throw new OwnedLockError(
+          'LOCK_HELD',
+          path,
+          `${path} is being taken over by ${err.holder?.purpose ?? 'another process'} ` +
+            `(pid ${err.holder?.pid ?? '?'}) from a holder that has ended (${verdict.reason}).`,
+          err.holder,
+        );
+      }
+      throw err;
+    }
+    try {
+      yield { kind: 'takeoverHeld', holder };
+      // Read again under that lock: the file may already be a newer holder's.
+      if (readLockHolder(path)?.nonce === holder.nonce) {
+        try {
+          unlinkQuiet(path);
+        } catch (err) {
+          throw lockFailed(path, 'taken over from a holder that has ended', err);
+        }
+        tookOver = holder;
+      }
+    } finally {
+      removeIfHolder(takeover, me.nonce);
+    }
+  }
+  throw new OwnedLockError(
+    'LOCK_HELD',
+    path,
+    `${path} kept changing hands while this process tried to take it.`,
+    null,
+  );
+}
+
+/**
+ * Take the lock at `path`, SYNCHRONOUSLY, or throw `OwnedLockError`. See the
+ * header for what blocks and for how long. While waiting (`waitMs`), the
+ * thread sleeps between tries.
+ */
+export function takeOwnedLockSync(
+  path: string,
+  opts: OwnedLockOptions & { probes?: SyncLockProbes; hooks?: LockHooks<void> },
+): OwnedLock {
+  const probes = opts.probes ?? systemSyncProbes;
+  const me = newHolder(opts.purpose, probes.ownBirth());
+  const deadline = Date.now() + (opts.waitMs ?? 0);
+  for (;;) {
+    try {
+      const tookOver = runSync(attempt(path, me, probes.isRunning), probes, opts.hooks);
+      return held(path, me, tookOver);
+    } catch (err) {
+      if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
+      sleepSync(opts.pollMs ?? 20);
+    }
+  }
+}
+
+/** Take the lock at `path`, without blocking the thread, or throw `OwnedLockError`. */
+export async function takeOwnedLock(
+  path: string,
+  opts: OwnedLockOptions & { probes?: LockProbes; hooks?: LockHooks<void | Promise<void>> },
+): Promise<OwnedLock> {
+  const probes = opts.probes ?? systemProbes;
+  const me = newHolder(opts.purpose, await probes.ownBirth());
+  const deadline = Date.now() + (opts.waitMs ?? 0);
+  for (;;) {
+    try {
+      const tookOver = await runAsync(attempt(path, me, probes.isRunning), probes, opts.hooks);
+      return held(path, me, tookOver);
+    } catch (err) {
+      if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
+      await new Promise((r) => setTimeout(r, opts.pollMs ?? 20));
+    }
+  }
+}
+
+function runSync(
+  steps: Generator<Need, LockHolder | null, string | null | undefined>,
+  probes: SyncLockProbes,
+  hooks: LockHooks<void> | undefined,
+): LockHolder | null {
+  let next = steps.next();
+  while (!next.done) {
+    const need = next.value;
+    let answer: string | null | undefined;
+    try {
+      if (need.kind === 'birth') answer = probes.birthMark(need.pid);
+      else hooks?.takeoverHeld?.(need.holder);
+    } catch (err) {
+      next = steps.throw(err);
+      continue;
+    }
+    next = steps.next(answer);
+  }
+  return next.value;
+}
+
+async function runAsync(
+  steps: Generator<Need, LockHolder | null, string | null | undefined>,
+  probes: LockProbes,
+  hooks: LockHooks<void | Promise<void>> | undefined,
+): Promise<LockHolder | null> {
+  let next = steps.next();
+  while (!next.done) {
+    const need = next.value;
+    let answer: string | null | undefined;
+    try {
+      if (need.kind === 'birth') answer = await probes.birthMark(need.pid);
+      else await hooks?.takeoverHeld?.(need.holder);
+    } catch (err) {
+      next = steps.throw(err);
+      continue;
+    }
+    next = steps.next(answer);
+  }
+  return next.value;
+}
+
+function newHolder(purpose: string, birth: string | null): LockHolder {
+  return {
+    pid: process.pid,
+    birth,
+    nonce: randomBytes(16).toString('hex'),
+    purpose,
+    since: new Date().toISOString(),
+  };
+}
+
+function retryable(err: unknown, deadline: number): boolean {
+  return err instanceof OwnedLockError && err.code === 'LOCK_HELD' && Date.now() < deadline;
+}
+
+/** The last refusal, saying how long it was waited for when it was. */
+function stillHeld(err: unknown, waitMs: number | undefined): unknown {
+  if (!(err instanceof OwnedLockError) || err.code !== 'LOCK_HELD' || !waitMs) return err;
+  return new OwnedLockError(
+    'LOCK_HELD',
+    err.path,
+    `${err.detail} It was still held after ${waitMs} ms.`,
+    err.holder,
+  );
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function held(path: string, me: LockHolder, tookOver: LockHolder | null): OwnedLock {
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    process.removeListener('exit', release);
+    try {
+      removeIfHolder(path, me.nonce);
+    } catch (err) {
+      process.stderr.write(
+        `LOCK_NOT_RELEASED ${path}: ${(err as Error).message} ` +
+          '(the next taker finds its holder gone once this process has ended)\n',
+      );
+    }
+  };
+  process.on('exit', release);
+  return { path, holder: me, tookOver, release };
+}
+
+/**
+ * A file-system failure on the lock's own files (EPERM, EBUSY, a volume with
+ * no hard links, a folder that vanished): named, with the file and the cause,
+ * never a bare system error and never retried.
+ */
+function lockFailed(path: string, doing: string, err: unknown): OwnedLockError {
+  const e = err as NodeJS.ErrnoException;
+  const why = e.code !== undefined ? `${e.code}: ${e.message}` : String(err);
+  return new OwnedLockError('LOCK_FAILED', path, `${path} could not be ${doing} (${why}).`, null, {
+    cause: err,
+  });
+}
+
+function removeIfHolder(path: string, nonce: string): void {
+  let holder: LockHolder | null;
+  try {
+    holder = readLockHolder(path);
+  } catch {
+    return; // not ours to judge, and never ours to delete
+  }
+  if (holder?.nonce === nonce) unlinkQuiet(path);
+}
+
+function unlinkQuiet(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
