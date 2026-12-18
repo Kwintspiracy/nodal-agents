@@ -2,6 +2,7 @@
 // All required and optional env vars are declared here.
 // Import `env` from this file to get a fully-typed, validated env object.
 
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const envSchema = z.object({
@@ -45,7 +46,17 @@ const envSchema = z.object({
 
   // Server
   PORT: z.coerce.number().default(3001),
-  BIND: z.string().default('127.0.0.1'),
+  // An IP address, never a name: the runner calls itself on the address it
+  // listens on (`triggerWorker`, @nodal-agents/shared/own-server), and a name
+  // resolves to whatever the system says.
+  BIND: z
+    .string()
+    .default('127.0.0.1')
+    .refine((v) => isIP(v) !== 0, {
+      message: 'must be an IP address (127.0.0.1, 0.0.0.0, ::1, ::), not a name',
+    }),
+  // The public address the admission accepts this runner under (its Host and
+  // Origin rules). Never what the runner calls itself on.
   APP_URL: z.string().default('http://localhost:3001'),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 

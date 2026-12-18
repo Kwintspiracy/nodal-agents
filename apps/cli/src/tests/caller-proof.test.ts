@@ -5,9 +5,14 @@
 // Every probe is run against a REAL HTTP server that does what both servers
 // now do: it answers the install's secret, and 401 without it.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { installServerUrl } from '@nodal-agents/shared/own-server';
 import { LAUNCH_PARAM, verifyLaunchToken } from '@nodal-agents/auth/launch-link';
 import { dashboardEntry, dashboardBaseUrl } from '../lib/dashboard-link.ts';
 import { installProof } from '../lib/install-proof.ts';
@@ -99,6 +104,81 @@ describe('the dashboard is opened through a launch link in the mode with no pass
       config({ auth: { mode: 'local-auth' } } as Partial<Config>),
     ]) {
       expect(dashboardEntry(c)).toEqual({ url: dashboardBaseUrl(c), oneTime: false });
+    }
+  });
+});
+
+// ─── The address the proof travels to ────────────────────────────────────────
+
+/** A server that serves only the secret, on 127.0.0.1 ONLY, recording each request's address. */
+async function loopbackOnlyServer(): Promise<{ port: number; seen: string[] }> {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(
+      `${req.method} ${req.url} host=${req.headers.host} ${req.headers.authorization ?? '(none)'}`,
+    );
+    res.writeHead(req.headers.authorization === `Bearer ${SECRET}` ? 200 : 401, {
+      'content-type': 'application/json',
+    });
+    res.end('{"ok":true,"db":"ok"}');
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { port: (server.address() as AddressInfo).port, seen };
+}
+
+describe('the CLI sends the proof to the address each server listens on, never to a name @cap:installer-et-demarrer/moteur', () => {
+  for (const bind of ['loopback', 'lan'] as const) {
+    it(`bind=${bind}: up's health wait and render check reach the dashboard on 127.0.0.1`, async () => {
+      const { port, seen } = await loopbackOnlyServer();
+      const url = installServerUrl(
+        config({ bind, ports: { web: port, runner: 1024, postgres: 1025 } }),
+        'web',
+      );
+      await waitForHealth(url, 5_000, SECRET);
+      await assertWebRenders(url, 5_000, SECRET);
+      expect(seen).toEqual([
+        `GET /api/health host=127.0.0.1:${port} Bearer ${SECRET}`,
+        `GET / host=127.0.0.1:${port} Bearer ${SECRET}`,
+      ]);
+    });
+  }
+
+  it('`nodal-agents open` asks the dashboard on 127.0.0.1, then hands the person the launch link', async () => {
+    const { port, seen } = await loopbackOnlyServer();
+    const home = mkdtempSync(join(tmpdir(), 'nodal-open-'));
+    try {
+      writeFileSync(
+        join(home, 'config.json'),
+        JSON.stringify({
+          workerSecret: SECRET,
+          ports: { web: port, runner: 1024, postgres: 1025 },
+          bind: 'loopback',
+          serverActionsKey: randomBytes(32).toString('base64'),
+          authSecret: randomBytes(32).toString('base64'),
+        }),
+      );
+      vi.stubEnv('NODALAI_HOME', home);
+      vi.stubEnv('NODALAI_NO_BROWSER', '1');
+      vi.resetModules();
+      const printed: string[] = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+        printed.push(a.map(String).join(' '));
+      });
+      try {
+        const { runOpen } = await import('../commands/open.ts');
+        expect(await runOpen({ print: true })).toBe(0);
+      } finally {
+        log.mockRestore();
+      }
+      expect(seen).toEqual([`GET /api/health host=127.0.0.1:${port} Bearer ${SECRET}`]);
+      // What a person is handed: the dashboard's public address, with its link.
+      const link = printed.map((l) => l.trim()).find((l) => l.includes(LAUNCH_PARAM)) ?? '';
+      expect(new URL(link).host).toBe(`localhost:${port}`);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

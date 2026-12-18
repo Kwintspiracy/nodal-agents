@@ -30,6 +30,9 @@ let seed: { entityId: string; agentId: string; jobId: string };
 
 const testEnv = {
   NODALAI_APPROVAL_GRACE_MS: 0,
+  // Where a resumed job wakes the worker (`triggerWorker`): a port nothing serves.
+  PORT: 1,
+  BIND: '127.0.0.1',
 } as unknown as RunnerEnv;
 
 function makeDeps(): RunnerDeps {

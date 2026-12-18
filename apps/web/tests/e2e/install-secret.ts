@@ -9,23 +9,40 @@
 
 import { readFileSync } from 'node:fs';
 import { nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
+import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
+import { installServerUrl } from '@nodal-agents/shared/own-server';
 
-export function installSecret(): string {
-  const configPath = nodalHomeEntry('config.json');
-  let secret: unknown;
+/** The config.json of the stack under test, read with the CLI's own schema. */
+function readInstallConfig(): NodalConfig {
+  const path = nodalHomeEntry('config.json');
+  let raw: unknown;
   try {
-    secret = (JSON.parse(readFileSync(configPath, 'utf8')) as { workerSecret?: unknown })
-      .workerSecret;
+    raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     throw new Error(
-      `Cannot read ${configPath} (${(err as Error).message}): the install's secret lives there, ` +
+      `Cannot read ${path} (${(err as Error).message}): the install's secret lives there, ` +
         'and neither server admits a caller without it.',
     );
   }
-  if (typeof secret !== 'string' || secret === '') {
-    throw new Error(`${configPath} carries no workerSecret.`);
+  const parsed = NodalConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`${path} is not a config.json of Nodal: ${parsed.error.message}`);
   }
-  return secret;
+  return parsed.data;
+}
+
+export function installSecret(): string {
+  return readInstallConfig().workerSecret;
+}
+
+/**
+ * Where a probe carrying the secret is sent: the dashboard of the SAME install
+ * (its config.json), on the address it listens on, never on a name
+ * (@nodal-agents/shared/own-server). The browser keeps the project's
+ * `baseURL`: that is the address a person uses.
+ */
+export function installProbeUrl(path: string): string {
+  return `${installServerUrl(readInstallConfig(), 'web')}${path}`;
 }
 
 /** The header a probe of the stack sends. */

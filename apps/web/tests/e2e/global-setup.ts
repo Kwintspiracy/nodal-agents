@@ -30,7 +30,7 @@ import path from 'path';
 import { mkdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { launchUrl } from '@nodal-agents/auth/launch-link';
-import { installProofHeaders, installSecret } from './install-secret.ts';
+import { installProbeUrl, installProofHeaders, installSecret } from './install-secret.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -150,7 +150,7 @@ async function globalSetup(config: FullConfig): Promise<void> {
 
   // ── 1. Ensure stack is reachable ────────────────────────────────────────────
   try {
-    const health = await fetch(`${baseURL}/api/health`, {
+    const health = await fetch(installProbeUrl('/api/health'), {
       headers: installProofHeaders(),
       signal: AbortSignal.timeout(5_000),
     });
@@ -181,7 +181,7 @@ async function globalSetup(config: FullConfig): Promise<void> {
   // this route — the wrong probe had been masking every LAN install.
   let betterAuthAvailable = false;
   try {
-    const probe = await fetch(`${baseURL}/api/auth/get-session`, {
+    const probe = await fetch(installProbeUrl('/api/auth/get-session'), {
       headers: { Origin: baseURL, ...installProofHeaders() },
       signal: AbortSignal.timeout(10_000),
     });

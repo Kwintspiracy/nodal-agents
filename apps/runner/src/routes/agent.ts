@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { projectKey } from '@nodal-agents/shared';
+import { ownServerUrl } from '@nodal-agents/shared/own-server';
 import { isExistingDirectory } from '@nodal-agents/tools';
 import { eq, and, designateChat } from '@nodal-agents/db';
 import { resolveTransportChannel } from '@nodal-agents/delivery';
@@ -275,10 +276,14 @@ export async function agentRoute(
 /**
  * Fire-and-forget POST to /api/worker.
  * Exported so routes/telegram.ts and other callers can reuse it.
+ *
+ * The runner calls ITSELF, with the install's secret: on the address it
+ * listens on (`BIND`, `PORT`), never on a name (`@nodal-agents/shared/own-server`).
+ * `APP_URL` is the public address other uses accept requests under; a name
+ * there could resolve to something that is not this runner.
  */
 export async function triggerWorker(jobId: string, runnerEnv: RunnerEnv): Promise<void> {
-  const baseUrl = runnerEnv.APP_URL ?? 'http://localhost:3001';
-  const url = `${baseUrl}/api/worker`;
+  const url = `${ownServerUrl(runnerEnv.BIND, runnerEnv.PORT)}/api/worker`;
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (runnerEnv.WORKER_SECRET) {

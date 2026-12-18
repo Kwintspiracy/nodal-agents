@@ -12,8 +12,11 @@
 //      trusted, the API token is its own workspace;
 //   4. who answers an approval belongs to the workspace of the request, the
 //      secret notwithstanding;
-//   5. a refusal is logged with its route and reason, never a header value.
+//   5. a refusal is logged with its route and reason, never a header value;
+//   6. the runner calls itself on the address it listens on, never on APP_URL.
 
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
@@ -43,10 +46,10 @@ const baseEnv: RunnerEnv = {
   AUTH_MODE: 'local-trust',
   WORKER_SECRET: SECRET_VALUE,
   BEARER_TOKEN: undefined,
-  PORT: 3099,
+  // Where the runner calls itself (`triggerWorker`, on BIND:PORT): a port
+  // nothing serves, so a route walked here never reaches a server of this machine.
+  PORT: 9,
   BIND: '127.0.0.1',
-  // Where the runner calls itself (`triggerWorker`): a port nothing serves, so
-  // a route walked here never reaches a server of this machine.
   APP_URL: 'http://127.0.0.1:9',
   NODE_ENV: 'test',
   REFLECTION_ENABLED: 'false',
@@ -430,5 +433,98 @@ describe('who answers an approval belongs to its workspace @cap:se-connecter/mot
       }),
     });
     expect(byOther).toEqual({ status: 403, json: { error: 'responder_not_member' } });
+  });
+});
+
+// ─── 5. The runner calls itself on the address it listens on ─────────────────
+
+/** A real local server that records what it receives. */
+async function recorder(host: string): Promise<{
+  port: number;
+  received: { method: string; path: string; authorization: string; body: string }[];
+  close: () => Promise<void>;
+}> {
+  const received: { method: string; path: string; authorization: string; body: string }[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
+    req.on('end', () => {
+      received.push({
+        method: req.method ?? '',
+        path: req.url ?? '',
+        authorization: req.headers.authorization ?? '',
+        body,
+      });
+      res.writeHead(202, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, host, () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return {
+    port,
+    received,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+async function until(check: () => boolean, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+}
+
+describe('the runner calls itself on the address it listens on @cap:se-connecter/moteur', () => {
+  // `APP_URL` names another server (a decoy, on this machine so that a request
+  // sent there is SEEN): the self-call must not go there, whatever it names.
+  for (const bind of ['127.0.0.1', '0.0.0.0'] as const) {
+    it(`BIND=${bind}: a job started through the route reaches /api/worker of THIS runner, with the secret; APP_URL's host gets nothing`, async () => {
+      const self = await recorder('127.0.0.1');
+      const decoy = await recorder('127.0.0.1');
+      try {
+        const app = createApp(makeDeps(), {
+          ...baseEnv,
+          BIND: bind,
+          PORT: self.port,
+          APP_URL: `http://127.0.0.1:${decoy.port}`,
+        });
+        const started = await send(app, 'POST', '/api/agent', {
+          headers: SECRET,
+          body: JSON.stringify({ task: 'self-call address check', entityId: seed.entityId }),
+        });
+        expect(started.status, JSON.stringify(started.json)).toBe(202);
+        const jobId = started.json['jobId'];
+        await until(() => self.received.length > 0);
+        expect(self.received).toEqual([
+          {
+            method: 'POST',
+            path: '/api/worker',
+            authorization: `Bearer ${SECRET_VALUE}`,
+            body: JSON.stringify({ jobId }),
+          },
+        ]);
+        expect(decoy.received).toEqual([]);
+      } finally {
+        await self.close();
+        await decoy.close();
+      }
+    });
+  }
+});
+
+describe('a runner bound on a name refuses to start @cap:se-connecter/moteur', () => {
+  it('BIND=localhost: the environment is refused, naming BIND; an address is accepted', async () => {
+    const { parseEnv, _resetEnvCache } = await import('../../env.ts');
+    _resetEnvCache();
+    try {
+      expect(() => parseEnv({ DATABASE_URL: 'test://local', BIND: 'localhost' })).toThrow(
+        /BIND: must be an IP address/,
+      );
+      for (const bind of ['127.0.0.1', '0.0.0.0', '::1', '::']) {
+        _resetEnvCache();
+        expect(parseEnv({ DATABASE_URL: 'test://local', BIND: bind }).BIND).toBe(bind);
+      }
+    } finally {
+      _resetEnvCache();
+    }
   });
 });

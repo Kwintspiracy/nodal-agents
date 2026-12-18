@@ -2,6 +2,7 @@
 
 import { randomBytes } from 'crypto';
 import { resolve } from 'path';
+import { bindAddress, installServerUrl } from '@nodal-agents/shared/own-server';
 import { CONFIG_DIR, type Config } from './config.ts';
 import { readInstalledVersion } from './version.ts';
 import { LEGACY_PG_PASSWORD, buildPgUrl } from './postgres.ts';
@@ -73,7 +74,7 @@ export function childProcessEnv(
 }
 
 export function buildEnvForRunner(config: Config, databaseUrl: string): ChildEnv {
-  const bind = config.bind === 'loopback' ? '127.0.0.1' : '0.0.0.0';
+  const bind = bindAddress(config.bind);
 
   const env: ChildEnv = {
     DATABASE_URL: databaseUrl,
@@ -188,7 +189,7 @@ export function resolveAuthMode(config: Config): 'local-trust' | 'local-auth' {
 export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
   const installedVersion = readInstalledVersion();
   const authMode = resolveAuthMode(config);
-  const bind = config.bind === 'loopback' ? '127.0.0.1' : '0.0.0.0';
+  const bind = bindAddress(config.bind);
   const cliArgv = currentCliLaunchArgv();
 
   const env: ChildEnv = {
@@ -196,9 +197,10 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // Le dossier de CETTE instance, comme pour le runner : config.json, logs,
     // WhatsApp, et la commande `mcp serve` que l'écran MCP donne aux clients.
     NODALAI_HOME: CONFIG_DIR,
-    // 127.0.0.1, not localhost: on Windows localhost prefers IPv6 (::1), letting a
-    // foreign IPv6 server on the runner port silently steal the web→runner traffic.
-    RUNNER_URL: `http://127.0.0.1:${config.ports.runner}`,
+    // The address the runner listens on, never a name: on Windows localhost
+    // prefers IPv6 (::1), letting a foreign IPv6 server on the runner port
+    // receive the web→runner traffic, and the secret it carries.
+    RUNNER_URL: installServerUrl(config, 'runner'),
     AUTH_MODE: authMode,
     // Expose auth mode to the client so login/page.tsx can render the right form.
     NEXT_PUBLIC_AUTH_MODE: authMode,

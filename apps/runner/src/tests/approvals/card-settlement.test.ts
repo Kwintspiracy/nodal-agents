@@ -140,6 +140,8 @@ vi.stubGlobal('fetch', fetchMock);
 
 const testEnv = {
   APP_URL: 'http://localhost:3099',
+  PORT: 3099,
+  BIND: '127.0.0.1',
   WORKER_SECRET: 's',
   NODALAI_APPROVAL_GRACE_MS: 0,
 } as unknown as RunnerEnv;

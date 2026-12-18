@@ -77,6 +77,7 @@ import {
 import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
 import { startHealthWatchdog, probeRunnerHealth, type Watchdog } from '../lib/watchdog.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
+import { installServerUrl } from '@nodal-agents/shared/own-server';
 
 async function killSilent(child: SpawnResult): Promise<void> {
   // Kill the whole process tree — see killProcessTree for the Windows
@@ -751,14 +752,15 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     console.log(chalk.gray(`  Updated ${CONFIG_FILE}.\n`));
   }
 
-  // Now that ports are finalised, derive the user-facing URLs.
+  // Now that ports are finalised, derive the URLs. `webUrl` is the address a
+  // PERSON is given (printed, opened in a browser). The probes below carry the
+  // install's secret: they call each server on the address it listens on,
+  // never on a name (`@nodal-agents/shared/own-server`). On Windows
+  // `localhost` resolves to ::1 first, where Nodal's servers do not listen in
+  // loopback mode: whatever else answers there would get the secret.
   const webUrl = `http://localhost:${config.ports.web}`;
-  // 127.0.0.1, not localhost: in loopback mode the runner binds IPv4 127.0.0.1
-  // only (see buildEnvForRunner). On Windows `localhost` resolves to ::1 (IPv6)
-  // first, so a health probe to http://localhost:<runner> hits an address the
-  // runner never listens on → the check times out even though the runner is up.
-  // The web is fine on localhost because Next.js binds 0.0.0.0 (incl. ::1).
-  const runnerUrl = `http://127.0.0.1:${config.ports.runner}`;
+  const webProbeUrl = installServerUrl(config, 'web');
+  const runnerUrl = installServerUrl(config, 'runner');
 
   // ── 2. Start embedded Postgres ────────────────────────────────────────────
 
@@ -1052,7 +1054,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
       waitForHealth(runnerUrl, runnerHealthMs, config.workerSecret).then(() => {
         pending.delete('runner');
       }),
-      waitForHealth(webUrl, webHealthMs, config.workerSecret).then(() => {
+      waitForHealth(webProbeUrl, webHealthMs, config.workerSecret).then(() => {
         pending.delete('web');
       }),
     ]);
@@ -1063,7 +1065,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // compile of `/` can take minutes on a cold cache (see assertWebRenders).
     pending.add('web page render');
     healthSpinner.text = describeWait();
-    await assertWebRenders(webUrl, webHealthMs, config.workerSecret);
+    await assertWebRenders(webProbeUrl, webHealthMs, config.workerSecret);
     pending.delete('web page render');
     clearInterval(ticker);
     healthSpinner.succeed(chalk.green('All services healthy'));

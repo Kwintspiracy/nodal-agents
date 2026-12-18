@@ -139,7 +139,12 @@ const FORM = {
 let db: TestDb;
 let deps: RunnerDeps;
 let seed: { entityId: string; agentId: string; jobId: string };
-const env = { WORKER_SECRET: 's', APP_URL: 'http://x' } as unknown as RunnerEnv;
+const env = {
+  WORKER_SECRET: 's',
+  APP_URL: 'http://x',
+  PORT: 1,
+  BIND: '127.0.0.1',
+} as unknown as RunnerEnv;
 
 async function question(): Promise<string> {
   const [row] = await db

@@ -17,6 +17,7 @@ import open from 'open';
 import { CONFIG_FILE, readConfig } from '../lib/config.ts';
 import { LAUNCH_TTL_MINUTES, dashboardBaseUrl, dashboardEntry } from '../lib/dashboard-link.ts';
 import { installProof } from '../lib/install-proof.ts';
+import { installServerUrl } from '@nodal-agents/shared/own-server';
 
 export interface OpenOptions {
   print?: boolean;
@@ -43,7 +44,10 @@ export async function runOpen(opts: OpenOptions = {}): Promise<number> {
     );
     return 1;
   }
-  if (!(await dashboardAnswers(dashboardBaseUrl(config), config.workerSecret))) {
+  // The probe carries the secret: on the address the dashboard listens on,
+  // never on a name (@nodal-agents/shared/own-server). The address printed
+  // and opened below is the one a person uses.
+  if (!(await dashboardAnswers(installServerUrl(config, 'web'), config.workerSecret))) {
     console.error(
       chalk.red(
         `The dashboard does not answer at ${dashboardBaseUrl(config)}. Start Nodal with \`nodal-agents up\`.`,

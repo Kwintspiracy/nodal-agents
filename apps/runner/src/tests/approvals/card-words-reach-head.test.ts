@@ -147,6 +147,8 @@ const OPTIONS = ['The repo README', 'A new file in notes'];
 const env = {
   WORKER_SECRET: 'test-secret',
   APP_URL: 'http://localhost:3099',
+  PORT: 3099,
+  BIND: '127.0.0.1',
   NODALAI_APPROVAL_GRACE_MS: 0,
 } as unknown as RunnerEnv;
 
