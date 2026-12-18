@@ -46,6 +46,7 @@
 
 import { existsSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { placeThenJudge } from '@nodal-agents/shared/place-then-judge';
 import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
 
 /** Un lien que `hydrate-symlinks.js` recrée, tel que le manifeste l'écrit. */
@@ -359,15 +360,16 @@ export function hydrateSymlinks(
     // Relatif au dossier du lien : déplacer tout le paquet ne le casse pas.
     const pointsTo = relative(dirname(linkPath), join(packageDir, source));
     try {
-      ops.symlink(pointsTo, linkPath);
-      created.push(linkPath);
-    } catch (err) {
       // This runs before any start lock, in the package's folder, which every
       // Nodal instance on the machine shares: another start may have made the
       // same link a moment ago. The link being THERE, pointing where it must,
-      // is what is needed; any other link, or any other error, is a failure.
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST' && ops.readlink(linkPath) === pointsTo)
-        continue;
+      // is what is needed; any other link, or nothing, is a failure.
+      const outcome = placeThenJudge(
+        () => ops.symlink(pointsTo, linkPath),
+        () => ops.readlink(linkPath) === pointsTo,
+      );
+      if (outcome === 'placed') created.push(linkPath);
+    } catch (err) {
       failed.push({ path: linkPath, error: err instanceof Error ? err.message : String(err) });
     }
   }

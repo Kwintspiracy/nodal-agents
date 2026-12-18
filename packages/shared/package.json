@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./exclusive-create": "./src/exclusive-create.ts",
     "./owned-lock": "./src/owned-lock.ts",
+    "./place-then-judge": "./src/place-then-judge.ts",
     "./git-binary": "./src/git-binary.ts",
     "./nodal-home": "./src/nodal-home.ts",
     "./nodal-config": "./src/nodal-config.ts",

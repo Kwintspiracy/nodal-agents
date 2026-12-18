@@ -32,6 +32,7 @@ import {
   nodalHome,
   nodalHomeEntry,
 } from './nodal-home';
+import { placeThenJudge } from './place-then-judge';
 
 /** Le nom du dossier du registre, sous le dossier personnel de l'utilisateur. */
 const REGISTRY_DIR_NAME = '.nodalai-instances';
@@ -111,33 +112,35 @@ export function registerNodalInstance(
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
   now: Date = new Date(),
-  // La couture des tests : le renommage, seul geste où deux inscriptions de la
-  // même instance se rencontrent.
-  rename: (from: string, to: string) => void = renameSync,
 ): string {
   const record = nodalInstanceRecord(env, userHome, platform, now);
   const file = recordFile(record.home, userHome, platform);
   const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    mkdirSync(nodalInstancesDir(userHome, platform), { recursive: true });
-    writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-    rename(tmp, file);
-  } catch (err) {
-    // Nettoyage seulement : sous Linux, `force` n'avale pas ENOTDIR quand un
-    // FICHIER occupe la place du dossier, et c'est l'erreur d'origine qui compte.
+  const writeThenRename = (): void => {
     try {
-      rmSync(tmp, { force: true });
-    } catch {
-      /* rien à nettoyer */
+      mkdirSync(nodalInstancesDir(userHome, platform), { recursive: true });
+      writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+      renameSync(tmp, file);
+    } catch (err) {
+      // Nettoyage seulement : sous Linux, `force` n'avale pas ENOTDIR quand un
+      // FICHIER occupe la place du dossier, et c'est l'erreur d'origine qui compte.
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        /* rien à nettoyer */
+      }
+      throw err;
     }
+  };
+  try {
     // Deux processus de la MÊME instance s'inscrivent au même moment (deux
     // `up` lancés ensemble, mesuré sur la PR #1251) : sous Windows, renommer
     // sur un fichier qu'un autre renommage est en train de remplacer échoue
     // (EPERM). Ce que cette fonction promet, c'est que le registre porte
-    // l'entrée de cette instance ; relue, elle y est quand l'autre l'a écrite,
-    // et la promesse est tenue. Une entrée absente ou différente reste une
-    // erreur.
-    if (holdsEntry(file, record)) return file;
+    // l'entrée de cette instance : elle se juge sur le fichier relu. Une entrée
+    // absente ou différente reste une erreur.
+    placeThenJudge(writeThenRename, () => holdsEntry(file, record));
+  } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     throw new NodalInstancesError(
       `Cannot register this instance in ${nodalInstancesDir(userHome, platform)} (${why}). ` +

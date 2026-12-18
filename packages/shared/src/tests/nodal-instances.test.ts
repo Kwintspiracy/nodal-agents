@@ -2,7 +2,7 @@
 // relu tel quel, retiré par son instance, et jamais ignoré en silence.
 
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -90,52 +90,50 @@ describe('the instance registry', () => {
 
   // Two processes of the SAME instance register it at the same moment (two
   // `up` started together, measured on #1251): on Windows, a rename onto a
-  // file another rename is replacing fails with EPERM. The race is made
-  // certain here: the rename of this registration fails at the exact moment
-  // the other one has just written the file.
-  const eperm = () =>
-    Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+  // file another rename is replacing fails with EPERM. The rule is general: a
+  // registration whose own write fails is judged on the file read back
+  // (`placeThenJudge`). Its write is made to fail for real here, sequentially
+  // in this process: a directory sits where it stages its file
+  // (`<file>.<pid>.tmp`), so writing it fails whatever the platform.
+  const blockStaging = (file: string) => mkdirSync(`${file}.${process.pid}.tmp`);
 
-  it('the same instance registered by another process at the same moment: kept, not an error', () => {
+  it('the entry already in place when this registration’s own write fails: kept, not an error', () => {
     const b = join(user, 'nodal-b');
-    const file = registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW, () => {
-      registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW);
-      throw eperm();
-    });
+    // The other registration of the same instance, already done.
+    const file = registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW);
+    blockStaging(file);
+    expect(registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW)).toBe(file);
     expect(readNodalInstances(user)).toEqual([
       expect.objectContaining({
         home: b,
         entries: expect.objectContaining({ workspaces: join(b, 'workspaces') }),
       }),
     ]);
-    expect(existsSync(file)).toBe(true);
-    // No staging file left behind.
-    expect(readdirSync(nodalInstancesDir(user)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 
-  it('a failed rename with nobody else writing the entry stays an error', () => {
+  it('a failed write with nobody else writing the entry stays an error', () => {
     const b = join(user, 'nodal-b');
-    expect(() =>
-      registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW, () => {
-        throw eperm();
-      }),
-    ).toThrow(/Cannot register this instance.*EPERM/);
+    const file = registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW);
+    unregisterNodalInstance({ NODALAI_HOME: b }, user);
+    blockStaging(file);
+    expect(() => registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW)).toThrow(
+      /Cannot register this instance/,
+    );
     expect(readNodalInstances(user)).toEqual([]);
   });
 
-  it('a failed rename while the file holds OTHER entries for that folder stays an error', () => {
+  it('a failed write while the file holds OTHER entries for that folder stays an error', () => {
     const b = join(user, 'nodal-b');
-    expect(() =>
-      registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW, () => {
-        registerNodalInstance(
-          { NODALAI_HOME: b, NODALAI_CONFIG_PATH: join(user, 'elsewhere', 'config.json') },
-          user,
-          process.platform,
-          NOW,
-        );
-        throw eperm();
-      }),
-    ).toThrow(/Cannot register this instance/);
+    const file = registerNodalInstance(
+      { NODALAI_HOME: b, NODALAI_CONFIG_PATH: join(user, 'elsewhere', 'config.json') },
+      user,
+      process.platform,
+      NOW,
+    );
+    blockStaging(file);
+    expect(() => registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW)).toThrow(
+      /Cannot register this instance/,
+    );
   });
 
   it('says why it cannot register, instead of carrying on unregistered', () => {

@@ -375,6 +375,26 @@ describe('Nodal creates the library links itself @cap:installer-et-demarrer/mote
     });
   });
 
+  it('any refused link creation is judged on the link in place after, not on the error code', () => {
+    const eperm = () => {
+      throw Object.assign(new Error('EPERM: operation not permitted, symlink'), { code: 'EPERM' });
+    };
+    const result = hydrateSymlinks('/pkg', ENTRIES, {
+      exists: () => false,
+      symlink: eperm,
+      readlink: (p) => (p === join('/pkg', 'native/lib/libpq.so') ? 'libpq.so.5.18' : null),
+    });
+    expect(result).toEqual({
+      created: [],
+      failed: [
+        {
+          path: join('/pkg', 'native/lib/libpq.so.5'),
+          error: 'EPERM: operation not permitted, symlink',
+        },
+      ],
+    });
+  });
+
   it.runIf(process.platform !== 'win32')(
     'two starts hydrating the same package at the same moment both succeed (real links)',
     () => {
