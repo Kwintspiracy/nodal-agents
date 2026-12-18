@@ -18,6 +18,7 @@ import {
   scanForCompleteJobCallers,
   scanForTerminalSendOutsideOutbox,
   scanFilesForDeliverableTypeLiterals,
+  scanForFsWritesOutsideGuard,
 } from '../index';
 import { mkdtempSourceTree } from '../source-files';
 
@@ -152,6 +153,94 @@ describe('scanForMutatingSpawnOutsideIntent', () => {
     const v = scanForMutatingSpawnOutsideIntent({ srcDir: tree }, /binding\.run\(/);
     expect(v).toHaveLength(1);
     expect(v[0]?.file).toContain('other.ts');
+  });
+});
+
+describe('scanForFsWritesOutsideGuard (file tools write only through the .git guard)', () => {
+  let tree: string;
+
+  beforeAll(() => {
+    tree = mkdtempSourceTree('archi-fs-write-');
+    mkdirSync(join(tree, 'tests'), { recursive: true });
+    const files: Record<string, string> = {
+      // Every form that reaches a writer, one per file.
+      'named.ts': "import { readFile, writeFile } from 'node:fs/promises';\n",
+      'multiline.ts': "import {\n  stat,\n  rename,\n} from 'fs/promises';\n",
+      'sync.ts': "import { mkdirSync, statSync } from 'node:fs';\n",
+      'aliased.ts': "import { unlink as remove } from 'node:fs/promises';\n",
+      'promises-member.ts': "import { promises as fsp } from 'node:fs';\n",
+      'namespace.ts': "import * as fs from 'node:fs';\n",
+      'default.ts': "import fs from 'fs';\n",
+      'required.ts': "const fs = require('node:fs');\n",
+      'dynamic.ts': "const fsp = await import('node:fs/promises');\n",
+      // `open` is a writer WHATEVER the flag (Codex, #1252 pass 1): a computed
+      // flag, a joined path, or `FileHandle.writeFile` are out of sight of a
+      // scan of the call. Its import is what is refused.
+      'open-computed.ts':
+        "import { open } from 'node:fs/promises';\n" +
+        'const h = await open(join(root, name), flags);\nawait h.writeFile(data);\n',
+      'open-read-flag.ts':
+        "import { open, stat } from 'node:fs/promises';\nconst h = await open(target, 'r');\n",
+      'open-sync.ts': "import { openSync } from 'node:fs';\n",
+      'write-stream.ts': "import { createWriteStream } from 'node:fs';\n",
+      'reexport-star.ts': "export * from 'node:fs/promises';\n",
+      'reexport-named.ts': "export { writeFile as save } from 'fs/promises';\n",
+      // The whole module under another name, without an import (Codex, #1252
+      // pass 2): a default re-export, and the built-in obtained at runtime.
+      'reexport-default.ts': "export { default as fs } from 'node:fs';\n",
+      'builtin-module.ts':
+        "const fs = process.getBuiltinModule('fs');\nawait fs.promises.writeFile(p, d);\n",
+      'builtin-module-computed.ts': 'const m = process.getBuiltinModule(name);\n',
+      // What reads only: never reported.
+      'reader.ts':
+        "import { readFile, readlink, realpath, stat, lstat, opendir } from 'node:fs/promises';\n" +
+        "import { createReadStream } from 'node:fs';\n" +
+        "export { readFile } from 'node:fs/promises';\n",
+      'type-only.ts': "import type { WriteStream } from 'node:fs';\n",
+      'type-member.ts': "import { stat, type FileHandle } from 'node:fs/promises';\n",
+      // The host of the guarded writes, spared by skipFiles.
+      'guarded-fs.ts': "import { writeFile as fsWriteFile } from 'node:fs/promises';\n",
+      // A test file sets up its tree with direct writes: its right.
+      'setup.test.ts': "import { writeFile } from 'node:fs/promises';\n",
+      'tests/fixture.ts': "import { writeFile } from 'node:fs/promises';\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
+  });
+
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+
+  const names = (v: { file: string }[]) => v.map((x) => x.file.split(/[\\/]/).pop()).sort();
+
+  it('reports every form that reaches a writer, and nothing that only reads', () => {
+    const v = scanForFsWritesOutsideGuard({ srcDir: tree, skipFiles: ['guarded-fs.ts'] });
+    expect(names(v)).toEqual([
+      'aliased.ts',
+      'builtin-module-computed.ts',
+      'builtin-module.ts',
+      'default.ts',
+      'dynamic.ts',
+      'multiline.ts',
+      'named.ts',
+      'namespace.ts',
+      'open-computed.ts',
+      'open-read-flag.ts',
+      'open-sync.ts',
+      'promises-member.ts',
+      'reexport-default.ts',
+      'reexport-named.ts',
+      'reexport-star.ts',
+      'required.ts',
+      'sync.ts',
+      'write-stream.ts',
+    ]);
+    const multiline = v.find((x) => x.file.endsWith('multiline.ts'));
+    expect(multiline?.line).toBe(1);
+    expect(multiline?.rule).toBe('fs-write-import-outside-guard');
+  });
+
+  it('it is skipFiles that spares the host, not luck', () => {
+    const v = scanForFsWritesOutsideGuard({ srcDir: tree });
+    expect(names(v)).toContain('guarded-fs.ts');
   });
 });
 

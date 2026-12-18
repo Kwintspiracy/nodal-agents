@@ -19,7 +19,9 @@ import {
 } from '../../verification/written-file-type';
 import { fileDeliverableKey } from '../../verification/office-file-key';
 import {
-  resolveAndCheckPath,
+  resolveWritePath,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
   isProtectedWorkflowTemplate,
   WORKFLOW_TEMPLATE_PROTECTED_MESSAGE,
@@ -62,7 +64,7 @@ export type FileEditOutput =
       /** La clé du DOCUMENT édité, quand c'en est un — voir `file-write.ts`. */
       deliverable_key?: string;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOutput> = {
   name: 'file_edit',
@@ -91,6 +93,8 @@ export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOu
         })
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The file this call writes, judged before anyone is asked (#1252).
+  resolveWriteTargets: async (input, ctx) => [await resolveWritePath(ctx, input.path)],
   // The ONE file this edit is about to change — same contract, same reasons
   // as file_write's hook (declared target, resolved twice, empty on a
   // resolution failure that execute() will report properly).
@@ -101,7 +105,7 @@ export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOu
   resolveMutationTargets: async (input, ctx) => {
     let path: string;
     try {
-      path = await resolveAndCheckPath(ctx, input.path);
+      path = await resolveWritePath(ctx, input.path);
     } catch {
       return [];
     }
@@ -118,7 +122,7 @@ export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOu
   // never surface an approval prompt for a call that can never succeed.
   replacesSharedFile: async (input, ctx) => {
     try {
-      const path = await resolveAndCheckPath(ctx, input.path);
+      const path = await resolveWritePath(ctx, input.path);
       if (await isProtectedWorkflowTemplate(ctx, path)) return false;
     } catch {
       return false; // resolution failure — execute() will fail loud on it
@@ -127,7 +131,7 @@ export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOu
   },
   execute: async (input, ctx) => {
     try {
-      const path = await resolveAndCheckPath(ctx, input.path);
+      const path = await resolveWritePath(ctx, input.path);
       // P4 — shared canonical workflow templates are read-only to this tool.
       // See isProtectedWorkflowTemplate (workspace.ts) for the rationale.
       if (await isProtectedWorkflowTemplate(ctx, path)) {
@@ -199,7 +203,7 @@ export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOu
         ...(deliverableKey !== null ? { deliverable_key: deliverableKey } : {}),
       };
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') {
         return {

@@ -517,6 +517,44 @@ describe('receiveInboundFiles — never overwrites @cap:parler-par-canal-externe
     },
   );
 
+  // Revue Codex de #1252 (passe 1) : le nom vient de l'expéditeur, et `.git`
+  // passait tel quel. La règle des outils fichiers (`isGitDirectoryName`)
+  // s'applique : le fichier est écrit, avec ses octets, sous un nom qui n'est
+  // pas celui du dossier de git. `.gitignore` et `.github` gardent le leur.
+  it.each([
+    ['.git', '_.git'],
+    ['.GIT', '_.GIT'],
+    ['.git.', '_.git'],
+    ['.git ', '_.git'],
+    ['.gitignore', '.gitignore'],
+    ['.github', '.github'],
+  ])('a file named %j is written, with its bytes, as %j', async (name, written) => {
+    const [job] = await db
+      .insert(agentJobs)
+      .values({
+        entityId: seed.entityId,
+        agentId: seed.agentId,
+        channel: 'telegram',
+        task: 't',
+        chatId: '5',
+        status: 'pending',
+      })
+      .returning({ id: agentJobs.id });
+    const bytes = new Uint8Array(Buffer.from(`content of ${name}`));
+    const { outcomes } = await receiveInboundFiles({
+      db: db as unknown as RunnerDeps['db'],
+      jobId: job!.id,
+      entityId: seed.entityId,
+      channel: 'telegram',
+      text: 't',
+      files: [{ name, mediaType: null, size: bytes.byteLength, download: async () => bytes }],
+    });
+    const dir = join(telegramFolder(), job!.id);
+    expect(await readdir(dir)).toEqual([written]);
+    expect(new Uint8Array(await readFile(join(dir, written)))).toEqual(bytes);
+    expect(outcomes[0]).toMatchObject({ received: true, path: join(dir, written) });
+  });
+
   // CLOCK$ n'est dans aucune liste de Microsoft : il garde son nom, et son
   // écriture réelle (sur la CI Windows aussi) laisse bien le fichier et ses octets.
   it.each(['CLOCK$', 'clock$.txt', 'conin$x.txt'])(

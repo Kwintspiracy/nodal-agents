@@ -341,22 +341,22 @@ describe('un classement qui LÈVE au hook ne devient pas une écriture sans éta
   // L'autre moitié, et la raison pour laquelle la `catch` existe : un chemin
   // hors périmètre ne rend toujours aucune cible, sans lever. `execute` rend
   // alors l'erreur que l'agent peut lire, au lieu d'un code d'intention.
-  it('un chemin hors périmètre ne rend toujours aucune cible, et échoue à l’exécution', async () => {
+  it('un chemin hors périmètre ne rend toujours aucune cible, et l’appel est refusé avant tout', async () => {
     // Absolu et hors de tout dossier attaché : `resolveAndCheckPath` lève, et
     // c'est le seul cas que la `catch` du hook doit encore avaler.
-    const res = await executeTool(
-      fileWriteTool as never,
-      { path: join(root, 'dehors.md'), content: 'x' },
-      ctx(),
-      opts,
-    );
+    const input = { path: join(root, 'dehors.md'), content: 'x' };
+    expect(await fileWriteTool.resolveMutationTargets!(input as never, ctx())).toEqual([]);
 
-    // L'outil, lui, RÉPOND — et sa réponse est un échec déclaré, porteur du
-    // message que l'agent peut lire. Ce n'est pas un code d'intention.
-    expect(res.outcome).toBe('success');
-    const sortie = (res as { output?: { ok?: boolean; reason?: string } }).output;
-    expect(sortie?.ok).toBe(false);
-    expect(sortie?.reason ?? '').not.toContain('verification_intent_failed');
+    // Le seam le refuse AVANT l'approbation et l'intention (#1252) : la cible
+    // ne peut pas s'écrire. Le refus porte le code de la résolution et le
+    // message que l'agent peut lire ; ce n'est pas un code d'intention.
+    const res = await executeTool(fileWriteTool as never, input, ctx(), opts);
+    expect(res.outcome).toBe('error');
+    const erreur = res.outcome === 'error' ? res.error : '';
+    expect(erreur).toMatch(
+      /^path_traversal_blocked: .*does not reside in any configured workspace/,
+    );
+    expect(erreur).not.toContain('verification_intent_failed');
     expect(await etats()).toEqual([]);
   });
 });

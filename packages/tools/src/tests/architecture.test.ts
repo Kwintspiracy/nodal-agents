@@ -18,6 +18,7 @@ import {
   scanForMutatingSpawnOutsideIntent,
   formatViolations,
   scanForGitSpawnOutsideLauncher,
+  scanForFsWritesOutsideGuard,
 } from '@nodal-agents/test-kit';
 
 const SRC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -78,6 +79,33 @@ describe('architecture — le moteur shell est PUR', () => {
     for (const forbidden of ["from '../types'", '@nodal-agents/db', 'file-ops/workspace']) {
       expect(src.includes(forbidden), `shell-engine.ts importe ${forbidden}`).toBe(false);
     }
+  });
+});
+
+/**
+ * Les SEULS fichiers du paquet qui écrivent sur le disque sans passer par
+ * `guarded-fs.ts`, et pourquoi : aucun n'écrit un chemin qu'un agent fournit.
+ *
+ * - `builtin/file-ops/guarded-fs.ts` : les écritures gardées elles-mêmes.
+ * - `builtin/code-task/index.ts` : le fichier de mémoire du CLI de code, dans
+ *   un dossier temporaire que Nodal crée (`mkdtemp` sous le dossier temporaire
+ *   du système) et retire à la fin du tour.
+ * - `builtin/file-ops/workspace-list.ts` : la création du dossier partagé de
+ *   l'entité, à l'emplacement que Nodal calcule (`workspacesRoot`).
+ */
+const FS_WRITERS_OUTSIDE_GUARD = [
+  'builtin/file-ops/guarded-fs.ts',
+  'builtin/code-task/index.ts',
+  'builtin/file-ops/workspace-list.ts',
+] as const;
+
+describe('architecture — un outil n’écrit sur le disque que par le garde .git', () => {
+  it('src/ n’importe aucune fonction d’écriture de fs hors de guarded-fs.ts', () => {
+    const v = scanForFsWritesOutsideGuard({
+      srcDir: SRC_DIR,
+      skipFiles: FS_WRITERS_OUTSIDE_GUARD,
+    });
+    if (v.length > 0) expect.fail(formatViolations('Écriture hors du garde .git', v));
   });
 });
 
