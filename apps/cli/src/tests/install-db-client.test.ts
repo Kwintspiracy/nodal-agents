@@ -3,9 +3,9 @@
 // to the embedded-postgres package's default host, `localhost`.
 //
 // Why: Nodal does not hold [::1] of the database port (the table gives the
-// database no twin, and `up` does not require [::1] free for it). `localhost`
-// may resolve to ::1 first; a client opened by that name would hand the role's
-// password to whatever program listens on [::1] of that port.
+// database no twin, and `up` does not require [::1] free for it). A client
+// built without an address connects by the name `localhost`, which can resolve
+// to ::1 first, an address Nodal does not hold for the database.
 //
 // On real sockets, with the real package's client (no cluster is started):
 // another program listens on [::1] of the port, and a stand-in on 127.0.0.1;
