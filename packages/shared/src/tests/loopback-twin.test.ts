@@ -18,12 +18,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   addressStateOf,
   formatLoopbackAddress,
-  holdLoopbackTwins,
+  holdLoopbackTwin,
+  holdOwnLoopbackTwin,
+  LOOPBACK_TWIN_EXIT_CODES,
   LoopbackTwinError,
+  loopbackTwinExitReason,
   loopbackTwinOf,
-  parseLoopbackTwins,
   probeLoopbackAddress,
-  type LoopbackTwins,
+  type HeldLoopbackTwin,
   type LoopbackTwinSpec,
 } from '../loopback-twin';
 
@@ -55,12 +57,12 @@ async function nodalLikeServer(handler: Parameters<typeof createServer>[1]): Pro
 }
 
 async function hold(
-  specs: LoopbackTwinSpec[],
+  spec: LoopbackTwinSpec,
   lost: LoopbackTwinSpec[] = [],
-): Promise<LoopbackTwins> {
-  const twins = await holdLoopbackTwins(specs, { onLost: (spec) => lost.push(spec) });
-  cleanups.push(() => twins.close());
-  return twins;
+): Promise<HeldLoopbackTwin> {
+  const twin = await holdLoopbackTwin(spec, { onLost: (s) => lost.push(s) });
+  cleanups.push(() => twin.close());
+  return twin;
 }
 
 const twinOf = (port: number): LoopbackTwinSpec => ({ port, listen: '::1', target: '127.0.0.1' });
@@ -144,28 +146,41 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
   describe('the twin of a bind', () => {
     it('every IPv4 bind Nodal uses gets ::1, relayed to 127.0.0.1; never a wildcard', () => {
       for (const bind of ['127.0.0.1', '0.0.0.0']) {
-        expect(loopbackTwinOf(bind)).toEqual({ listen: '::1', target: '127.0.0.1' });
+        expect(loopbackTwinOf(bind, 3000)).toEqual({
+          port: 3000,
+          listen: '::1',
+          target: '127.0.0.1',
+        });
       }
-      expect(loopbackTwinOf('::1')).toEqual({ listen: '127.0.0.1', target: '::1' });
+      expect(loopbackTwinOf('::1', 3001)).toEqual({
+        port: 3001,
+        listen: '127.0.0.1',
+        target: '::1',
+      });
     });
 
     it('a bind that answers on both loopbacks, or on neither, needs no twin', () => {
-      expect(loopbackTwinOf('::')).toBeNull();
-      expect(loopbackTwinOf('192.168.1.20')).toBeNull();
+      for (const bind of ['::', '192.168.1.20', '', 'a-container-name', 'localhost']) {
+        expect(loopbackTwinOf(bind, 3000)).toBeNull();
+      }
     });
 
-    it('a twin listens on a loopback address only: a wildcard or a doubled address is refused', () => {
-      expect(parseLoopbackTwins(undefined)).toEqual([]);
-      expect(parseLoopbackTwins(JSON.stringify([twinOf(3000)]))).toEqual([twinOf(3000)]);
-      for (const bad of [
-        [{ port: 3000, listen: '::', target: '127.0.0.1' }],
-        [{ port: 3000, listen: '0.0.0.0', target: '127.0.0.1' }],
-        [{ port: 3000, listen: '127.0.0.1', target: '127.0.0.1' }],
-        [{ port: 0, listen: '::1', target: '127.0.0.1' }],
-      ]) {
-        expect(() => parseLoopbackTwins(JSON.stringify(bad))).toThrow();
+    it('a port no server listens on is refused, never read as "no twin"', () => {
+      for (const port of [0, -1, 65536, Number.NaN, 3000.5]) {
+        expect(() => loopbackTwinOf('127.0.0.1', port)).toThrow(/is not a port/);
       }
-      expect(() => parseLoopbackTwins('not json')).toThrow(/not JSON/);
+    });
+
+    it('the exit codes a launcher reads: distinct, none is a crash (1) nor a next dev restart (77)', () => {
+      const codes = Object.values(LOOPBACK_TWIN_EXIT_CODES);
+      expect(new Set(codes).size).toBe(codes.length);
+      expect(codes).not.toContain(1);
+      expect(codes).not.toContain(77);
+      expect(loopbackTwinExitReason(73)).toBe('LOOPBACK_TWIN_IN_USE');
+      expect(loopbackTwinExitReason(71)).toBe('LOOPBACK_TWIN_UNAVAILABLE');
+      expect(loopbackTwinExitReason(74)).toBe('LOOPBACK_TWIN_LOST');
+      expect(loopbackTwinExitReason(1)).toBeNull();
+      expect(loopbackTwinExitReason(null)).toBeNull();
     });
 
     it('addresses are written the way a URL writes them', () => {
@@ -183,7 +198,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
 
     it('through [::1], the same request gets the same answer and the same refusals as through 127.0.0.1', async () => {
       const { port } = await nodalLikeServer(door);
-      await hold([twinOf(port)]);
+      await hold(twinOf(port));
       const cases: Array<{
         method?: string;
         path?: string;
@@ -214,7 +229,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
 
     it('while the twin holds [::1], no other program can listen there', async () => {
       const { port } = await nodalLikeServer(door);
-      await hold([twinOf(port)]);
+      await hold(twinOf(port));
       expect(await anotherProgramCanListen('::1', port)).toBe('EADDRINUSE');
       expect((await probeLoopbackAddress('::1', port)).state).toBe('in_use');
     });
@@ -234,7 +249,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
           }
         }, 80);
       });
-      await hold([twinOf(port)]);
+      await hold(twinOf(port));
       const arrivals: Array<{ at: number; text: string }> = [];
       await new Promise<void>((resolve, reject) => {
         const req = request({ host: '::1', port, path: '/events', agent: false }, (res) => {
@@ -253,7 +268,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
 
     it('a large upload arrives whole', async () => {
       const { port } = await nodalLikeServer(door);
-      await hold([twinOf(port)]);
+      await hold(twinOf(port));
       const body = randomBytes(8 * 1024 * 1024);
       const reply = await send('::1', port, {
         method: 'POST',
@@ -268,7 +283,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
     it('a WebSocket opens through the twin and carries messages both ways', async () => {
       const { server, port } = await nodalLikeServer((_q, r) => r.end());
       acceptWebSockets(server);
-      await hold([twinOf(port)]);
+      await hold(twinOf(port));
       const ws = new WebSocket(`ws://[::1]:${port}/_next/webpack-hmr`);
       const received: string[] = [];
       await new Promise<void>((resolve, reject) => {
@@ -285,7 +300,6 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
     });
 
     it('an address already in use: the twin does not start, says which, and leaves nothing listening', async () => {
-      const a = await nodalLikeServer(door);
       const b = await nodalLikeServer(door);
       const squatter = createNetServer();
       await new Promise<void>((r) =>
@@ -293,22 +307,23 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       );
       cleanups.push(() => closeServer(squatter));
 
-      const err = await holdLoopbackTwins([twinOf(a.port), twinOf(b.port)], {
-        onLost: () => {},
-      }).catch((e: unknown) => e);
+      const err = await holdLoopbackTwin(twinOf(b.port), { onLost: () => {} }).catch(
+        (e: unknown) => e,
+      );
       expect(err).toBeInstanceOf(LoopbackTwinError);
       expect(err).toMatchObject({ code: 'LOOPBACK_TWIN_IN_USE', spec: twinOf(b.port) });
       expect((err as Error).message).toBe(`[::1]:${b.port} is already in use by another program`);
-      // The twin of the first port, already listening, was closed again.
-      expect((await probeLoopbackAddress('::1', a.port)).state).toBe('free');
+      await closeServer(squatter);
+      // Nothing of the twin was left behind: the address is free once the squatter is gone.
+      expect((await probeLoopbackAddress('::1', b.port)).state).toBe('free');
     });
 
-    it('closing the twins frees [::1] at once, an open stream included', async () => {
+    it('closing the twin frees [::1] at once, an open stream included', async () => {
       const { port } = await nodalLikeServer((_req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         res.write('data: open\n\n'); // and never ends
       });
-      const twins = await hold([twinOf(port)]);
+      const twin = await hold(twinOf(port));
       await new Promise<void>((resolve) => {
         const req = request({ host: '::1', port, agent: false }, (res) =>
           res.once('data', () => resolve()),
@@ -316,7 +331,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
         req.on('error', () => {});
         req.end();
       });
-      await twins.close();
+      await twin.close();
       expect((await probeLoopbackAddress('::1', port)).state).toBe('free');
       expect(await anotherProgramCanListen('::1', port)).toBe('listening');
     });
@@ -324,25 +339,109 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
     it('a twin that stops listening on its own is reported; one stopped by close() is not', async () => {
       const { port } = await nodalLikeServer(door);
       const lost: LoopbackTwinSpec[] = [];
-      const twins = await hold([twinOf(port)], lost);
-      const server = twins.twins[0]?.server;
-      expect(twins.twins[0]?.state).toBe('held');
-      server?.emit('error', Object.assign(new Error('boom'), { code: 'EBADF' }));
+      const twin = await hold(twinOf(port), lost);
+      expect(twin.state).toBe('held');
+      twin.server?.emit('error', Object.assign(new Error('boom'), { code: 'EBADF' }));
       expect(lost).toEqual([twinOf(port)]);
 
       const other = await nodalLikeServer(door);
       const quiet: LoopbackTwinSpec[] = [];
-      const t2 = await holdLoopbackTwins([twinOf(other.port)], { onLost: (s) => quiet.push(s) });
+      const t2 = await holdLoopbackTwin(twinOf(other.port), { onLost: (s) => quiet.push(s) });
       await t2.close();
       expect(quiet).toEqual([]);
     });
 
     it('when its server is down, the twin drops the connection and keeps holding the address', async () => {
       const { server, port } = await nodalLikeServer(door);
-      await hold([twinOf(port)]);
+      await hold(twinOf(port));
       await closeServer(server);
       await expect(send('::1', port)).rejects.toBeTruthy();
       expect(await anotherProgramCanListen('::1', port)).toBe('EADDRINUSE');
+    });
+  });
+
+  describe.skipIf(!V6)(`a server holds the twin of its own port${needsV6}`, () => {
+    /** A server's start, watched: what it logs, and the code it would exit with. */
+    function watchedStart(): {
+      deps: { exit: (c: number) => void; log: Pick<Console, 'warn' | 'error'> };
+      exits: number[];
+      lines: string[];
+    } {
+      const exits: number[] = [];
+      const lines: string[] = [];
+      return {
+        exits,
+        lines,
+        deps: {
+          exit: (c) => exits.push(c),
+          log: { warn: (m: string) => lines.push(m), error: (m: string) => lines.push(m) },
+        },
+      };
+    }
+
+    it('its bind is 127.0.0.1: [::1] of its port is held, relayed to it, and said', async () => {
+      const { port } = await nodalLikeServer(door);
+      const w = watchedStart();
+      const twin = await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, w.deps);
+      cleanups.push(async () => twin?.close());
+      expect(twin?.state).toBe('held');
+      expect(w.lines).toEqual([`[loopback-twin] web held [::1]:${port} -> 127.0.0.1:${port}`]);
+      expect(w.exits).toEqual([]);
+      expect((await send('::1', port)).status).toBe(401);
+      expect(await anotherProgramCanListen('::1', port)).toBe('EADDRINUSE');
+    });
+
+    it('asked again in the same process (a start hook loaded twice): the same twin, one listener', async () => {
+      const { port } = await nodalLikeServer(door);
+      const w = watchedStart();
+      const first = await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, w.deps);
+      cleanups.push(async () => first?.close());
+      const again = await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, w.deps);
+      expect(again).toBe(first);
+      expect(w.exits).toEqual([]);
+      expect(w.lines).toHaveLength(1);
+      // Closed on purpose, it is no longer held: a later start holds it anew.
+      await first?.close();
+      expect((await probeLoopbackAddress('::1', port)).state).toBe('free');
+      const later = await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, w.deps);
+      cleanups.push(async () => later?.close());
+      expect(later?.state).toBe('held');
+      expect(later).not.toBe(first);
+    });
+
+    it('another program on [::1]: the server exits LOOPBACK_TWIN_IN_USE, the log names the address', async () => {
+      const { port } = await nodalLikeServer(door);
+      const squatter = createNetServer();
+      await new Promise<void>((r) => squatter.listen({ host: '::1', port, ipv6Only: true }, r));
+      cleanups.push(() => closeServer(squatter));
+      const w = watchedStart();
+      const twin = await holdOwnLoopbackTwin({ name: 'runner', port, bind: '127.0.0.1' }, w.deps);
+      expect(twin).toBeNull();
+      expect(w.exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE]);
+      expect(w.lines).toEqual([
+        `[loopback-twin] runner LOOPBACK_TWIN_IN_USE [::1]:${port}; runner does not start`,
+      ]);
+    });
+
+    it('a twin lost once held ends the server with LOOPBACK_TWIN_LOST', async () => {
+      const { port } = await nodalLikeServer(door);
+      const w = watchedStart();
+      const twin = await holdOwnLoopbackTwin({ name: 'web', port, bind: '0.0.0.0' }, w.deps);
+      cleanups.push(async () => twin?.close());
+      twin?.server?.emit('error', Object.assign(new Error('gone'), { code: 'EBADF' }));
+      expect(w.exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_LOST]);
+      expect(w.lines.at(-1)).toBe(
+        `[loopback-twin] web LOOPBACK_TWIN_LOST [::1]:${port} (EBADF); web stops`,
+      );
+    });
+
+    it('a bind that already answers on both loopbacks: no twin, said, the server goes on', async () => {
+      const w = watchedStart();
+      expect(await holdOwnLoopbackTwin({ name: 'web', port: 3000, bind: '::' }, w.deps)).toBeNull();
+      expect(w.exits).toEqual([]);
+      expect(w.lines).toEqual([
+        '[loopback-twin] web none: bind "::" answers on both loopback addresses or on neither',
+      ]);
     });
   });
 });

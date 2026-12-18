@@ -90,21 +90,23 @@ describe('buildEnvForRunner', () => {
 
 // ── buildEnvForWeb ────────────────────────────────────────────────────────────
 
-describe('the loopback twins the runner holds @cap:installer-et-demarrer/moteur', () => {
+describe('each server is told its own port and bind, from which it holds its loopback twin @cap:installer-et-demarrer/moteur', () => {
   // Every port a browser reaches by `localhost` is held on both loopback
-  // addresses: the dashboard's and the runner's, in every bind mode, by a twin
-  // on ::1 that relays to 127.0.0.1. Never a wildcard: the LAN mode's exposure
-  // stays what it was (0.0.0.0, IPv4).
-  for (const bind of ['loopback', 'lan'] as const) {
-    it(`${bind}: both browser ports, on ::1, relayed to 127.0.0.1`, () => {
-      const env = buildEnvForRunner(
-        { ...BASE_CONFIG, bind, ports: { web: 4100, runner: 4101, postgres: 4102 } },
-        DB_URL,
-      );
-      expect(JSON.parse(env['LOOPBACK_TWINS'] ?? 'null')).toEqual([
-        { port: 4100, listen: '::1', target: '127.0.0.1' },
-        { port: 4101, listen: '::1', target: '127.0.0.1' },
-      ]);
+  // addresses, by the server itself (packages/shared/src/loopback-twin.ts): it
+  // derives its twin from the port and the address it listens on, so those two
+  // are all the launcher hands it. No list of twins travels between processes.
+  for (const [bind, address] of [
+    ['loopback', '127.0.0.1'],
+    ['lan', '0.0.0.0'],
+  ] as const) {
+    it(`${bind}: the runner gets PORT and BIND, the dashboard PORT and HOSTNAME, both ${address}`, () => {
+      const config = { ...BASE_CONFIG, bind, ports: { web: 4100, runner: 4101, postgres: 4102 } };
+      const runner = buildEnvForRunner(config, DB_URL);
+      const web = buildEnvForWeb(config, DB_URL);
+      expect([runner['PORT'], runner['BIND']]).toEqual(['4101', address]);
+      expect([web['PORT'], web['HOSTNAME']]).toEqual(['4100', address]);
+      expect(runner['LOOPBACK_TWINS']).toBeUndefined();
+      expect(web['LOOPBACK_TWINS']).toBeUndefined();
     });
   }
 });

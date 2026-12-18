@@ -87,7 +87,7 @@ import { closeAllJobProcessScopes, getSandboxStatus } from '@nodal-agents/sandbo
 import { closeAllRenderers } from '@nodal-agents/page-render';
 import { startJobProcessSweep } from './job/process-scopes.ts';
 import { createAdmission } from './lib/admission.ts';
-import { startLoopbackTwins } from './lib/loopback-twins.ts';
+import { holdRunnerLoopbackTwin } from './lib/loopback-twins.ts';
 import './lib/runner-auth-context.ts';
 import type { RunnerDeps } from './deps.ts';
 
@@ -300,12 +300,12 @@ async function main(): Promise<void> {
         'Start it with `nodal-agents up`, which sets it from config.json.',
     );
   }
-  // The other loopback address of every port a browser reaches by `localhost`
-  // (lib/loopback-twins.ts), held FIRST: before anything slow, and before this
-  // runner listens, so a start is never healthy with that address left to
-  // another program. A twin that cannot be held, or is lost later, ends the
-  // process; the launcher says why.
-  await startLoopbackTwins(runnerEnv.LOOPBACK_TWINS ?? [], {
+  // The other loopback address of the runner's port (lib/loopback-twins.ts),
+  // derived from the PORT and BIND it listens on, held FIRST: before anything
+  // slow, and before this runner listens, so a start is never healthy with
+  // that address left to another program. A twin that cannot be held, or is
+  // lost later, ends the process with a code the launcher reads.
+  await holdRunnerLoopbackTwin(runnerEnv, {
     exit: (code) => process.exit(code),
     log: console,
   });

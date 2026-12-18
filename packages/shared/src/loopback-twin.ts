@@ -30,11 +30,15 @@
 // A twin that stops listening once held is reported to `onLost`: the caller
 // decides, it is never silent.
 //
+// WHO HOLDS IT: each server, the twin of its own port, in its own process
+// (`holdOwnLoopbackTwin`): the runner in its entry point, the dashboard in its
+// Next instrumentation hook. As long as a server serves its port on one
+// loopback address, the other one is held; the two fall together.
+//
 // `node:net` only: exposed by the `@nodal-agents/shared/loopback-twin`
 // subpath, never by the index, which client components import.
 
 import { connect, createServer, isIP, type Server, type Socket } from 'node:net';
-import { z } from 'zod';
 
 /** The two loopback addresses. */
 export const LOOPBACK_V4 = '127.0.0.1';
@@ -84,52 +88,32 @@ export function probeLoopbackAddress(address: string, port: number): Promise<Loo
   });
 }
 
-/**
- * The twin a server bound on `bind` needs: the loopback address it does not
- * answer on, and the one it does. `null` when the bind already answers on
- * both (`::`, a dual-stack socket) or on neither (an address of a network
- * interface: `localhost` reaches it under no address, so there is nothing to
- * double). Never a wildcard: a twin listens on a loopback address only, so it
- * never opens anything to the network.
- */
-export function loopbackTwinOf(
-  bind: string,
-): { listen: LoopbackAddress; target: LoopbackAddress } | null {
-  if (bind === '127.0.0.1' || bind === '0.0.0.0') {
-    return { listen: LOOPBACK_V6, target: LOOPBACK_V4 };
-  }
-  if (bind === '::1') return { listen: LOOPBACK_V4, target: LOOPBACK_V6 };
-  return null;
+/** One twin: listen on `listen`:`port`, relay to `target`:`port`. */
+export interface LoopbackTwinSpec {
+  readonly port: number;
+  readonly listen: LoopbackAddress;
+  readonly target: LoopbackAddress;
 }
 
-/** One twin: listen on `listen`:`port`, relay to `target`:`port`. */
-export const LoopbackTwinSpecSchema = z
-  .object({
-    port: z.number().int().min(1).max(65535),
-    listen: z.enum([LOOPBACK_V4, LOOPBACK_V6]),
-    target: z.enum([LOOPBACK_V4, LOOPBACK_V6]),
-  })
-  .refine((s) => s.listen !== s.target, {
-    message: 'a twin listens on the loopback address its server does not use',
-  });
-export type LoopbackTwinSpec = z.infer<typeof LoopbackTwinSpecSchema>;
-
-export const LoopbackTwinSpecsSchema = z.array(LoopbackTwinSpecSchema);
-
 /**
- * The twins a launcher hands to the process that holds them, as one
- * environment variable. Absent: no twin. Present and unreadable: refused,
- * loudly, rather than read as "no twin".
+ * The twin a server listening on `bind`:`port` needs: the loopback address it
+ * does not answer on, relayed to the one it does. `null` when the bind already
+ * answers on both (`::`, a dual-stack socket) or on neither (an address of a
+ * network interface, or no address at all: `localhost` reaches it under no
+ * loopback address, so there is nothing to double). Never a wildcard: a twin
+ * listens on a loopback address only, so it never opens anything to the
+ * network. A port no server can listen on is refused, loudly.
  */
-export function parseLoopbackTwins(raw: string | undefined): LoopbackTwinSpec[] {
-  if (raw === undefined || raw === '') return [];
-  let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    throw new Error('LOOPBACK_TWINS is not JSON');
+export function loopbackTwinOf(bind: string, port: number): LoopbackTwinSpec | null {
+  let pair: { listen: LoopbackAddress; target: LoopbackAddress } | null = null;
+  if (bind === '127.0.0.1' || bind === '0.0.0.0')
+    pair = { listen: LOOPBACK_V6, target: LOOPBACK_V4 };
+  else if (bind === '::1') pair = { listen: LOOPBACK_V4, target: LOOPBACK_V6 };
+  if (pair === null) return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${String(port)} is not a port a server listens on; no loopback twin for it.`);
   }
-  return LoopbackTwinSpecsSchema.parse(json);
+  return { port, ...pair };
 }
 
 /** `[::1]:3000` / `127.0.0.1:3000`, the way a URL writes it. */
@@ -160,17 +144,7 @@ export interface HeldLoopbackTwin {
   readonly spec: LoopbackTwinSpec;
   readonly state: 'held' | 'absent';
   readonly server: Server | null;
-}
-
-/** A listening twin and the relayed sockets it carries, so a stop reaches them. */
-interface TwinListener {
-  readonly twin: HeldLoopbackTwin;
-  readonly sockets: Set<Socket>;
-}
-
-export interface LoopbackTwins {
-  readonly twins: readonly HeldLoopbackTwin[];
-  /** Stops every twin; resolves once none listens. Idempotent. */
+  /** Stops the twin and the connections it relays; resolves once it no longer listens. Idempotent. */
   close(): Promise<void>;
 }
 
@@ -199,76 +173,167 @@ function relay(inbound: Socket, spec: LoopbackTwinSpec, sockets: Set<Socket>): v
   outbound.on('error', abort);
 }
 
-function listenTwin(spec: LoopbackTwinSpec): Promise<TwinListener> {
+/**
+ * Hold one twin. Resolves once it listens (`held`) or once its address proved
+ * absent; rejects with a `LoopbackTwinError` when the address is taken or
+ * refused, nothing left listening.
+ *
+ * `onLost` is called once if the twin stops listening on its own (an error on
+ * the listening socket, a close nobody asked for). The relay it carried is gone
+ * at that point, and the address with it: the caller says so and acts.
+ */
+export function holdLoopbackTwin(
+  spec: LoopbackTwinSpec,
+  opts: { onLost: (spec: LoopbackTwinSpec, cause: Error) => void },
+): Promise<HeldLoopbackTwin> {
   return new Promise((resolve, reject) => {
     const sockets = new Set<Socket>();
     const server = createServer({ allowHalfOpen: true }, (socket) => relay(socket, spec, sockets));
-    const onError = (err: NodeJS.ErrnoException): void => {
+    let closing = false;
+    let lost = false;
+    // A stop closes the listening socket AND the connections it relays: a
+    // server's `close` alone waits for every connection to end, and a stream
+    // (an agent's events, a dev server's reload socket) never does.
+    const close = (): Promise<void> =>
+      new Promise<void>((done) => {
+        closing = true;
+        if (!server.listening) return done();
+        server.close(() => done());
+        for (const s of sockets) s.destroy();
+      });
+    const onStartError = (err: NodeJS.ErrnoException): void => {
       const reading = addressStateOf(err.code);
       if (reading.state === 'absent') {
-        resolve({ twin: { spec, state: 'absent', server: null }, sockets });
+        resolve({ spec, state: 'absent', server: null, close: async () => {} });
       } else if (reading.state === 'free') {
         reject(err);
       } else {
         reject(new LoopbackTwinError(spec, reading));
       }
     };
-    server.once('error', onError);
+    server.once('error', onStartError);
     server.listen(listenOptions(spec.listen, spec.port), () => {
-      server.off('error', onError);
-      resolve({ twin: { spec, state: 'held', server }, sockets });
+      server.off('error', onStartError);
+      const lose = (cause: Error): void => {
+        if (closing || lost) return;
+        lost = true;
+        opts.onLost(spec, cause);
+      };
+      server.on('error', (err) => lose(err));
+      server.on('close', () => lose(new Error('the twin stopped listening')));
+      resolve({ spec, state: 'held', server, close });
     });
   });
 }
 
 /**
- * Hold every twin, or none: when one cannot start, those already listening are
- * closed and the error says which address and why.
- *
- * `onLost` is called once per twin that stops listening on its own (an error on
- * the listening socket, a close nobody asked for). The relay it carried is gone
- * at that point, and the address with it: the caller says so and acts.
+ * How a server that cannot keep its twin ends, read by its launcher (the CLI's
+ * `up`). None is 1 (any crash) nor 77 (the code a `next dev` worker exits with
+ * to be restarted).
  */
-export async function holdLoopbackTwins(
-  specs: readonly LoopbackTwinSpec[],
-  opts: { onLost: (spec: LoopbackTwinSpec, cause: Error) => void },
-): Promise<LoopbackTwins> {
-  const held: TwinListener[] = [];
-  let closing = false;
-  // A stop closes the listening sockets AND the connections they relay: a
-  // server's `close` alone waits for every connection to end, and a stream
-  // (an agent's events, a dev server's reload socket) never does.
-  const closeAll = async (): Promise<void> => {
-    closing = true;
-    await Promise.all(
-      held.map(
-        ({ twin, sockets }) =>
-          new Promise<void>((resolve) => {
-            const server = twin.server;
-            if (server === null || !server.listening) return resolve();
-            server.close(() => resolve());
-            for (const s of sockets) s.destroy();
-          }),
-      ),
+export const LOOPBACK_TWIN_EXIT_CODES = {
+  LOOPBACK_TWIN_IN_USE: 73,
+  LOOPBACK_TWIN_UNAVAILABLE: 71,
+  LOOPBACK_TWIN_LOST: 74,
+} as const;
+export type LoopbackTwinExitReason = keyof typeof LOOPBACK_TWIN_EXIT_CODES;
+
+/** The reason an exit code stands for, when it is one of the above. */
+export function loopbackTwinExitReason(
+  code: number | null | undefined,
+): LoopbackTwinExitReason | null {
+  for (const [reason, value] of Object.entries(LOOPBACK_TWIN_EXIT_CODES)) {
+    if (value === code) return reason as LoopbackTwinExitReason;
+  }
+  return null;
+}
+
+export interface OwnLoopbackTwinDeps {
+  /** Ends the process. Injected so a test can watch it instead of dying. */
+  exit: (code: number) => void;
+  log: Pick<Console, 'warn' | 'error'>;
+}
+
+/** The twins this process holds, by address: one per port, whatever calls ask for it. */
+const HELD_KEY = Symbol.for('@nodal-agents/shared/loopback-twin:held');
+function heldInThisProcess(): Map<string, Promise<HeldLoopbackTwin | null>> {
+  const g = globalThis as { [HELD_KEY]?: Map<string, Promise<HeldLoopbackTwin | null>> };
+  g[HELD_KEY] ??= new Map();
+  return g[HELD_KEY];
+}
+
+/**
+ * What every Nodal server calls as it starts: hold the twin of ITS OWN port,
+ * the one its bind leaves to others, or end the process. The twin lives in the
+ * server's process, so the two fall together: a server that stops frees both
+ * addresses, and a twin that cannot listen, or stops listening, ends the server.
+ *
+ *   held / absent  written to the log, and the server goes on;
+ *   in use        the process exits LOOPBACK_TWIN_IN_USE: the server does not
+ *                 serve while another program answers there in its name;
+ *   unavailable   exits LOOPBACK_TWIN_UNAVAILABLE;
+ *   lost later    exits LOOPBACK_TWIN_LOST.
+ * Machine words only: the launcher is what speaks to a person.
+ *
+ * Called twice in one process for the same address (a framework that loads its
+ * start hook again), it hands back the twin already held: one listener per
+ * address, never a second one refused by the first.
+ */
+export function holdOwnLoopbackTwin(
+  server: { readonly name: string; readonly port: number; readonly bind: string },
+  deps: OwnLoopbackTwinDeps,
+): Promise<HeldLoopbackTwin | null> {
+  const spec = loopbackTwinOf(server.bind, server.port);
+  if (spec === null) {
+    deps.log.warn(
+      `[loopback-twin] ${server.name} none: bind "${server.bind}" answers on both loopback addresses or on neither`,
     );
-  };
-  try {
-    for (const spec of specs) held.push(await listenTwin(spec));
-  } catch (err) {
-    await closeAll();
-    throw err;
+    return Promise.resolve(null);
   }
-  for (const { twin } of held) {
-    const server = twin.server;
-    if (server === null) continue;
-    let lost = false;
-    const lose = (cause: Error): void => {
-      if (closing || lost) return;
-      lost = true;
-      opts.onLost(twin.spec, cause);
-    };
-    server.on('error', (err) => lose(err));
-    server.on('close', () => lose(new Error('the twin stopped listening')));
-  }
-  return { twins: held.map((h) => h.twin), close: closeAll };
+  const key = formatLoopbackAddress(spec.listen, spec.port);
+  const known = heldInThisProcess().get(key);
+  if (known !== undefined) return known;
+  const where = key;
+  const target = formatLoopbackAddress(spec.target, spec.port);
+  const attempt = holdLoopbackTwin(spec, {
+    onLost: (_spec, cause) => {
+      heldInThisProcess().delete(key);
+      const code = (cause as NodeJS.ErrnoException).code ?? 'closed';
+      deps.log.error(
+        `[loopback-twin] ${server.name} LOOPBACK_TWIN_LOST ${where} (${code}); ${server.name} stops`,
+      );
+      deps.exit(LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_LOST);
+    },
+  }).then(
+    (twin) => {
+      deps.log.warn(
+        twin.state === 'held'
+          ? `[loopback-twin] ${server.name} held ${where} -> ${target}`
+          : `[loopback-twin] ${server.name} absent ${where}: this machine has no such address`,
+      );
+      // A twin closed on purpose is no longer this process's: a later call holds it anew.
+      return {
+        ...twin,
+        close: async () => {
+          heldInThisProcess().delete(key);
+          await twin.close();
+        },
+      };
+    },
+    (err: unknown) => {
+      heldInThisProcess().delete(key);
+      if (err instanceof LoopbackTwinError) {
+        deps.log.error(
+          `[loopback-twin] ${server.name} ${err.code} ${where}; ${server.name} does not start`,
+        );
+        deps.exit(LOOPBACK_TWIN_EXIT_CODES[err.code]);
+      } else {
+        deps.log.error(`[loopback-twin] ${server.name} could not hold ${where}:`, err);
+        deps.exit(LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_UNAVAILABLE);
+      }
+      return null;
+    },
+  );
+  heldInThisProcess().set(key, attempt);
+  return attempt;
 }

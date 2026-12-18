@@ -1,6 +1,10 @@
 // processes.ts — spawn runner and web as child processes
 
 import { execa, type Options, type ResultPromise } from 'execa';
+import {
+  loopbackTwinExitReason,
+  type LoopbackTwinExitReason,
+} from '@nodal-agents/shared/loopback-twin';
 import { createWriteStream, openSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'node:url';
@@ -1038,7 +1042,8 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
     // and `next start` ignore HOSTNAME (only the standalone server above reads
     // it) and otherwise listen on every address of both families, whatever
     // `bind` says. With -H they listen where the published package does, and
-    // the runner's loopback twin holds the other loopback address.
+    // the dashboard holds the other loopback address of its port itself
+    // (apps/web/src/instrumentation.ts), from the same HOSTNAME.
     const hostname = env['HOSTNAME'];
     if (hostname === undefined || hostname === '') {
       throw new Error('spawnWeb: HOSTNAME is not set; the dashboard would listen everywhere.');
@@ -1080,14 +1085,29 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
   return child;
 }
 
+/** What a server's exit code says when it is one of the loopback twin's (packages/shared). */
+const TWIN_EXIT_MEANING: Record<LoopbackTwinExitReason, string> = {
+  LOOPBACK_TWIN_IN_USE: 'another program listens on the other loopback address of its port',
+  LOOPBACK_TWIN_UNAVAILABLE: 'the other loopback address of its port cannot be listened on',
+  LOOPBACK_TWIN_LOST: 'it lost the other loopback address of its port',
+};
+
 /** A service exited while `up` was still waiting for it to be healthy. */
 export class ServiceExitedError extends Error {
+  /** The loopback twin's reason, when the exit code is one of its codes. */
+  readonly twinReason: LoopbackTwinExitReason | null;
   constructor(
     readonly service: 'runner' | 'web',
     readonly exitCode: number | null,
   ) {
-    super(`${service} exited during the start (exit code ${exitCode ?? 'none'})`);
+    const twinReason = loopbackTwinExitReason(exitCode);
+    super(
+      twinReason === null
+        ? `${service} exited during the start (exit code ${exitCode ?? 'none'})`
+        : `${service} exited during the start: ${TWIN_EXIT_MEANING[twinReason]} (${twinReason}, exit code ${exitCode})`,
+    );
     this.name = 'ServiceExitedError';
+    this.twinReason = twinReason;
   }
 }
 

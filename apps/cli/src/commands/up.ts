@@ -44,11 +44,11 @@ import {
   findFreePort,
   pidListeningOnPort,
   listenersOnPort,
-  pidHoldingAddress,
+  portConflictRefusal,
   formatPortRotation,
   type PortRotation,
 } from '../lib/ports.ts';
-import { loopbackVerdict, readLoopbackTwins } from '../lib/loopback.ts';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
 import {
@@ -389,10 +389,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // printed thirteen lines claiming :25450 for processes listening elsewhere or
   // on nothing at all (issue #97).
   //
-  // EVERY listener of the port, with its address, not only the first one:
-  // Nodal holds both loopback addresses of the ports a browser reaches
-  // (lib/loopback.ts), so a port can be ours on 127.0.0.1 and somebody else's
-  // on ::1, and the second one is the one that matters.
+  // EVERY listener of the port, with its address, not only the first one: a
+  // port is free only when it is free on both loopback addresses (lib/loopback.ts),
+  // so a port can be ours on 127.0.0.1 and somebody else's on ::1, and the
+  // second one is the one that matters.
   const listeners: Array<{ name: string; port: number; pid: number; address: string }> = [];
   for (const [name, port] of [
     ['web', config.ports.web],
@@ -425,24 +425,14 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // our configured port proves nothing: another install can sit there, and
     // killing it is exactly the incident of 2026-09-14.
     const ours = name === 'postgres' ? isOurPostmasterPid(pid) : ourPids.has(pid);
-    // One process is one orphan, whatever number of addresses it holds: the
-    // runner holds its own port and the other loopback address of the web's.
+    // One process is one orphan, whatever number of addresses it holds: each
+    // server holds its port on both loopback addresses.
     if (ours && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
     else if (!ours) strangers.push({ name, port, pid, address });
   }
 
   if (strangers.length > 0) {
-    const lines = strangers
-      .map(
-        (s) =>
-          `  - ${s.address}:${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`,
-      )
-      .join('\n');
-    throw new Error(
-      `Port conflict with a process that is not ours:\n${lines}\n\n` +
-        `  Nodal-Agents will not kill a process it did not start — it could be your own\n` +
-        `  work. Stop it yourself, or change the port in ${CONFIG_FILE}.`,
-    );
+    throw new Error(portConflictRefusal(strangers, CONFIG_FILE));
   }
 
   // Postgres gets a SECOND probe, by DATA DIR. A port scan only sees a process
@@ -742,23 +732,12 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // not bindable, rotate to a free one nearby and persist so the next boot
   // uses the working port directly.
 
-  // ── 1.6a The other loopback address of the browser ports ─────────────────
-  // Nodal holds both loopback addresses of the ports a browser reaches by
-  // `localhost` (lib/loopback.ts): the runner holds the other one with a twin.
-  // Read HERE, after the orphans of an earlier run are gone and before any
-  // port moves: another program on that address refuses the start (moving the
-  // port would leave it where the browser's saved addresses still lead), and
-  // an absent IPv6 loopback is said, once.
-  const twinVerdict = loopbackVerdict(
-    await readLoopbackTwins(config, { holderOf: pidHoldingAddress }),
-    CONFIG_FILE,
-  );
-  if (twinVerdict.refusal !== null) {
-    logLauncherEvent('loopback', 'refused: the other loopback address is held');
-    throw new Error(twinVerdict.refusal);
-  }
-  if (twinVerdict.notice !== null) {
-    console.log(chalk.gray(`  ${twinVerdict.notice}`));
+  // ── 1.6a A machine without an IPv6 loopback ──────────────────────────────
+  // Each server holds its port on both loopback addresses (lib/loopback.ts).
+  // Where nobody can listen on ::1 there is nothing to hold: said once.
+  const v6Notice = await ipv6LoopbackNotice();
+  if (v6Notice !== null) {
+    console.log(chalk.gray(`  ${v6Notice}`));
     logLauncherEvent('loopback', 'ipv6 loopback absent');
   }
 
@@ -1090,7 +1069,8 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   ticker.unref?.();
 
   // A service that exits while we wait is said at once, not after the budget:
-  // the runner ends its boot when it cannot hold a loopback twin.
+  // a server ends its start when it cannot hold the other loopback address of
+  // its port, with an exit code read here (ServiceExitedError).
   const exitWatches = [
     exitedDuringStart(runnerProcess, 'runner'),
     exitedDuringStart(webProcess, 'web'),
@@ -1160,16 +1140,18 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     await pg.stop();
     clearPids();
     if (err instanceof ServiceExitedError) {
-      // The runner ends its boot when another program took a loopback twin
-      // between the check above and its start: asked again, named the same way.
-      const again = loopbackVerdict(
-        await readLoopbackTwins(config, { holderOf: pidHoldingAddress }),
-        CONFIG_FILE,
-      );
-      if (again.refusal !== null) {
-        logLauncherEvent('loopback', 'refused: the other loopback address is held');
-        throw new Error(again.refusal);
+      // A server that ended its start may have found its port, or the other
+      // loopback address of it, taken since the pre-flight: the ports are read
+      // again, our own processes stopped above, and whoever holds one gets the
+      // pre-flight's refusal, word for word. Nothing measured (netstat is read
+      // on Windows only): the exit itself was said above, with the log tail.
+      const foreign: Array<{ port: number; address: string; pid: number }> = [];
+      for (const port of [config.ports.web, config.ports.runner]) {
+        for (const { address, pid } of await listenersOnPort(port)) {
+          foreign.push({ port, address, pid });
+        }
       }
+      if (foreign.length > 0) throw new Error(portConflictRefusal(foreign, CONFIG_FILE));
       throw err;
     }
     // The first run on a fresh machine is slow (Postgres binary fetched at
@@ -1351,8 +1333,8 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     webProcess.then(() => 'web' as const).catch(() => 'web' as const),
   ]);
   logLauncherEvent('child-exited', `service=${exited}`);
-  // Said, with what the service wrote last: a runner that lost a loopback twin
-  // ends itself, and its log says which address.
+  // Said, with what the service wrote last: a server that lost the other
+  // loopback address of its port ends itself, and its log says which address.
   console.error(chalk.red(`\n  The ${exited} stopped.`));
   printLogTail(exited, 10);
 

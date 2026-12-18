@@ -7,7 +7,7 @@ import {
   DEFAULT_PORTS,
   formatPortRotation,
   listenersOnPort,
-  pidHoldingAddress,
+  portConflictRefusal,
 } from '../lib/ports.ts';
 import { createServer } from 'net';
 import { readFileSync } from 'node:fs';
@@ -228,26 +228,32 @@ describe.skipIf(!onWindows || !V6)(
             { address: '[::1]', pid: process.pid },
           ]),
         );
-        expect(await pidHoldingAddress('::1', port)).toBe(process.pid);
       } finally {
         await new Promise<void>((r) => v6.close(() => r()));
         await new Promise<void>((r) => v4.close(() => r()));
       }
     });
-
-    it('nobody on ::1: no pid for that address, even with a listener on 127.0.0.1', async () => {
-      const v4 = createServer();
-      const port = await new Promise<number>((r) =>
-        v4.listen(0, '127.0.0.1', () => r((v4.address() as { port: number }).port)),
-      );
-      try {
-        expect(await pidHoldingAddress('::1', port)).toBeNull();
-      } finally {
-        await new Promise<void>((r) => v4.close(() => r()));
-      }
-    });
   },
 );
+
+describe('the refusal for a port somebody else holds @cap:installer-et-demarrer/moteur', () => {
+  it('one text for both loopback addresses: each address, its port and its pid', () => {
+    const text = portConflictRefusal(
+      [
+        { port: 3000, address: '127.0.0.1', pid: 11 },
+        { port: 3000, address: '[::1]', pid: 22 },
+      ],
+      'CONFIG',
+    );
+    expect(text).toBe(
+      'Port conflict with a process that is not ours:\n' +
+        '  - 127.0.0.1:3000 is held by pid 11, which Nodal-Agents did not start\n' +
+        '  - [::1]:3000 is held by pid 22, which Nodal-Agents did not start\n\n' +
+        '  Nodal-Agents will not kill a process it did not start — it could be your own\n' +
+        '  work. Stop it yourself, or change the port in CONFIG.',
+    );
+  });
+});
 
 describe('DEFAULT_PORTS', () => {
   it('has the expected default values', () => {

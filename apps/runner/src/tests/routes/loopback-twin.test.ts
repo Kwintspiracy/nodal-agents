@@ -1,9 +1,9 @@
 // loopback-twin.test.ts — the runner, as its launcher starts it, answers on
 // BOTH loopback addresses, with the same door on each.
 //
-// The real app (`createApp`) listens on 127.0.0.1, as in the default mode; the
-// environment the launcher hands it (LOOPBACK_TWINS, read by `parseEnv`) asks
-// for a twin on ::1. A request sent to [::1] must then meet exactly the door it
+// The real app (`createApp`) listens on 127.0.0.1, as in the default mode, and
+// holds the twin of its own port, derived from the PORT and BIND `parseEnv`
+// read, as `main()` does. A request sent to [::1] must then meet exactly the door it
 // meets on 127.0.0.1: refused without a proof, refused from a page, refused
 // under a forged Host, served with the install's secret. And no other program
 // can listen on [::1] at the runner's port.
@@ -28,10 +28,14 @@ import { createToolRegistry } from '@nodal-agents/tools';
 import { createEmbeddingClient } from '@nodal-agents/llm';
 import { LocalTrustProvider } from '@nodal-agents/auth';
 import { DEVICE_PROTOCOL_VERSION } from '@nodal-agents/shared';
-import { probeLoopbackAddress, type LoopbackTwins } from '@nodal-agents/shared/loopback-twin';
+import {
+  LOOPBACK_TWIN_EXIT_CODES,
+  probeLoopbackAddress,
+  type HeldLoopbackTwin,
+} from '@nodal-agents/shared/loopback-twin';
 import { createApp } from '../../server.ts';
 import { parseEnv, _resetEnvCache } from '../../env.ts';
-import { startLoopbackTwins } from '../../lib/loopback-twins.ts';
+import { holdRunnerLoopbackTwin } from '../../lib/loopback-twins.ts';
 import type { RunnerDeps } from '../../deps.ts';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -66,11 +70,11 @@ function makeDeps(): RunnerDeps {
   };
 }
 
-/** The runner as `up` starts it: its env, its twins, then its listener. */
+/** The runner as `up` starts it: its env, its twin, then its listener. */
 async function startRunner(): Promise<{
   port: number;
   exits: number[];
-  twins: LoopbackTwins | null;
+  twin: HeldLoopbackTwin | null;
 }> {
   // A port free on both addresses, the one the launcher would have chosen.
   const port = await new Promise<number>((resolve) => {
@@ -89,20 +93,19 @@ async function startRunner(): Promise<{
     BIND: '127.0.0.1',
     APP_URL: `http://localhost:${port}`,
     NODE_ENV: 'test',
-    LOOPBACK_TWINS: JSON.stringify([{ port, listen: '::1', target: '127.0.0.1' }]),
   });
   const exits: number[] = [];
-  const twins = await startLoopbackTwins(env.LOOPBACK_TWINS ?? [], {
+  const twin = await holdRunnerLoopbackTwin(env, {
     exit: (code) => void exits.push(code),
     log: { warn: () => {}, error: () => {} },
   });
-  if (twins) cleanups.push(() => twins.close());
+  if (twin) cleanups.push(() => twin.close());
   const app = createApp(makeDeps(), env);
   const server: ServerType = await new Promise((resolve) => {
     const s = serve({ fetch: app.fetch, port: env.PORT, hostname: env.BIND }, () => resolve(s));
   });
   cleanups.push(() => new Promise<void>((r) => server.close(() => r())));
-  return { port, exits, twins };
+  return { port, exits, twin };
 }
 
 interface Reply {
@@ -225,17 +228,17 @@ describe.skipIf(!V6)(
   },
 );
 
-describe('the runner boots its twins before it listens @cap:installer-et-demarrer/moteur', () => {
-  it('main() holds the twins the env asks for, before serve()', () => {
+describe('the runner holds the twin of its own port before it listens @cap:installer-et-demarrer/moteur', () => {
+  it('main() holds the twin of the PORT and BIND it listens on, before serve()', () => {
     const src = readFileSync(new URL('../../server.ts', import.meta.url), 'utf-8');
     const main = src.slice(src.indexOf('async function main()'));
-    const twins = main.indexOf('startLoopbackTwins(runnerEnv.LOOPBACK_TWINS');
-    expect(twins).toBeGreaterThan(-1);
-    expect(twins).toBeLessThan(main.indexOf('serve('));
+    const twin = main.indexOf('holdRunnerLoopbackTwin(runnerEnv,');
+    expect(twin).toBeGreaterThan(-1);
+    expect(twin).toBeLessThan(main.indexOf('serve('));
   });
 
   it.skipIf(!V6)(
-    `a twin address another program holds ends the boot, naming it${skipped}`,
+    `its twin address held by another program ends the boot with LOOPBACK_TWIN_IN_USE, naming it${skipped}`,
     async () => {
       const squatter = createServer();
       const port = await new Promise<number>((r) =>
@@ -246,30 +249,33 @@ describe('the runner boots its twins before it listens @cap:installer-et-demarre
       cleanups.push(() => new Promise<void>((r) => squatter.close(() => r())));
       const exits: number[] = [];
       const errors: string[] = [];
-      const twins = await startLoopbackTwins([{ port, listen: '::1', target: '127.0.0.1' }], {
-        exit: (code) => void exits.push(code),
-        log: {
-          warn: () => {},
-          error: (...a: unknown[]) => void errors.push(a.map(String).join(' ')),
+      const twin = await holdRunnerLoopbackTwin(
+        { PORT: port, BIND: '127.0.0.1' },
+        {
+          exit: (code) => void exits.push(code),
+          log: {
+            warn: () => {},
+            error: (...a: unknown[]) => void errors.push(a.map(String).join(' ')),
+          },
         },
-      });
-      expect(twins).toBeNull();
-      expect(exits).toEqual([1]);
+      );
+      expect(twin).toBeNull();
+      expect(exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE]);
       expect(errors).toEqual([
-        `[loopback-twin] LOOPBACK_TWIN_IN_USE [::1]:${port}; the runner does not start`,
+        `[loopback-twin] runner LOOPBACK_TWIN_IN_USE [::1]:${port}; runner does not start`,
       ]);
     },
   );
 
   it.skipIf(!V6)(`a twin lost after the start ends the runner${skipped}`, async () => {
-    const { exits, twins } = await startRunner();
-    twins?.twins[0]?.server?.emit('error', Object.assign(new Error('gone'), { code: 'EBADF' }));
-    expect(exits).toEqual([1]);
+    const { exits, twin } = await startRunner();
+    twin?.server?.emit('error', Object.assign(new Error('gone'), { code: 'EBADF' }));
+    expect(exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_LOST]);
   });
 });
 
 describe.skipIf(!V6)(
-  `the twins live and die with the runner process${skipped} @cap:installer-et-demarrer/moteur`,
+  `the twin lives and dies with the runner process${skipped} @cap:installer-et-demarrer/moteur`,
   () => {
     it('a runner process killed outright leaves nothing listening on [::1]', async () => {
       const port = await new Promise<number>((resolve) => {
@@ -285,8 +291,8 @@ describe.skipIf(!V6)(
       const lib = new URL('../../lib/loopback-twins.ts', import.meta.url).href;
       writeFileSync(
         script,
-        `import { startLoopbackTwins } from ${JSON.stringify(lib)};\n` +
-          `await startLoopbackTwins([{ port: ${port}, listen: '::1', target: '127.0.0.1' }], ` +
+        `import { holdRunnerLoopbackTwin } from ${JSON.stringify(lib)};\n` +
+          `await holdRunnerLoopbackTwin({ PORT: ${port}, BIND: '127.0.0.1' }, ` +
           `{ exit: (c) => process.exit(c), log: { warn: (m) => console.log(m), error: (m) => console.log(m) } });\n` +
           `setInterval(() => {}, 1000);\n`,
       );
@@ -309,7 +315,7 @@ describe.skipIf(!V6)(
         });
         child.once('exit', (code) => reject(new Error(`exited ${String(code)}: ${out}${err}`)));
       });
-      expect(line).toBe(`[loopback-twin] held [::1]:${port} -> 127.0.0.1:${port}`);
+      expect(line).toBe(`[loopback-twin] runner held [::1]:${port} -> 127.0.0.1:${port}`);
       expect((await probeLoopbackAddress('::1', port)).state).toBe('in_use');
 
       child.kill('SIGKILL');

@@ -1,0 +1,139 @@
+// instrumentation.test.ts — the dashboard holds the other loopback address of
+// its own port, through Next's `register()` (src/instrumentation.ts).
+//
+// The real `register()` is called the way Next calls it in the Node runtime,
+// with the PORT Next sets and the HOSTNAME the launcher sets, next to a real
+// server on 127.0.0.1: [::1] must then answer like 127.0.0.1, be closed to
+// another program, and a squatter there must end the process with the code the
+// launcher reads. In the edge runtime it does nothing at all.
+//
+// Measured on the three real launches (`next dev`, `next start`, the
+// standalone `server.js`) in the pull request: this test proves the hook,
+// those runs prove Next calls it once, before the first request.
+
+import { createServer, request, type Server } from 'node:http';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { LOOPBACK_TWIN_EXIT_CODES, probeLoopbackAddress } from '@nodal-agents/shared/loopback-twin';
+import { register } from '../instrumentation';
+
+const V6 = (await probeLoopbackAddress('::1', 0)).state === 'free';
+const skipped = V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1]';
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+/** The dashboard's own listener, on 127.0.0.1 as `-H 127.0.0.1` makes it. */
+async function dashboard(): Promise<number> {
+  const server: Server = createServer((req, res) => {
+    res.writeHead(req.headers.authorization === 'Bearer s' ? 200 : 401);
+    res.end(`host=${req.headers.host}`);
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  cleanups.push(
+    () =>
+      new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      }),
+  );
+  return (server.address() as AddressInfo).port;
+}
+
+function get(host: string, port: number, auth?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const q = request(
+      {
+        host,
+        port,
+        agent: false,
+        headers: { host: `localhost:${port}`, ...(auth ? { authorization: auth } : {}) },
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (c: Buffer) => (body += c.toString()));
+        res.on('end', () => resolve(`${res.statusCode} ${body}`));
+      },
+    );
+    q.on('error', reject);
+    q.end();
+  });
+}
+
+/** `register()` as Next calls it in a server process, its exit and log watched. */
+async function registerAs(
+  env: Record<string, string>,
+): Promise<{ exits: number[]; logs: string[] }> {
+  for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+  const exits: number[] = [];
+  const logs: string[] = [];
+  vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+    exits.push(code ?? 0);
+  }) as typeof process.exit);
+  vi.spyOn(console, 'warn').mockImplementation((m: unknown) => void logs.push(String(m)));
+  vi.spyOn(console, 'error').mockImplementation((m: unknown) => void logs.push(String(m)));
+  await register();
+  return { exits, logs };
+}
+
+/** Releases what `register()` held, so the next case starts from nothing. */
+async function release(port: number): Promise<void> {
+  const { holdOwnLoopbackTwin } = await import('@nodal-agents/shared/loopback-twin');
+  const twin = await holdOwnLoopbackTwin(
+    { name: 'web', port, bind: '127.0.0.1' },
+    { exit: () => {}, log: { warn: () => {}, error: () => {} } },
+  );
+  await twin?.close();
+}
+
+describe.skipIf(!V6)(
+  `the dashboard holds [::1] of its own port${skipped} @cap:installer-et-demarrer/moteur`,
+  () => {
+    it('Node runtime, HOSTNAME 127.0.0.1: [::1] answers like 127.0.0.1 and is closed to others', async () => {
+      const port = await dashboard();
+      const { exits, logs } = await registerAs({
+        NEXT_RUNTIME: 'nodejs',
+        PORT: String(port),
+        HOSTNAME: '127.0.0.1',
+      });
+      cleanups.push(() => release(port));
+      expect(exits).toEqual([]);
+      expect(logs).toEqual([`[loopback-twin] web held [::1]:${port} -> 127.0.0.1:${port}`]);
+      expect(await get('::1', port)).toBe(await get('127.0.0.1', port));
+      expect(await get('::1', port, 'Bearer s')).toBe(`200 host=localhost:${port}`);
+      expect((await probeLoopbackAddress('::1', port)).state).toBe('in_use');
+    });
+
+    it('another program on [::1]: the dashboard exits LOOPBACK_TWIN_IN_USE', async () => {
+      const port = await dashboard();
+      const squatter = createNetServer();
+      await new Promise<void>((r) => squatter.listen({ host: '::1', port, ipv6Only: true }, r));
+      cleanups.push(() => new Promise<void>((r) => squatter.close(() => r())));
+      const { exits, logs } = await registerAs({
+        NEXT_RUNTIME: 'nodejs',
+        PORT: String(port),
+        HOSTNAME: '127.0.0.1',
+      });
+      expect(exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE]);
+      expect(logs).toEqual([
+        `[loopback-twin] web LOOPBACK_TWIN_IN_USE [::1]:${port}; web does not start`,
+      ]);
+    });
+  },
+);
+
+describe('the dashboard in a runtime with no sockets @cap:installer-et-demarrer/moteur', () => {
+  it('edge runtime: nothing is held, nothing is said', async () => {
+    const { exits, logs } = await registerAs({
+      NEXT_RUNTIME: 'edge',
+      PORT: '3000',
+      HOSTNAME: '127.0.0.1',
+    });
+    expect(exits).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+});

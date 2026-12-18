@@ -2,9 +2,10 @@
 // healthy is said at once, with its name and exit code, instead of after the
 // whole health budget (five minutes by default).
 //
-// Why it is here: the runner ends its boot when it cannot hold an address it
-// was asked to hold (a loopback twin another program took between `up`'s check
-// and the runner's start). That has to reach the person now, not as a timeout.
+// Why it is here: a server (the runner, the dashboard) ends its start when it
+// cannot hold the other loopback address of its own port (a twin another
+// program took between `up`'s check and the server's start), with an exit code
+// `up` reads. That has to reach the person now, and named, not as a timeout.
 
 import { execa } from 'execa';
 import { describe, expect, it } from 'vitest';
@@ -17,9 +18,18 @@ describe('a service that exits during the start @cap:installer-et-demarrer/moteu
     const started = Date.now();
     const err = await watch.promise.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ServiceExitedError);
-    expect(err).toMatchObject({ service: 'runner', exitCode: 3 });
+    expect(err).toMatchObject({ service: 'runner', exitCode: 3, twinReason: null });
     expect((err as Error).message).toBe('runner exited during the start (exit code 3)');
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("a loopback twin's exit code is read and said: what happened, the reason and the code", async () => {
+    const child = execa(process.execPath, ['-e', 'process.exit(73)'], { reject: false });
+    const err = await exitedDuringStart(child, 'web').promise.catch((e: unknown) => e);
+    expect(err).toMatchObject({ service: 'web', exitCode: 73, twinReason: 'LOOPBACK_TWIN_IN_USE' });
+    expect((err as Error).message).toBe(
+      'web exited during the start: another program listens on the other loopback address of its port (LOOPBACK_TWIN_IN_USE, exit code 73)',
+    );
   });
 
   it('once the start is over, a later exit is not a start failure: nothing rejects', async () => {

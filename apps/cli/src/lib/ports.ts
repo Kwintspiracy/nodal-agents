@@ -49,15 +49,34 @@ export async function pidListeningOnPort(port: number): Promise<number | null> {
   return (await listenersOnPort(port))[0]?.pid ?? null;
 }
 
+/** A listener on one of the install's ports that Nodal-Agents did not start. */
+export interface ForeignListener {
+  readonly port: number;
+  /** As netstat writes it: `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`. */
+  readonly address: string;
+  readonly pid: number;
+}
+
 /**
- * The pid that keeps `address` busy on `port`: a socket on that address, or on
- * the wildcard of its family. Null when nothing was measured.
+ * THE refusal for a port somebody else holds, whatever its address: the
+ * pre-flight of `up` throws it, and so does a start a server ended because its
+ * port, or the other loopback address of it, was taken meanwhile. One text for
+ * both families: a port is free only when it is free on both loopback addresses.
  */
-export async function pidHoldingAddress(address: string, port: number): Promise<number | null> {
-  const v6 = address.includes(':');
-  const names = v6 ? [`[${address}]`, '[::]'] : [address, '0.0.0.0'];
-  const hit = (await listenersOnPort(port)).find((l) => names.includes(l.address));
-  return hit?.pid ?? null;
+export function portConflictRefusal(
+  foreign: readonly ForeignListener[],
+  configFile: string,
+): string {
+  const lines = foreign
+    .map(
+      (s) => `  - ${s.address}:${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`,
+    )
+    .join('\n');
+  return (
+    `Port conflict with a process that is not ours:\n${lines}\n\n` +
+    `  Nodal-Agents will not kill a process it did not start — it could be your own\n` +
+    `  work. Stop it yourself, or change the port in ${configFile}.`
+  );
 }
 
 /**
