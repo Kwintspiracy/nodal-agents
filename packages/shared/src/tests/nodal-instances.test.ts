@@ -121,6 +121,14 @@ describe('the instance registry', () => {
 
 describe('openNodalHome makes the folder private', () => {
   it('makes the folder private to this account, at its creation and at each opening @cap:installer-et-demarrer/moteur', () => {
+    // Under a folder others can open, so that the new folder must be made
+    // private (a temporary folder may already be: CI Windows hands down only
+    // SYSTEM, Administrators and the account).
+    if (process.platform === 'win32') {
+      execFileSync(windowsTool('icacls.exe'), [user, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
+        stdio: 'ignore',
+      });
+    }
     const dir = join(user, 'home');
     openNodalHome({ NODALAI_HOME: dir }, user);
     expect(nodalHomeNotPrivate(dir)).toBeNull();

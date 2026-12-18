@@ -395,6 +395,10 @@ describe('a file that carries a secret is written only into a private folder @ca
   });
 
   it('a folder Nodal creates for a secret is created private, and the file in it is private from its creation', () => {
+    // Under a folder others can open, so that the new folder must be made
+    // private (a temporary folder may already be: CI Windows hands down only
+    // SYSTEM, Administrators and the account, and then nothing is written).
+    openToOthers(dir);
     const home = join(dir, 'new home');
     const file = join(home, 'config.json');
     replaceStateFile(file, '{"n":1}', SECRET);
@@ -402,8 +406,8 @@ describe('a file that carries a secret is written only into a private folder @ca
     expect(readFileSync(file, 'utf-8')).toBe('{"n":2}');
     expect(readFileSync(lastGoodCopyPath(file), 'utf-8')).toBe('{"n":1}');
     if (process.platform === 'win32') {
-      // The folder: protected, one entry for this account handed down to what
-      // it holds. The files: that entry alone, inherited, never set one by one.
+      // The folder: protected, the three entries handed down to what it holds.
+      // The files: those entries, inherited, never set one by one.
       expect(aclOf(sddlOf(home))).toEqual(PRIVATE_FOLDER_ACL);
       for (const f of [file, lastGoodCopyPath(file)]) {
         expect(aclOf(sddlOf(f))).toEqual(PRIVATE_FILE_ACL);
@@ -501,6 +505,7 @@ describe('a file that carries a secret is written only into a private folder @ca
       } catch {
         elevated = false;
       }
+      openToOthers(dir);
       const fresh = join(dir, 'fresh');
       mkdirSync(fresh);
       const owner = /^O:([^:]+?)(?=[GDS]:)/.exec(sddlOf(fresh))?.[1];
