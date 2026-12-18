@@ -1,10 +1,15 @@
 // start-lock.test.ts — one start at a time, per Nodal folder.
 //
-// The lock file is real (a temporary folder); the two OS questions about a
-// holder (is the pid running, which birth mark does it carry) are given by the test, so
-// every verdict is reached on every platform. The last block takes the lock in
-// real child processes with the real OS probes: kept alive, ended through
-// process.exit, and killed outright.
+// What is particular to the START lock: where it lives, what a refused start
+// says (the folder, that it wrote nothing), and that it is held by real
+// processes across their life. The lock itself, every verdict on a holder,
+// both forms and the takeover window, are proven in
+// packages/shared/src/tests/owned-lock.test.ts.
+//
+// The lock file is real (a temporary folder); the OS questions about a holder
+// are given by the test. The last block takes the lock in real child
+// processes with the real OS probes: kept alive, ended through process.exit,
+// and killed outright.
 
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
@@ -13,14 +18,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  START_LOCK_FILE,
-  StartLockError,
-  acquireStartLock,
-  judgeHolder,
-  readHolder,
-  type HolderProbes,
-  type StartLockHolder,
-} from '../lib/start-lock.ts';
+  readLockHolder as readHolder,
+  type LockHolder,
+  type LockProbes,
+} from '@nodal-agents/shared/owned-lock';
+import { START_LOCK_FILE, StartLockError, acquireStartLock } from '../lib/start-lock.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-start-lock-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -39,21 +41,22 @@ function probes(others: Record<number, { running: boolean; birth: string | null 
     isRunning: (pid: number) => (pid === process.pid ? true : (others[pid]?.running ?? false)),
     birthMark: async (pid: number) =>
       pid === process.pid ? MY_BIRTH : (others[pid]?.birth ?? null),
-  } satisfies HolderProbes;
+    ownBirth: async () => MY_BIRTH,
+  } satisfies LockProbes;
 }
 
-function holder(over: Partial<StartLockHolder> = {}): StartLockHolder {
+function holder(over: Partial<LockHolder> = {}): LockHolder {
   return {
     pid: 424242,
     birth: 'test:holder',
     nonce: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-    command: 'up',
+    purpose: 'nodal-agents up',
     since: '2026-12-18T08:00:00.000Z',
     ...over,
   };
 }
 
-function plant(dir: string, h: StartLockHolder, name = START_LOCK_FILE): string {
+function plant(dir: string, h: LockHolder, name = START_LOCK_FILE): string {
   const path = join(dir, name);
   writeFileSync(path, JSON.stringify(h));
   return path;
@@ -69,38 +72,16 @@ async function refusal(p: Promise<unknown>): Promise<StartLockError> {
   throw new Error('the lock was taken');
 }
 
-describe('judgeHolder: a holder is gone only on a proof @cap:installer-et-demarrer/moteur', () => {
-  it('a pid that no longer runs is gone', () => {
-    expect(judgeHolder(holder(), { running: false, birth: null }).state).toBe('gone');
-  });
-  it('a running pid carrying another birth mark is gone (a recycled pid)', () => {
-    for (const other of ['test:other', 'test:holder ', 'test:holde', 'TEST:HOLDER']) {
-      expect(judgeHolder(holder(), { running: true, birth: other }).state).toBe('gone');
-    }
-  });
-  it('a running pid carrying the recorded birth mark is alive: equality, not closeness', () => {
-    const h = holder({ birth: 'linux:0b1e2c3d-boot:123456' });
-    expect(judgeHolder(h, { running: true, birth: 'linux:0b1e2c3d-boot:123456' }).state).toBe(
-      'alive',
-    );
-    expect(judgeHolder(h, { running: true, birth: 'linux:0b1e2c3d-boot:123457' }).state).toBe(
-      'gone',
-    );
-  });
-  it('a running pid with no recorded birth mark, or none readable, is unknown, never gone', () => {
-    expect(judgeHolder(holder({ birth: null }), { running: true, birth: 'test:x' }).state).toBe(
-      'unknown',
-    );
-    expect(judgeHolder(holder(), { running: true, birth: null }).state).toBe('unknown');
-  });
-});
-
 describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
   it('writes who holds it, and release removes it', async () => {
     const dir = newDir();
     const lock = await acquireStartLock('up', { dir, probes: probes() });
     const written = readHolder(lock.path);
-    expect(written).toMatchObject({ pid: process.pid, birth: MY_BIRTH, command: 'up' });
+    expect(written).toMatchObject({
+      pid: process.pid,
+      birth: MY_BIRTH,
+      purpose: 'nodal-agents up',
+    });
     expect(lock.tookOver).toBeNull();
     lock.release();
     expect(existsSync(lock.path)).toBe(false);
@@ -119,7 +100,7 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
       }),
     );
     expect(err.code).toBe('START_LOCK_HELD');
-    expect(err.message).toContain(`pid ${h.pid}`);
+    expect(err.message).toContain(`another \`nodal-agents up\` (pid ${h.pid}`);
     // It names the folder, and says only what is true of it.
     expect(err.message).toContain(`the Nodal folder ${dir}`);
     expect(err.message).toContain(`This command wrote nothing in ${dir}.`);

@@ -258,7 +258,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     const t = startLock.tookOver;
     console.log(
       chalk.gray(
-        `  Took over the start lock left by \`nodal-agents ${t.command}\` (pid ${t.pid}, ` +
+        `  Took over the start lock left by \`${t.purpose}\` (pid ${t.pid}, ` +
           `since ${t.since}): that process has ended.`,
       ),
     );

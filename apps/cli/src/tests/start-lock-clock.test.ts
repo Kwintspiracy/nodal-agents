@@ -11,7 +11,8 @@
 // report `linux`, and the two kernel files the mark is read from are served
 // from memory for this process's pid (everything else is the real file
 // system). The wall clock is then moved by an hour between the two starts.
-// The real-system reading of the mark is proven by process-birth.test.ts.
+// The real-system reading of the mark is proven by
+// packages/shared/src/tests/owned-lock.test.ts.
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
