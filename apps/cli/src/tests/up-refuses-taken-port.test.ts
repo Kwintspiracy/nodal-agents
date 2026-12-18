@@ -130,7 +130,13 @@ async function runUp(
   child.stdout.on('data', (b: Buffer) => (output += b.toString()));
   child.stderr.on('data', (b: Buffer) => (output += b.toString()));
   const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
-  const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+  // A refusal takes seconds. An `up` that has not exited after a minute is
+  // stopped through its handle and the case fails with what it printed, well
+  // inside the case's own budget and the CI step's.
+  const timer = setTimeout(() => {
+    output += '\n[test] `up` had not exited after 60 s: stopped.\n';
+    child.kill('SIGKILL');
+  }, 60_000);
   try {
     const exitCode = await exited;
     // Colours are on in CI (chalk reads the CI's variables): compare the text.
@@ -285,7 +291,7 @@ describe.skipIf(V6_ABSENT !== null)(
         },
         run.output,
       ).toEqual({ exitCode: 1, refused: 1, ...nothingLeft(install) });
-    }, 180_000);
+    }, 120_000);
 
     it('[::1] of the database port and of the web port held: the database one is said and not refused, the web one refused, in that order, once each', async () => {
       const install = await newInstall('database-and-web-held');
@@ -333,6 +339,6 @@ describe.skipIf(V6_ABSENT !== null)(
         saidBeforeRefused: !WIN,
         ...nothingLeft(install),
       });
-    }, 180_000);
+    }, 120_000);
   },
 );
