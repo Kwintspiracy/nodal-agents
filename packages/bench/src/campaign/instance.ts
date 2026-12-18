@@ -43,7 +43,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -57,6 +57,7 @@ import {
   nodalHomeEntry,
 } from '@nodal-agents/shared/nodal-home';
 import { readNodalInstances, unregisterNodalInstance } from '@nodal-agents/shared/nodal-instances';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
 import { benchUserDir, campaignHome, campaignsRoot } from './home';
 import { isInside } from './keys';
 import type { CampaignKeys } from './keys';
@@ -268,7 +269,9 @@ export function createInstanceFiles(
     throw new Error(`campaign_home_exists: ${instance.home} already exists`);
   }
   const paths = instancePaths(instance);
-  mkdirSync(instance.home, { recursive: true });
+  // Le dossier d'une instance est un dossier de Nodal comme un autre : PRIVÉ
+  // dès sa création, sans quoi sa config (des secrets) y serait refusée.
+  makeFolderPrivate(instance.home);
   const marker: CampaignMarker = {
     id: instance.id,
     pid,
