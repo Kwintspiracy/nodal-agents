@@ -71,7 +71,7 @@ const ACTIVE: SandboxView = {
     backend: 'mxc-processcontainer',
     limits: [
       'SANDBOX_DATA_DIR_NEW_CHILD: diagnostic text from the backend',
-      'SANDBOX_NETWORK_RAW_TCP_LOCAL: raw TCP to a local service has no route',
+      'SANDBOX_NETWORK_LOCAL_OPEN: every local service is reached',
     ],
   },
   enabled: true,
@@ -147,18 +147,25 @@ describe('SandboxSection, active @cap:executer-une-commande/ecran', () => {
       "A file added to Nodal's data folder during a run is refused from the next run on.",
     );
     expect(limits).toContain('SANDBOX_DATA_DIR_NEW_CHILD');
+    expect(limits).toContain(
+      "Commands reach every service on this computer, Nodal's too. Without Nodal's key, they can only ask to pair a device, which waits for you.",
+    );
     expect(limits).not.toContain('diagnostic text from the backend');
   });
 
-  it('the three perimeter cards: the folder count the runner gives, the data folder, the refused ports', async () => {
+  it('the three perimeter cards: the folder count the runner gives, the data folder, the network as the engine applies it', async () => {
     await render(ACTIVE);
     const cards = [...byTestId('sandbox-perimeter')!.children].map(text);
     expect(cards[0]).toContain('Can write');
     expect(cards[0]).toContain('6 folders');
     expect(cards[1]).toContain("Nodal's data");
     expect(cards[1]).toContain('C:\\Users\\me\\.nodalai');
-    expect(cards[2]).toContain('Web only');
+    expect(cards[2]).toContain('Internet via proxy');
+    expect(cards[2]).toContain(
+      "Local services on this computer are reachable. Nodal's own ports require its key:",
+    );
     expect(cards[2]).toContain('25444');
+    expect(cards[2]).not.toContain('Web only');
     expect(byTestId('sandbox-perimeter')!.children[0]!.getAttribute('href')).toBe(
       '#sandbox-agent-folders',
     );
@@ -349,6 +356,7 @@ const UNAVAILABLE_CODES: Record<SandboxUnavailableCode, true> = {
   SANDBOX_BROKER_NODE_UNAVAILABLE: true,
   SANDBOX_PROXY_UNREACHABLE: true,
   SANDBOX_NODAL_PORTS_UNKNOWN: true,
+  SANDBOX_PROBE_TIMEOUT: true,
 };
 const CODES = Object.keys(UNAVAILABLE_CODES) as SandboxUnavailableCode[];
 
@@ -358,7 +366,7 @@ function unavailable(code: SandboxUnavailableCode, enabled: boolean): SandboxVie
 
 describe('SandboxSection, the switch says what the engine applies @cap:executer-une-commande/ecran', () => {
   it('knows every unavailable code the engine can give', () => {
-    expect(CODES).toHaveLength(8);
+    expect(CODES).toHaveLength(9);
   });
 
   describe.each(CODES)('when the sandbox is unavailable with %s', (code) => {

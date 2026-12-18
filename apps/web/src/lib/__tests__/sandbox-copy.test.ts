@@ -9,6 +9,7 @@ import {
   broadFolderWords,
   folderTag,
   limitWords,
+  limitsToggleWords,
   outsideSandboxWords,
   perimeterWords,
   sandboxBannerWords,
@@ -55,6 +56,234 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
     expect(sandboxBannerWords(null)).toBe(
       'The sandbox state could not be read. Commands may run without confinement.',
     );
+  });
+
+  it.each([
+    [
+      'SANDBOX_EGRESS_OPEN',
+      "Commands can reach the internet directly, without Nodal's proxy. This computer's container filter does not hold.",
+    ],
+    [
+      'SANDBOX_EGRESS_UNVERIFIED',
+      'Nodal could not check that commands are kept off the internet. This computer may have been offline when Nodal started. Restart Nodal to check again.',
+    ],
+    [
+      'SANDBOX_NODAL_SECRETS_READABLE',
+      "Commands can read Nodal's keys on this computer. With them, a command could act as Nodal.",
+    ],
+    [
+      'SANDBOX_NODAL_SECRETS_UNVERIFIED',
+      'Nodal could not check that commands cannot read its keys. Restart Nodal to check again.',
+    ],
+    [
+      'SANDBOX_DATABASE_PASSWORD_KNOWN',
+      "Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
+    ],
+    [
+      'SANDBOX_DATABASE_PASSWORD_UNVERIFIED',
+      'Nodal could not check whether its database still uses the password it was installed with. Restart Nodal to check again.',
+    ],
+  ] as const)(
+    'a weakness the probe measured is a known limit with its words, never an unavailable sandbox: %s (#1243)',
+    (code, words) => {
+      expect(limitWords(`${code}: what the probe saw`)).toEqual({
+        code,
+        words,
+        detail: 'what the probe saw',
+      });
+      // Not a reason for the sandbox to be unavailable: the banner has no words of its own for it.
+      expect(unavailableWords(code)).toBe(code);
+      // An active sandbox with that weakness still confines, and the banner says the weakness.
+      expect(
+        sandboxBannerWords(
+          state({
+            status: {
+              state: 'available',
+              backend: 'mxc-processcontainer',
+              limits: [`${code}: x`, 'SANDBOX_NETWORK_LOCAL_OPEN: y'],
+            },
+          }),
+        ),
+      ).toBe(`The sandbox is on, with a weakness on this computer. ${words} See Sandbox settings.`);
+    },
+  );
+
+  it('two weaknesses: the banner gives their number; limits of operation only: no banner (#1243)', () => {
+    const active = (limits: string[]): SandboxState =>
+      state({ status: { state: 'available', backend: 'mxc-processcontainer', limits } });
+    expect(
+      sandboxBannerWords(
+        active([
+          'SANDBOX_EGRESS_UNVERIFIED: x',
+          'SANDBOX_DATABASE_PASSWORD_KNOWN: y',
+          'SANDBOX_NETWORK_SERVER_SAME_JOB: z',
+        ]),
+      ),
+    ).toBe('The sandbox is on, with 2 weaknesses on this computer. See Sandbox settings.');
+    expect(
+      sandboxBannerWords(
+        active([
+          'SANDBOX_DATA_DIR_NEW_CHILD: a',
+          'SANDBOX_NETWORK_LOCAL_OPEN: b',
+          'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: c',
+          'SANDBOX_NETWORK_SERVER_SAME_JOB: d',
+          'SANDBOX_NETWORK_SERVER_UNVERIFIED: e',
+        ]),
+      ),
+    ).toBeNull();
+    // Turned off by the user: the banner says that, whatever the probe found.
+    expect(
+      sandboxBannerWords(
+        state({
+          enabled: false,
+          status: {
+            state: 'available',
+            backend: 'mxc-processcontainer',
+            limits: ['SANDBOX_EGRESS_OPEN: x'],
+          },
+        }),
+      ),
+    ).toBe('The sandbox is off for this workspace. Commands run without confinement.');
+  });
+
+  it('the toggle of the limits counts the weaknesses among them (#1243)', () => {
+    expect(
+      limitsToggleWords(['SANDBOX_NETWORK_LOCAL_OPEN: a', 'SANDBOX_DATA_DIR_NEW_CHILD: b']),
+    ).toBe('2 known limits');
+    expect(limitsToggleWords(['SANDBOX_NETWORK_LOCAL_OPEN: a'])).toBe('1 known limit');
+    expect(
+      limitsToggleWords([
+        'SANDBOX_EGRESS_OPEN: x',
+        'SANDBOX_NETWORK_LOCAL_OPEN: a',
+        'SANDBOX_DATA_DIR_NEW_CHILD: b',
+      ]),
+    ).toBe('3 known limits, 1 weakness');
+    expect(
+      limitsToggleWords(['SANDBOX_EGRESS_OPEN: x', 'SANDBOX_NODAL_SECRETS_UNVERIFIED: y']),
+    ).toBe('2 known limits, 2 weaknesses');
+  });
+
+  it('the network limits say what the engine applies: this machine open, the internet through the proxy, a server for its own run (#1243)', () => {
+    expect(limitWords('SANDBOX_NETWORK_LOCAL_OPEN: what the backend said')).toEqual({
+      code: 'SANDBOX_NETWORK_LOCAL_OPEN',
+      words:
+        "Commands reach every service on this computer, Nodal's too. Without Nodal's key, they can only ask to pair a device, which waits for you.",
+      detail: 'what the backend said',
+    });
+    expect(limitWords('SANDBOX_NETWORK_INTERNET_PROXY_ONLY: x').words).toBe(
+      'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
+    );
+    // Measured at start, where this computer refuses the connection (#1243).
+    expect(limitWords('SANDBOX_NETWORK_SERVER_SAME_JOB: x').words).toBe(
+      'A server started by a command cannot be opened from your browser on this computer. Later commands of the same run can reach it.',
+    );
+    expect(limitWords('SANDBOX_NETWORK_SERVER_UNVERIFIED: x').words).toBe(
+      'Nodal could not check whether a server started by a command can be opened from your browser. Restart Nodal to check again.',
+    );
+    // They no longer hold, so this version no longer describes them.
+    for (const gone of [
+      'SANDBOX_NETWORK_RAW_TCP_LOCAL',
+      'SANDBOX_NETWORK_SERVER_UNREACHABLE',
+      'SANDBOX_NETWORK_SHARED_LOOPBACK',
+    ]) {
+      expect(limitWords(`${gone}: x`).words).toBe(
+        'This version of Nodal does not describe this limit yet.',
+      );
+    }
+  });
+
+  it("the network card says the internet goes through Nodal's proxy, local services are reachable, Nodal's own ports require its key", () => {
+    expect(perimeterWords(state({ network: { deniedPorts: [3000] } })).network).toEqual({
+      value: 'Internet via proxy',
+      subtle:
+        "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports require its key:",
+      tone: 'default',
+    });
+    expect(
+      perimeterWords(state({ network: { code: 'SANDBOX_NODAL_PORTS_UNKNOWN', reason: 'x' } }))
+        .network,
+    ).toEqual({
+      value: 'Internet via proxy',
+      subtle:
+        "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports are unknown.",
+      tone: 'warn',
+    });
+  });
+
+  it('a weakness rewrites the line of the perimeter it contradicts: the measured state, its words, never the promise (#1243)', () => {
+    const active = (limits: string[]): SandboxState =>
+      state({
+        status: { state: 'available', backend: 'mxc-processcontainer', limits },
+        network: { deniedPorts: [3000] },
+      });
+    const held = perimeterWords(active(['SANDBOX_NETWORK_LOCAL_OPEN: x']));
+    expect(held.read).toEqual({
+      value: "Nodal's data",
+      subtle: 'Its keys, settings and database.',
+      tone: 'default',
+    });
+    const notHeld = perimeterWords(
+      active(['SANDBOX_EGRESS_OPEN: a', 'SANDBOX_NODAL_SECRETS_READABLE: b']),
+    );
+    expect(notHeld.read).toEqual({
+      value: 'Nothing',
+      subtle:
+        "Commands can read Nodal's keys on this computer. With them, a command could act as Nodal.",
+      tone: 'warn',
+    });
+    expect(notHeld.network).toEqual({
+      value: 'Direct internet',
+      subtle:
+        "Commands can reach the internet directly, without Nodal's proxy. This computer's container filter does not hold. Local services on this computer are reachable. Nodal's own ports require its key:",
+      tone: 'warn',
+    });
+    const unchecked = perimeterWords(
+      active(['SANDBOX_EGRESS_UNVERIFIED: a', 'SANDBOX_DATABASE_PASSWORD_UNVERIFIED: b']),
+    );
+    expect(unchecked.network.value).toBe('Not checked');
+    expect(unchecked.read).toEqual({
+      value: 'Not checked',
+      subtle:
+        'Nodal could not check whether its database still uses the password it was installed with. Restart Nodal to check again.',
+      tone: 'warn',
+    });
+    // One not held among the read ones: the line says not held, with every finding.
+    const both = perimeterWords(
+      active(['SANDBOX_NODAL_SECRETS_UNVERIFIED: a', 'SANDBOX_DATABASE_PASSWORD_KNOWN: b']),
+    ).read;
+    expect(both.value).toBe('Nothing');
+    expect(both.subtle).toBe(
+      "Nodal could not check that commands cannot read its keys. Restart Nodal to check again. Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
+    );
+  });
+
+  it('a probe that did not finish: unavailable, said like every unavailable state, by the same words (#1243)', () => {
+    const timedOut = state({
+      status: { state: 'unavailable', code: 'SANDBOX_PROBE_TIMEOUT', reason: 'x' },
+    });
+    expect(sandboxBannerWords(timedOut)).toBe(
+      'The sandbox is unavailable: its check did not finish in time when Nodal started; restart Nodal to check again. Commands run without confinement.',
+    );
+    expect(stateCardWords(timedOut).body).toBe(
+      'Its check did not finish in time when Nodal started; restart Nodal to check again. Commands run without confinement until it works again.',
+    );
+  });
+
+  it('a limit code this version does not know is a weakness: the banner speaks (#1243)', () => {
+    expect(
+      sandboxBannerWords(
+        state({
+          status: {
+            state: 'available',
+            backend: 'mxc-processcontainer',
+            limits: ['SANDBOX_SOMETHING_NEW: x', 'SANDBOX_NETWORK_LOCAL_OPEN: y'],
+          },
+        }),
+      ),
+    ).toBe(
+      'The sandbox is on, with a weakness on this computer. This version of Nodal does not describe this limit yet. See Sandbox settings.',
+    );
+    expect(limitsToggleWords(['SANDBOX_SOMETHING_NEW: x'])).toBe('1 known limit, 1 weakness');
   });
 
   it('a code it does not know is shown as it is, never replaced by a made-up sentence', () => {

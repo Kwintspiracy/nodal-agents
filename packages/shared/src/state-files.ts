@@ -62,7 +62,7 @@ import {
 } from './private-folder';
 import { createFileExclusive } from './exclusive-create';
 import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
-import { nodalHome, nodalHomeEntry } from './nodal-home';
+import { MASTER_KEY_FILE, nodalHome, nodalHomeEntry } from './nodal-home';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -85,7 +85,7 @@ export function masterKeyFilePath(
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  return pathFor(platform).join(nodalHome(env, userHome, platform), 'secrets.key');
+  return pathFor(platform).join(nodalHome(env, userHome, platform), MASTER_KEY_FILE);
 }
 
 /** `pids/processes.json`, what the last start recorded, under the Nodal home. */

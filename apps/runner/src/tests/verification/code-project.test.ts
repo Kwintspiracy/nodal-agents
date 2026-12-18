@@ -229,6 +229,7 @@ describe('code-project — runProof @cap:verifier-un-livrable/moteur', () => {
       createSandbox(
         {
           probe: async () => ({ state: 'available', backend: 'fake-backend' }),
+          release: () => Promise.resolve(),
           openContainer: async (roots) => {
             opened.push(roots);
             throw new SandboxStartError('FAKE_CONTAINER: this proof would have been confined');

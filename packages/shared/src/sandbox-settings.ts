@@ -72,6 +72,106 @@ export function parseSandboxFolders(raw: unknown): SandboxFolders {
 // #2), le web le lit, le valide par ce schéma et en fait des phrases. Rien
 // n'est recalculé côté web.
 
+/**
+ * Le code d'une limite : ce qui précède son premier `:` (`SANDBOX_…: détail`).
+ */
+export function sandboxLimitCode(limit: string): string {
+  const at = limit.indexOf(':');
+  return at > 0 ? limit.slice(0, at) : limit;
+}
+
+/**
+ * Ce que dit une limite de l'état `available`, pour CHAQUE code (#1243). Deux
+ * sortes :
+ *   - une limite de FONCTIONNEMENT (`operation`) : ce que la forme du bac à
+ *     sable laisse faire ou empêche, sur toute machine ou selon ce que la
+ *     sonde mesure (le réseau local ouvert, internet par le proxy, un serveur
+ *     qui ne s'ouvre pas depuis le navigateur, le dossier de données) ;
+ *   - une FAIBLESSE (`weakness`) : une frontière que la sonde a trouvée
+ *     affaiblie sur CETTE machine (`finding: 'not-held'`), ou qu'elle n'a pas
+ *     pu vérifier (`'unchecked'`). Le bac à sable reste actif (le reste du
+ *     confinement tient), et la faiblesse se dit au propriétaire : le journal
+ *     du runner (`SANDBOX_WEAKENED`), les Réglages, le bandeau. `contradicts`
+ *     nomme la ligne du périmètre qu'elle dément : cette ligne dit alors l'état
+ *     mesuré, jamais la promesse.
+ *
+ * Déclarée ICI et nulle part ailleurs, et EXHAUSTIVE par construction : le
+ * bac à sable ne fabrique une limite qu'à partir d'un `SandboxLimitCode`
+ * (`sandboxLimit`), donc un code ajouté sans sa ligne ici ne compile pas.
+ */
+export const SANDBOX_LIMITS = {
+  SANDBOX_EGRESS_OPEN: { kind: 'weakness', finding: 'not-held', contradicts: 'network' },
+  SANDBOX_EGRESS_UNVERIFIED: { kind: 'weakness', finding: 'unchecked', contradicts: 'network' },
+  SANDBOX_NODAL_SECRETS_READABLE: { kind: 'weakness', finding: 'not-held', contradicts: 'read' },
+  SANDBOX_NODAL_SECRETS_UNVERIFIED: {
+    kind: 'weakness',
+    finding: 'unchecked',
+    contradicts: 'read',
+  },
+  SANDBOX_DATABASE_PASSWORD_KNOWN: { kind: 'weakness', finding: 'not-held', contradicts: 'read' },
+  SANDBOX_DATABASE_PASSWORD_UNVERIFIED: {
+    kind: 'weakness',
+    finding: 'unchecked',
+    contradicts: 'read',
+  },
+  SANDBOX_DATA_DIR_NEW_CHILD: { kind: 'operation' },
+  SANDBOX_NETWORK_LOCAL_OPEN: { kind: 'operation' },
+  SANDBOX_NETWORK_INTERNET_PROXY_ONLY: { kind: 'operation' },
+  SANDBOX_NETWORK_SERVER_SAME_JOB: { kind: 'operation' },
+  SANDBOX_NETWORK_SERVER_UNVERIFIED: { kind: 'operation' },
+} as const satisfies Record<`SANDBOX_${string}`, SandboxLimitClass>;
+
+/** La ligne du périmètre (Réglages) qu'une faiblesse dément. */
+export type SandboxPerimeterLine = 'read' | 'network';
+
+export type SandboxLimitClass =
+  | { readonly kind: 'operation' }
+  | {
+      readonly kind: 'weakness';
+      readonly finding: 'not-held' | 'unchecked';
+      readonly contradicts: SandboxPerimeterLine;
+    };
+
+export type SandboxLimitCode = keyof typeof SANDBOX_LIMITS;
+export type SandboxWeaknessCode = {
+  [K in SandboxLimitCode]: (typeof SANDBOX_LIMITS)[K]['kind'] extends 'weakness' ? K : never;
+}[SandboxLimitCode];
+
+/** Les faiblesses, dans l'ordre de la table. */
+export const SANDBOX_WEAKNESS_CODES = (Object.keys(SANDBOX_LIMITS) as SandboxLimitCode[]).filter(
+  (code) => SANDBOX_LIMITS[code].kind === 'weakness',
+) as SandboxWeaknessCode[];
+
+/** Une limite, telle que le bac à sable la rend : son code, puis ce qui a été vu. */
+export function sandboxLimit(code: SandboxLimitCode, detail: string): string {
+  return `${code}: ${detail}`;
+}
+
+/** Ce code est-il dans la table ? */
+export function isKnownSandboxLimit(code: string): code is SandboxLimitCode {
+  return Object.hasOwn(SANDBOX_LIMITS, code);
+}
+
+/**
+ * Ce que dit cette limite (`CODE: détail`, ou le code seul). Un code que cette
+ * version ne connaît pas (un runner plus récent, un backend qui l'aurait
+ * produit sans passer par la table) est une FAIBLESSE : le défaut sûr est de le
+ * montrer au propriétaire, jamais de le ranger en silence parmi les limites de
+ * fonctionnement. Il ne dément aucune ligne nommée (on ne sait pas laquelle) :
+ * `contradicts` est absent, et `unknown` le dit.
+ */
+export function sandboxLimitClass(
+  limit: string,
+): SandboxLimitClass | { readonly kind: 'weakness'; readonly unknown: true } {
+  const code = sandboxLimitCode(limit);
+  return isKnownSandboxLimit(code) ? SANDBOX_LIMITS[code] : { kind: 'weakness', unknown: true };
+}
+
+/** Cette limite est-elle une faiblesse ? Un code inconnu en est une. */
+export function isSandboxWeakness(limit: string): boolean {
+  return sandboxLimitClass(limit).kind === 'weakness';
+}
+
 const SandboxStatusSchema = z.discriminatedUnion('state', [
   z.object({
     state: z.literal('available'),

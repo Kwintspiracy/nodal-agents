@@ -1,0 +1,173 @@
+---
+title: Sandbox
+description: What Nodal's sandbox confines when an agent runs a command, on which systems, and what it does not stop.
+---
+
+When the sandbox is on, the commands an agent runs through Nodal go into a
+container, and the operating system keeps what they do inside it. The
+commands of one run that write in the same folders share one container while
+the run lasts: a process one of them leaves running is still there for the
+next. The approval gate decides **whether** a command runs; the sandbox
+bounds **what it can do** once it runs.
+
+The state is shown in **Settings → Safety → Sandbox**, with a switch per
+workspace. Every command result says which way it ran: `sandbox.confined:
+true` with the folders it could write, or `sandbox.confined: false` with the
+reason.
+
+## Which commands go through it
+
+The commands Nodal runs for its own agents: `run_command`, `run_skill_script`,
+and the proof commands of `declare_verification`. An agent on another runtime
+(Claude Code, Codex, Gemini CLI…) runs its commands with that program's own
+tools, outside Nodal's sandbox; the Sandbox screen names those agents.
+
+## What it confines
+
+**Writes.** A command writes only in the agent's folders, the folders you
+allow, the workspace's shared folder, and a temporary folder of its own. A
+write anywhere else is refused, and the result lists it under
+`sandbox.refusedWrites`.
+
+**Reads.** A command reads your files as you can. Nodal's data folder (its
+keys, its settings, its database files) is refused to it where this computer
+holds the refusal: Nodal checks it when it starts, and where it does not hold,
+or could not be checked, Settings and the dashboard's banner say so (see
+[When it is available](#when-it-is-available)).
+
+**Network.**
+
+- The internet is reached over HTTP and HTTPS only, through a proxy Nodal
+  runs on this computer. Nodal names it to every command in `HTTP_PROXY` and
+  `HTTPS_PROXY`, which curl, git, npm, pip and Node read. A direct connection
+  to the internet is refused where this computer holds the refusal: Nodal
+  checks it when it starts too, and says where it does not hold or could not
+  be checked.
+- This computer stays open to the command, directly, over any protocol: a
+  local tool (ComfyUI, Ollama), a development server, a database.
+- A server a command starts is reached by the later commands of the same run.
+  Whether your browser can open it depends on this computer: Nodal checks it
+  when it starts, and says it (see below).
+
+## The price of an open computer
+
+A confined command talks to everything that listens on this computer, Nodal's
+own ports included. That is what lets an agent use your local tools; it is
+also what a command could misuse. What protects Nodal itself is not a network
+wall but proof, kept in Nodal's data folder, which a confined command cannot
+read where this computer holds the refusal (see
+[When it is available](#when-it-is-available)):
+
+- **The runner** asks for the install's key on every route but two: the
+  gestures a device makes to ask for its own key before it has one. Anyone who
+  reaches the runner, a confined command included, can make that request. It
+  gives no key: it waits in **Settings → Devices** until you confirm it from
+  the dashboard. If a pairing request appears that you did not start, refuse
+  it.
+- **The dashboard** asks for the session it issued.
+- **The database Nodal installs** asks for a password, which Nodal keeps in
+  its data folder.
+
+A database or a service of yours is guarded by what you set on it. If it asks
+for no password, a confined command reaches it like any program on this
+computer.
+
+## When it is available
+
+| System                        | Sandbox                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Windows 11, recent builds     | Yes: a Windows container (Microsoft MXC, the tier it calls `base-container`), no administrator rights needed |
+| Windows Server, older Windows | Unavailable: Windows does not offer the container tier Nodal accepts                                         |
+| macOS, Linux                  | Not yet                                                                                                      |
+
+Once per start, Nodal checks on this machine, from inside a real container,
+what the sandbox relies on.
+
+- **That a container runs a command, and reaches Nodal's proxy.** If not, the
+  sandbox is **unavailable**: commands run without confinement, each result
+  says `sandbox.confined: false` with the reason, and the dashboard shows a
+  banner.
+- **That a direct connection to the internet is refused, and that Nodal's key
+  files cannot be read**, and whether Nodal connects to its own database with
+  the password it was installed with. When one of these does not hold, or
+  could not be checked (the computer was offline when Nodal started, for
+  example), the sandbox stays **on**: everything else it confines still holds.
+  The weakness is listed by name among the known limits in Settings, in the
+  runner's log, and in the dashboard's banner; the line of the Sandbox screen
+  it contradicts shows what applies instead (`Nothing` under Cannot read,
+  `Direct internet` under Network) or `Not checked`, with what was found. Restart
+  Nodal to check again. A check that fails to run is a weakness that says so,
+  never a reason to turn the sandbox off.
+- **Whether a program on this computer can open a server started in a
+  container.** Nodal starts a server in a container and connects to it from
+  outside. Whatever the answer, the sandbox stays on; the answer is shown
+  among the known limits, and the agent is told it.
+- **That the check itself ends.** If it has not finished 30 seconds after it
+  started, the sandbox is **unavailable** for this start
+  (`SANDBOX_PROBE_TIMEOUT`), so that nothing waits for it: commands run
+  without confinement, and say so. Nodal then stops the check, as below.
+  Restart Nodal to check again.
+- **That an unavailable sandbox stops what it started.** Whatever the
+  reason it is unavailable, Nodal tries for 10 seconds to stop everything the
+  sandbox had started: the proxy for commands is closed at once, with every
+  connection going through it; the check's pending requests are cancelled,
+  its commands ended, then its container closed, then its helper process
+  stopped. Whatever has not ended at the 10 seconds is named, once, in a
+  single entry of the runner's log (`SANDBOX_RELEASE_FAILED`). Something that
+  finishes starting after that is closed as it arrives: a proxy that finishes
+  starting is closed before anyone is given its address, a connection it was
+  still handling reaches nothing, and the helper process stops a container as
+  soon as it opens. If the helper process cannot stop a container, it says
+  so; a container does not outlive its helper process, which is how Windows
+  MXC behaves and which Nodal tests on a real machine.
+- **That a check which succeeded leaves nothing behind.** Its commands are
+  ended and its container closed. Anything that could not be ended within 10
+  seconds is named in the runner's log (`SANDBOX_PROBE_CLEANUP_FAILED`).
+
+## What it does not stop
+
+The Sandbox screen lists these limits by name, and the agent is told the
+network ones:
+
+- **This computer is open** (`SANDBOX_NETWORK_LOCAL_OPEN`): see above.
+- **The internet goes through the proxy only**
+  (`SANDBOX_NETWORK_INTERNET_PROXY_ONLY`): the internet is reached through
+  the proxy named in `HTTPS_PROXY` only. A program that ignores that variable
+  must be given the proxy explicitly. For example, the web cmdlets of Windows
+  PowerShell 5.1 (`Invoke-WebRequest`, `Invoke-RestMethod`) ignore it:
+  pass `-Proxy $env:HTTPS_PROXY`. A protocol other than HTTP (ssh, a raw TCP
+  or UDP client) has no route to the internet.
+- **A server stays within its run, on some computers**
+  (`SANDBOX_NETWORK_SERVER_SAME_JOB`): a server a command starts cannot be
+  opened from your browser on this computer; later commands of the same run
+  can reach it. This depends on the computer, so Nodal measures it when it
+  starts and shows this limit only where the connection is refused. Measured
+  on Windows 10.0.26200 (arm64), the connection gets in, and there is no such
+  limit; on Windows 26300.10251 (x64), it does not get in. Where it applies,
+  to open a development server in your browser, turn the sandbox off for that
+  workspace. If the check could not be made, the limit
+  `SANDBOX_NETWORK_SERVER_UNVERIFIED` says so: restart Nodal to check again.
+- **App execution aliases do not start**: a command that runs a Windows app
+  execution alias, such as `winget`, fails in the container with "The system
+  cannot execute the specified program" (exit code 9020).
+- **A new file in Nodal's data folder** (`SANDBOX_DATA_DIR_NEW_CHILD`): the
+  folder is refused entry by entry, computed when a container opens. A file
+  created there while a container runs is refused from the next one on. The
+  names of the folder's entries can be seen, not their content.
+
+The weaknesses the check can find on a computer, each shown by name when it
+is found:
+
+| Limit                                  | What it means                                                                                  |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `SANDBOX_EGRESS_OPEN`                  | Commands can reach the internet directly, without Nodal's proxy.                               |
+| `SANDBOX_EGRESS_UNVERIFIED`            | Nodal could not check that commands are kept off the internet (an offline start, for example). |
+| `SANDBOX_NODAL_SECRETS_READABLE`       | Commands can read Nodal's key files, and could act as Nodal.                                   |
+| `SANDBOX_NODAL_SECRETS_UNVERIFIED`     | Nodal could not check that commands cannot read its key files.                                 |
+| `SANDBOX_DATABASE_PASSWORD_KNOWN`      | Nodal's database still uses the password it was installed with. Restart Nodal to change it.    |
+| `SANDBOX_DATABASE_PASSWORD_UNVERIFIED` | Nodal could not check whether its database still uses the password it was installed with.      |
+
+## Related
+
+- [Shell commands](/docs/guides/shell-commands): the approval gate, and what
+  Nodal reads in a command before it runs.

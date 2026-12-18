@@ -30,7 +30,7 @@ export function masterKeyPath(): string {
  * once and never replaced (a new key cannot read what the old one encrypted),
  * so it keeps no last good copy: the recovery is the original file.
  */
-export const MASTER_KEY_FILE: StateFileSpec<Buffer> = {
+export const MASTER_KEY_SPEC: StateFileSpec<Buffer> = {
   label: 'The master key file',
   parse: (text) => {
     const buf = Buffer.from(text.trim(), 'base64');
@@ -63,7 +63,7 @@ export function masterKeyFileMissing(path: string = masterKeyPath()): boolean {
  * never created. Throws `StateFileError` when the file exists but is unusable.
  */
 export function readMasterKeyFile(path: string = masterKeyPath()): Buffer | null {
-  return readStateFile(path, MASTER_KEY_FILE);
+  return readStateFile(path, MASTER_KEY_SPEC);
 }
 
 /** The error for a key file that is not there: nothing was created in its place. */
@@ -105,7 +105,7 @@ export function createMasterKeyFile(path: string = masterKeyPath()): Buffer {
   if (path === masterKeyPath()) openNodalHome();
   const buf = randomBytes(KEY_BYTES);
   try {
-    createStateFile(path, buf.toString('base64'), MASTER_KEY_FILE);
+    createStateFile(path, buf.toString('base64'), MASTER_KEY_SPEC);
     return buf;
   } catch (err) {
     if (err instanceof StateFileError && err.code === 'STATE_FILE_EXISTS') {

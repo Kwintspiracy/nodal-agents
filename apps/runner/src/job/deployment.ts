@@ -13,6 +13,8 @@ import { networkInterfaces } from 'node:os';
 import { getInstallNotes, entities, eq } from '@nodal-agents/db';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
 import { resolveTimezone, formatLocalTime, runningNodalVersion } from '@nodal-agents/shared';
+import { sandboxLimitCode } from '@nodal-agents/shared/sandbox-settings';
+import type { Sandbox } from '@nodal-agents/sandbox';
 import type { DeploymentContext } from '@nodal-agents/orchestration';
 import { listCodeProjectsForContext } from './code-projects.ts';
 
@@ -61,7 +63,14 @@ function getLanAddresses(): string[] {
  */
 export async function getDeploymentContext(
   db: AnyDrizzleDb,
-  entityId?: string,
+  entityId: string | undefined,
+  /**
+   * The sandbox the run's commands go through (#1243): its status is the ONE
+   * source of the limits the `## Runtime` block says to the agent. A job
+   * passes its scope's (`jobProcessScope(job.id).sandbox`), a chat turn the
+   * process's (`defaultSandbox()`).
+   */
+  sandbox: Sandbox,
 ): Promise<DeploymentContext & { timezone: string; localTime: string }> {
   // Determine network mode from BIND env var. '0.0.0.0' or '::' = LAN.
   const bind = process.env['BIND'] ?? '127.0.0.1';
@@ -106,6 +115,15 @@ export async function getDeploymentContext(
   // sans entityId, pas d'isolation, donc pas de liste.
   const codeProjects = entityId ? await listCodeProjectsForContext(db, entityId) : [];
 
+  // What Nodal's sandbox measured on this machine (#1243). The status is
+  // probed once per process, started when the runner boots (server.ts), and
+  // kept: here it is almost always already settled. A turn that comes while
+  // the probe still runs waits for it, as its first command would (a few
+  // seconds at most, the probe's duration).
+  const status = await sandbox.status();
+  const sandboxLimits =
+    status.state === 'available' ? (status.limits ?? []).map(sandboxLimitCode) : [];
+
   return {
     os: detectOs(),
     ...(version !== undefined ? { version } : {}),
@@ -115,6 +133,7 @@ export async function getDeploymentContext(
     ...(containerized ? { containerized } : {}),
     ...(installNotes ? { installNotes } : {}),
     ...(codeProjects.length > 0 ? { codeProjects } : {}),
+    ...(sandboxLimits.length > 0 ? { sandboxLimits } : {}),
     timezone,
     localTime,
   };

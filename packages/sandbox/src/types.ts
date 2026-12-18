@@ -23,7 +23,21 @@ export type SandboxUnavailableCode =
   /** Le proxy réseau (côté hôte) n'est pas joignable depuis le conteneur. */
   | 'SANDBOX_PROXY_UNREACHABLE'
   /** Les ports de Nodal à refuser n'ont pas pu être déterminés (config absente). */
-  | 'SANDBOX_NODAL_PORTS_UNKNOWN';
+  | 'SANDBOX_NODAL_PORTS_UNKNOWN'
+  /**
+   * La sonde n'a pas fini à son échéance (`SANDBOX_PROBE_DEADLINE_MS`,
+   * status.ts) : un état rendu quand même, pour que rien n'attende une sonde
+   * figée (#1243).
+   */
+  | 'SANDBOX_PROBE_TIMEOUT';
+
+/**
+ * Les codes de limite et les FAIBLESSES qu'une sonde mesure sur cette machine
+ * (#1243) : jamais un code d'indisponibilité. Déclarés dans
+ * `@nodal-agents/shared` (`SANDBOX_LIMITS`, table exhaustive), le seul endroit
+ * que le journal, les Réglages et le bandeau lisent.
+ */
+export type { SandboxLimitCode, SandboxWeaknessCode } from '@nodal-agents/shared/sandbox-settings';
 
 /**
  * L'utilisateur a COUPÉ le bac à sable de l'espace (#876, Réglages → Safety →
@@ -44,7 +58,9 @@ export type SandboxStatus =
       /**
        * Ce que la politique de l'étape 1 promet et que CETTE machine ne tient
        * pas sous ce backend, chaque limite commençant par son code stable
-       * (par ex. `SANDBOX_NETWORK_RAW_TCP_LOCAL: …`). Absent quand il n'y en a pas.
+       * (par ex. `SANDBOX_NETWORK_SERVER_SAME_JOB: …`), les faiblesses mesurées
+       * sur cette machine comprises (`SandboxWeaknessCode`). Absent quand il
+       * n'y en a pas.
        */
       readonly limits?: readonly string[];
     }
@@ -129,10 +145,35 @@ export interface JobContainer {
   close(): Promise<void>;
 }
 
+/** Le journal du bac à sable : un code stable, et ce qui a été vu. */
+export type SandboxLog = (code: string, fields: Record<string, unknown>) => void;
+
 /** Ce qu'un backend sait faire. */
 export interface SandboxBackend {
-  /** Sonde UNE fois par processus ; le résultat est mis en cache par l'appelant. */
-  probe(): Promise<SandboxStatus>;
+  /**
+   * Sonde UNE fois par processus ; le résultat est mis en cache par l'appelant.
+   *
+   * `signal` : celui qui pose l'échéance de la sonde (`createSandbox`) l'abat
+   * quand elle est passée (#1243). Le backend arrête alors son travail : ses
+   * commandes tuées, son conteneur fermé, par le même ménage borné que sa fin
+   * normale ; ce que ce ménage n'a pas pu faire se dit dans `log`
+   * (`SANDBOX_PROBE_CLEANUP_FAILED`). Une sonde abandonnée rejette avec
+   * `signal.reason`.
+   */
+  probe(signal: AbortSignal, log: SandboxLog): Promise<SandboxStatus>;
+  /**
+   * RELÂCHE tout ce que le backend tient (#1243) : `createSandbox` l'appelle
+   * une fois l'état rendu indisponible, quel qu'en soit le code (après
+   * l'abandon de la sonde quand il y en a un), car plus rien ne sera confiné
+   * dans ce processus. Ensuite le backend ne retient plus rien : aucune
+   * demande en attente, aucun processus auxiliaire, aucun serveur à l'écoute,
+   * aucun minuteur. UNE borne, qui part quand la relâche commence ; ce qui
+   * reste à la borne (sa sonde comprise : son ménage est repris par la
+   * relâche) est dit UNE fois dans `log` (`SANDBOX_RELEASE_FAILED`,
+   * `releaseWithin`, probe-session.ts). Une fois relâché, le backend n'ouvre plus de
+   * conteneur. Ne rejette jamais.
+   */
+  release(log: SandboxLog): Promise<void>;
   /**
    * Ouvre un conteneur dont seuls `writableRoots` (déjà résolus) sont
    * inscriptibles. `env` est l'environnement de son hôte. `readableRoots` :

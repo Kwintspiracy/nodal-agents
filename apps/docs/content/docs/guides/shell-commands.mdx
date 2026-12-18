@@ -149,8 +149,9 @@ kinds of action Nodal recognises in what the agent asks to run. Each one is
   `wget -O`…), and it is not watertight: what programs write on their own is
   not bounded. That covers a copy (`cp`), a redirection it cannot place, a
   config file (`curl -K`, `aria2c -i`), a glued `git -C/path`, or a link made
-  in the same line. Bounding that takes an operating-system sandbox
-  ([#628](https://github.com/Kwintspiracy/nodal-agents/issues/628)).
+  in the same line. What bounds that is the [sandbox](/docs/guides/sandbox):
+  where it is available and on, what runs writes only in its folders,
+  whatever the text says.
 - A download into a program's own store (`comfy model download`,
   `ollama pull`, `docker pull`, `podman pull`, `hf download` without
   `--local-dir`) names no path and runs without asking unless downloads are
@@ -227,12 +228,14 @@ the scripts that text runs. It does not read what a program fetches, decodes or
 writes while it runs: code downloaded and run in the same line, a file a script
 writes and then runs, a module a script imports, a line assembled at run
 time, or a program's own functions (`os.remove`, `fs.rmSync`,
-`urllib.request`). Code the agent runs can read, delete or download anything
-your user account can reach without the list seeing it. Where a download lands
-is read; the rest of the shell is not kept inside the agent's folders, only the
-file tools are confined to them. Keeping what a program does inside a folder is
-the job of an operating-system sandbox, which Nodal does not have yet
-([#628](https://github.com/Kwintspiracy/nodal-agents/issues/628)).
+`urllib.request`). Keeping what a program does inside a folder is the job of
+the [sandbox](/docs/guides/sandbox). Where it is on, what the agent runs writes
+only in its folders, can read your files but not Nodal's data, and reaches the
+internet only through Nodal's proxy. Where it is unavailable or off (macOS and Linux today, or a
+workspace that turned it off), code the agent runs can read, delete or
+download anything your user account can reach without the list seeing it:
+where a download lands is read, the rest of the shell is not kept inside the
+agent's folders, only the file tools are confined to them.
 
 ## The safety floor — commands that never auto-run
 
@@ -303,7 +306,11 @@ safety net.
   command at once, the same way.
 - Background processes: a process a command leaves running (a dev server,
   `start /b …` on Windows, `… &` on Unix) keeps running for the next commands
-  of the same task, so a later command can reach the server. When the task
+  of the same task, so a later command can reach the server. Whether your
+  browser can open a server started in Nodal's sandbox depends on the
+  computer: Nodal measures it when it starts, and the
+  [sandbox page](/docs/guides/sandbox#what-it-does-not-stop) says what it
+  means. When the task
   ends, however it ends (done, failed, stopped, or lost when Nodal restarted),
   Nodal stops every process the task started, detached ones included. The
   same goes for a coding CLI the agent runs (`code_task`, a Claude Code or
@@ -335,3 +342,4 @@ double-checking wastes approvals and adds latency.
 - [Concepts: Agents](/docs/concepts/agents)
 - [Concepts: Proof](/docs/concepts/proof) — the snapshot taken before a command writes
 - [Concepts: Connectors & MCP](/docs/concepts/connectors-and-mcp)
+- [Sandbox](/docs/guides/sandbox) — what a confined command can and cannot do

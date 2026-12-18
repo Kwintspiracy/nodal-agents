@@ -26,7 +26,7 @@ import {
   resolveRunWorkspaces,
 } from '@nodal-agents/tools';
 import { acquireWorkspaceLocks, WorkspaceLockedError, type HeldLocks } from './workspace-locks.ts';
-import { openProcessScope } from '@nodal-agents/sandbox';
+import { defaultSandbox, openProcessScope } from '@nodal-agents/sandbox';
 import { DEFAULT_LIMITS } from '@nodal-agents/orchestration';
 import { buildCliAuditRow } from './audit.ts';
 import { shellPostureForTurn, watchBrakeDuringTurn } from './shell-turn.ts';
@@ -236,7 +236,7 @@ export async function runCliRuntimeChatTurn(args: {
       db,
       buildCliRuntimeJobContext({
         origin: args.origin ?? 'dashboard',
-        deployment: await getDeploymentContext(db, entityId),
+        deployment: await getDeploymentContext(db, entityId, defaultSandbox()),
         task: message,
         workspaceGit,
         workspaces: wsRows,

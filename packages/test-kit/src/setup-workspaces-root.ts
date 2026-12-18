@@ -30,7 +30,9 @@ process.env['NODALAI_SANDBOX_DIR'] ??= mkdtempSync(join(tmpdir(), 'nodalai-test-
 // refused for want of this config. Notional values: no test reads them
 // expecting the real test database (spinUpTestDb hands back a db handle, not an
 // env var). A suite that needs specific ports (sandbox-proxy-windows) overrides
-// them, since this is `??=`.
+// them, since this is `??=`. The database URL carries a password, as the
+// runner's always does: the sandbox refuses a local database reached without
+// one (#1243, `databasePasswordCheck`).
 process.env['PORT'] ??= '3001';
 process.env['WEB_PORT'] ??= '3000';
-process.env['DATABASE_URL'] ??= 'postgres://nodal@127.0.0.1:25432/nodal';
+process.env['DATABASE_URL'] ??= 'postgres://nodal:notional-test-password@127.0.0.1:25432/nodal';

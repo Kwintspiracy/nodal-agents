@@ -29,8 +29,9 @@ import {
  * Ce fichier prouve le FLUX d'un job (approbation, téléchargement dans le
  * workspace, durée de vie de ce qu'une commande lance). Ses cas réseau (un
  * `curl` vers un serveur HTTP local, un serveur joint par la commande
- * suivante) passent par le proxy : sous Windows ses jobs tournent donc sous
- * la valeur PRODUIT `proxy`. Là où le proxy n'est pas joignable
+ * suivante du même job) passent par la boucle locale, ouverte en direct
+ * (#1243) : sous Windows ses jobs tournent donc sous la valeur PRODUIT
+ * `proxy`. Là où le proxy n'est pas joignable
  * (windows-11-arm) le bac à sable est indisponible et ces cas tournent hors
  * bac à sable, dans le Job Object du job (#755). Ailleurs (Linux CI), le bac
  * à sable de la plateforme.
