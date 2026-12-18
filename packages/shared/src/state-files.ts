@@ -48,17 +48,19 @@ import {
   fstatSync,
   fsyncSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { homedir } from 'node:os';
-import { dirname, posix, win32 } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, posix, win32 } from 'node:path';
 import { createFileExclusive } from './exclusive-create';
 import { nodalHome, nodalHomeEntry } from './nodal-home';
 
@@ -332,19 +334,69 @@ function windowsUserSid(): string {
 }
 
 /**
- * Make `path` readable and writable by its owner only, and check that it is.
- * Throws when that could not be done: the caller writes nothing secret then.
+ * Make `path` readable and writable by its owner only. `assertOwnerOnly`
+ * checks the result, whatever did the restriction.
+ *
+ * Windows: a new file carries what its folder hands down (inherited entries)
+ * or, in a folder that hands down nothing, the account's default entries
+ * (itself, Administrators, SYSTEM) as its OWN entries. `/reset` drops its own
+ * entries, `/inheritance:r` the inherited ones, `/grant:r` leaves the owner.
  */
 function restrictToOwner(path: string): void {
   if (HOST_IS_WINDOWS) {
-    execFileSync(
-      systemTool('icacls.exe'),
-      [path, '/inheritance:r', '/grant:r', `*${windowsUserSid()}:F`],
-      { stdio: 'pipe', windowsHide: true },
-    );
+    const icacls = systemTool('icacls.exe');
+    execFileSync(icacls, [path, '/reset'], { stdio: 'pipe', windowsHide: true });
+    execFileSync(icacls, [path, '/inheritance:r', '/grant:r', `*${windowsUserSid()}:F`], {
+      stdio: 'pipe',
+      windowsHide: true,
+    });
     return;
   }
   chmodSync(path, 0o600);
+}
+
+/** The DACL of `path` in SDDL (`D:P(A;;FA;;;S-1-…)`), as `icacls /save` gives it. */
+function windowsDacl(path: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
+  try {
+    const saved = join(dir, 'acl');
+    execFileSync(systemTool('icacls.exe'), [path, '/save', saved], {
+      stdio: 'pipe',
+      windowsHide: true,
+    });
+    // UTF-16: the file name on one line, its security descriptor on the next.
+    const sddl =
+      readFileSync(saved, 'utf16le')
+        .replace(/^\uFEFF/, '')
+        .split(/\r?\n/)[1] ?? '';
+    return sddl.trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Check that `path` is readable and writable by its owner only. Throws when it
+ * is not: the caller writes nothing secret then.
+ */
+function assertOwnerOnly(path: string): void {
+  if (HOST_IS_WINDOWS) {
+    const dacl = windowsDacl(path);
+    const flags = /^D:([A-Z]*)/.exec(dacl)?.[1] ?? '';
+    const entries = [...dacl.matchAll(/\(([^)]*)\)/g)].map((m) => m[1]);
+    const sid = windowsUserSid();
+    const ownerOnly =
+      flags.includes('P') &&
+      entries.length === 1 &&
+      (entries[0] === `A;;FA;;;${sid}` || entries[0] === `A;;0x1f01ff;;;${sid}`);
+    if (!ownerOnly) {
+      throw new Error(
+        `its access list is not its owner's alone (${dacl || 'unreadable'}): ` +
+          'the disk does not keep per-user permissions, or they could not be set',
+      );
+    }
+    return;
+  }
   const st = statSync(path);
   if ((st.mode & 0o077) !== 0) {
     throw new Error(
@@ -412,6 +464,7 @@ function writeNewFile(
   let fd: number;
   try {
     (seams.restrictToOwner ?? restrictToOwner)(path);
+    assertOwnerOnly(path);
     seams.beforeFirstByte?.(path);
     fd = openForFirstByte(path);
   } catch (err) {

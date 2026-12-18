@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -407,6 +408,54 @@ describe('every file written is private to its owner BEFORE its first byte @cap:
       expect(aclOf(file).map((e) => e.toLowerCase())).toEqual([`${me()}:(F)`.toLowerCase()]);
     },
   );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: in a folder that hands down no entry, the entries the system gives a new file are removed too (icacls)',
+    () => {
+      // A folder whose own entry is not inheritable: a file created in it gets
+      // the account's default entries (itself, Administrators, SYSTEM) as its
+      // OWN entries, which removing inheritance does not touch.
+      const sid = /"(S-1-[0-9-]+)"\s*$/.exec(
+        execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+          encoding: 'utf-8',
+        }).trim(),
+      )?.[1];
+      execFileSync(windowsTool('icacls.exe'), [
+        aclDir,
+        '/inheritance:r',
+        '/grant:r',
+        `*${sid}:(F)`,
+      ]);
+      writeFileSync(join(aclDir, 'plain.txt'), 'x');
+      expect(aclOf(join(aclDir, 'plain.txt')).length).toBeGreaterThan(1);
+      const owner = [`${me()}:(F)`.toLowerCase()];
+      const created = join(aclDir, 'new.json');
+      createStateFile(created, '{"n":7}', COUNTER);
+      expect(aclOf(created).map((e) => e.toLowerCase())).toEqual(owner);
+      const replaced = join(aclDir, 'state.json');
+      replaceStateFile(replaced, '{"n":1}', COUNTER);
+      replaceStateFile(replaced, '{"n":2}', COUNTER);
+      expect(aclOf(replaced).map((e) => e.toLowerCase())).toEqual(owner);
+      expect(aclOf(lastGoodCopyPath(replaced)).map((e) => e.toLowerCase())).toEqual(owner);
+    },
+  );
+
+  it('a restriction that returns without making the file private is caught: nothing is written', () => {
+    const file = join(dir, 'state.json');
+    replaceStateFile(file, '{"n":1}', COUNTER);
+    const err = catchError(() =>
+      replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', COUNTER, {
+        // Says nothing and leaves what the folder (Windows) or a wide mode
+        // (POSIX) gave the file: the check after it, not its silence, decides.
+        restrictToOwner: (tmp) => {
+          if (process.platform !== 'win32') chmodSync(tmp, 0o644);
+        },
+      }),
+    );
+    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
 
   it.skipIf(process.platform !== 'win32')(
     'Windows: a handle opened on the empty file before it was made private stops the write, and reads nothing',
