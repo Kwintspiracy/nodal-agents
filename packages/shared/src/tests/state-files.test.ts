@@ -395,9 +395,10 @@ describe('every file written is private to its owner BEFORE its first byte @cap:
       // The target and its last good copy are those files, renamed: same ACL.
       expect(aclOf(file).map((e) => e.toLowerCase())).toEqual(owner);
       expect(aclOf(lastGoodCopyPath(file)).map((e) => e.toLowerCase())).toEqual(owner);
-      // And what a folder would have given it is inherited entries: not these.
+      // And a file written plainly in that folder carries something else: what
+      // the folder hands down, or the account's default entries.
       writeFileSync(join(aclDir, 'plain.txt'), 'x');
-      expect(aclOf(join(aclDir, 'plain.txt')).some((e) => e.includes('(I)'))).toBe(true);
+      expect(aclOf(join(aclDir, 'plain.txt')).map((e) => e.toLowerCase())).not.toEqual(owner);
     },
   );
 
