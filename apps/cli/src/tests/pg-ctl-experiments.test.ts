@@ -812,8 +812,8 @@ try {
   if (o.output === 'pipes') {
     c.stdout.on('data', take);
     c.stderr.on('data', take);
-    c.stdout.on('end', () => appendFileSync(o.status + '.events', 'stdout end at ' + (Date.now() - t0) + ' ms\n'));
-    c.stderr.on('end', () => appendFileSync(o.status + '.events', 'stderr end at ' + (Date.now() - t0) + ' ms\n'));
+    c.stdout.on('end', () => appendFileSync(o.status + '.events', 'stdout end at ' + (Date.now() - t0) + ' ms\\n'));
+    c.stderr.on('end', () => appendFileSync(o.status + '.events', 'stderr end at ' + (Date.now() - t0) + ' ms\\n'));
   }
   c.on('error', (e) => { say({ error: e.message }); process.exit(2); });
   c.on('exit', (code) => {
@@ -879,6 +879,15 @@ async function startA3(
   const script = join(base, 'launcher.cjs');
   const status = join(base, 'status.json');
   writeFileSync(script, LAUNCHER);
+  // The launcher is source in a template literal: an escape the template eats
+  // (a `\n` inside one of its strings) breaks it, and a launcher that does not
+  // parse starts nothing. That is what run 50404319062 measured for every wp
+  // case, reported as "START FAILS" with the tests green. Checked first, so a
+  // broken launcher is a red test, never a start that "fails".
+  const checked = await execa(process.execPath, ['--check', script], { reject: false });
+  if (checked.exitCode !== 0) {
+    throw new Error(`the launcher script does not parse: ${String(checked.stderr)}`);
+  }
   const exe = WIN ? '.exe' : '';
   const o =
     form === 'a3'
@@ -920,6 +929,10 @@ async function startA3(
   });
   if (kind === 'no console') child.unref();
   const launcherPid = child.pid ?? -1;
+  let launcherErr = '';
+  child.stderr?.on('data', (d: Buffer) => {
+    launcherErr += d.toString();
+  });
   // The launcher has returned when it has exited AND, for the one whose
   // output is a pipe, that pipe has closed: nothing it started holds it.
   const returned = new Promise<number>((resolve) => {
@@ -944,6 +957,18 @@ async function startA3(
   const pgCtl = existsSync(status)
     ? (JSON.parse(readFileSync(status, 'utf8')) as A3Start['pgCtl'])
     : null;
+  // A start that did not reach pg_ctl measured nothing: red, with what the
+  // launcher said, never a row reading "START FAILS".
+  if (pgCtl === null) {
+    throw new Error(
+      `the launcher left no result (${kind}, ${form}): pg_ctl was never run; launcher stderr ${JSON.stringify(launcherErr.slice(-1500))}`,
+    );
+  }
+  if (typeof pgCtl.code !== 'number') {
+    throw new Error(
+      `pg_ctl did not run to an exit code (${kind}, ${form}): ${JSON.stringify(pgCtl)}`,
+    );
+  }
   let desktop = '';
   if (WIN && before !== null) {
     // Two roots: the launcher, and pg_ctl. pg_ctl has exited by now, so the
