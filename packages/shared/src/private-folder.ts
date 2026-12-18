@@ -595,21 +595,7 @@ function setFolderList(dir: string, me: string, deadline: number): void {
   const scratch = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
   let failure: unknown = null;
   try {
-    runTool(
-      dir,
-      icacls,
-      [
-        scratch,
-        '/inheritance:r',
-        '/grant:r',
-        `*${me}:(OI)(CI)F`,
-        '*S-1-5-18:(OI)(CI)F',
-        '*S-1-5-32-544:(OI)(CI)F',
-      ],
-      process.env,
-      'setting the permissions',
-      deadline,
-    );
+    // MUTATION (#1217, never merged): the working folder not made private first.
     const where = read(scratch, [], deadline);
     const fault = faultOf(scratch, where);
     if (fault !== null) {
