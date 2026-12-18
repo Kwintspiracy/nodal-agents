@@ -173,12 +173,23 @@ describe('scanForFsWritesOutsideGuard (file tools write only through the .git gu
       'default.ts': "import fs from 'fs';\n",
       'required.ts': "const fs = require('node:fs');\n",
       'dynamic.ts': "const fsp = await import('node:fs/promises');\n",
-      'open-write.ts': "const h = await open(target, 'wx');\n",
-      'open-append.ts': 'const h = await open(target, "a+");\n',
+      // `open` is a writer WHATEVER the flag (Codex, #1252 pass 1): a computed
+      // flag, a joined path, or `FileHandle.writeFile` are out of sight of a
+      // scan of the call. Its import is what is refused.
+      'open-computed.ts':
+        "import { open } from 'node:fs/promises';\n" +
+        'const h = await open(join(root, name), flags);\nawait h.writeFile(data);\n',
+      'open-read-flag.ts':
+        "import { open, stat } from 'node:fs/promises';\nconst h = await open(target, 'r');\n",
+      'open-sync.ts': "import { openSync } from 'node:fs';\n",
+      'write-stream.ts': "import { createWriteStream } from 'node:fs';\n",
+      'reexport-star.ts': "export * from 'node:fs/promises';\n",
+      'reexport-named.ts': "export { writeFile as save } from 'fs/promises';\n",
       // What reads only: never reported.
       'reader.ts':
-        "import { readFile, readlink, realpath, stat, lstat, open } from 'node:fs/promises';\n" +
-        "const h = await open(target, 'r');\n",
+        "import { readFile, readlink, realpath, stat, lstat, opendir } from 'node:fs/promises';\n" +
+        "import { createReadStream } from 'node:fs';\n" +
+        "export { readFile } from 'node:fs/promises';\n",
       'type-only.ts': "import type { WriteStream } from 'node:fs';\n",
       'type-member.ts': "import { stat, type FileHandle } from 'node:fs/promises';\n",
       // The host of the guarded writes, spared by skipFiles.
@@ -203,11 +214,15 @@ describe('scanForFsWritesOutsideGuard (file tools write only through the .git gu
       'multiline.ts',
       'named.ts',
       'namespace.ts',
-      'open-append.ts',
-      'open-write.ts',
+      'open-computed.ts',
+      'open-read-flag.ts',
+      'open-sync.ts',
       'promises-member.ts',
+      'reexport-named.ts',
+      'reexport-star.ts',
       'required.ts',
       'sync.ts',
+      'write-stream.ts',
     ]);
     const multiline = v.find((x) => x.file.endsWith('multiline.ts'));
     expect(multiline?.line).toBe(1);

@@ -7,7 +7,9 @@
 // resolved under (`roots`: the workspace roots, or the skill folder). A tool
 // cannot write in git's data without going through here:
 // `architecture.test.ts` refuses, anywhere else in the package, any import of
-// a writing function of `node:fs`, and any `open` with a writing flag.
+// a writing function of `node:fs` and of `open` (a descriptor can be opened
+// for writing whatever the flag looks like). A reader that needs a descriptor
+// takes it from `openForReading` below.
 //
 // The tools also resolve their targets with `resolveWritePath`, which applies
 // the same guard: the refusal then comes before an approval card or an
@@ -116,4 +118,14 @@ export async function utimes(
 export async function openExclusive(roots: WriteRoots, path: string): Promise<FileHandle> {
   await judge(roots, path);
   return fsOpen(path, 'wx');
+}
+
+/**
+ * Opens `path` READ-ONLY: the one way for the package's readers to hold a
+ * descriptor, since `open` itself is reserved to this module. Nothing is
+ * written, so nothing is judged; a write through this handle fails at the
+ * system.
+ */
+export async function openForReading(path: string): Promise<FileHandle> {
+  return fsOpen(path, 'r');
 }

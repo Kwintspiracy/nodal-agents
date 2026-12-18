@@ -486,18 +486,32 @@ export const GIT_SPAWN_RULES: ReadonlyArray<{ readonly rule: string; readonly pa
 
 /**
  * Every write to disk of a package goes through ONE module (in
- * `packages/tools`: `builtin/file-ops/guarded-fs.ts`), which runs the `.git`
- * guard on each path it writes. A write made beside it would skip the guard,
- * and no behaviour test would notice.
+ * `packages/tools`: `builtin/file-ops/guarded-fs.ts`), which runs the guard
+ * on each path it writes. A write made beside it would skip the guard, and no
+ * behaviour test would notice.
  *
- * What the rule catches, in shipped code (test files are not read: they set
- * up their trees with direct writes):
+ * What the rule refuses, in shipped code (test files are not read: they set
+ * up their trees with direct writes), outside the files the package names:
  *   - a named import of a writing function from `fs` / `fs/promises` (with or
- *     without `node:`), its `Sync` form included, even across lines;
+ *     without `node:`), its `Sync` form included, aliased, even across lines;
+ *   - a named import of `open` / `openSync`, WHATEVER the flag: a descriptor
+ *     opened for writing (`FileHandle.writeFile`, a computed flag) is not
+ *     visible to a scan of the call. A reader that needs a descriptor takes
+ *     it from the guarded module (`openForReading`);
  *   - a namespace or default import of `fs` (`import * as fs`, `import fs`),
  *     a `require('fs')` or an `import('fs')`: through them any writer is
  *     reachable without being named in the import;
- *   - `open(…)` with a writing flag (`w`, `a`, `+`): `open` itself also reads.
+ *   - a RE-EXPORT of `fs` (`export * from 'fs'`, `export { writeFile } from
+ *     'fs'`): the writer would then be imported from a module of the package,
+ *     out of this rule's sight.
+ *
+ * What it CANNOT see, said here so no one reads more into a green test: a
+ * third-party library that writes a path it is handed (the writer then never
+ * imports `fs` itself), a native addon, a child process. In `packages/tools`
+ * none of the writers hands a path to write to anything else today (the PDF,
+ * the speech and the Office files are rendered to bytes, then written through
+ * the guarded module), and the resolution layer (`resolveWritePath`) judges
+ * every target a tool declares before anything runs.
  *
  * The file that hosts the guarded writes is passed in `skipFiles` by the
  * package that owns it, with any other file whose writes go to paths Nodal
@@ -524,6 +538,7 @@ const FS_WRITERS = [
   'chown',
   'lchown',
   'createWriteStream',
+  'open',
   'promises',
 ] as const;
 
@@ -545,8 +560,11 @@ export const FS_WRITE_RULES: ReadonlyArray<{ readonly rule: string; readonly pat
     ),
   },
   {
-    rule: 'fs-open-for-write-outside-guard',
-    pattern: /\bopen(?:Sync)?\s*\(\s*[^,()]+,\s*['"`][^'"`]*[wa+][^'"`]*['"`]/g,
+    rule: 'fs-reexport-outside-guard',
+    pattern: new RegExp(
+      String.raw`export\s+(?!type\b)(?:\*(?:\s+as\s+\w+)?|\{[^}]*\b(?:${FS_WRITERS.join('|')})(?:Sync)?\b[^}]*\})\s*from\s*${FS_MODULE}`,
+      'g',
+    ),
   },
 ];
 

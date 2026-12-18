@@ -55,14 +55,23 @@
 // qui échoue laisse la source en place (`claimName`, `removeSource`).
 
 import { randomBytes } from 'node:crypto';
-import { lstat, open, readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { ToolContext, ToolDefinition } from '../../types';
 import { failureText, filesCard } from '../../presenters';
 import { deliverableTypeForWrittenFile } from '../../verification/written-file-type';
-import { copyFile, link, mkdir, openExclusive, rename, unlink, utimes } from './guarded-fs';
+import {
+  copyFile,
+  link,
+  mkdir,
+  openExclusive,
+  openForReading,
+  rename,
+  unlink,
+  utimes,
+} from './guarded-fs';
 import {
   resolveAndCheckPath,
   resolveWritePath,
@@ -462,7 +471,7 @@ function sameIdentity(now: BigIntStats, ref: BigIntStats): boolean {
 async function sameBytes(a: string, b: string): Promise<boolean> {
   const [sa, sb] = await Promise.all([lstat(a), lstat(b)]);
   if (!sa.isFile() || !sb.isFile() || sa.size !== sb.size) return false;
-  const [ha, hb] = await Promise.all([open(a, 'r'), open(b, 'r')]);
+  const [ha, hb] = await Promise.all([openForReading(a), openForReading(b)]);
   try {
     const [ba, bb] = [Buffer.alloc(1 << 20), Buffer.alloc(1 << 20)];
     for (;;) {
