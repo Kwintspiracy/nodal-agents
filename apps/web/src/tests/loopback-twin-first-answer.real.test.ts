@@ -18,7 +18,10 @@
 //     event, and every other kind of request the dashboard serves follows at
 //     once on its own connection: a page, an API route, a built static file,
 //     a public file, a WebSocket upgrade. None gets a byte, or is closed,
-//     before [::1] is seen accepting (also tried every 2 ms);
+//     before [::1] is seen accepting (also tried every 2 ms). A production
+//     server leaves the upgrade (a path with no WebSocket there) open
+//     without a byte, measured in CI: it answers nothing, in that moment or
+//     after;
 //   - then the same API request gets the same status, type and body by
 //     127.0.0.1 and by [::1];
 //   - with another program already on [::1], the dashboard exits
@@ -199,7 +202,10 @@ function requestOf(kind: Kind, port: number): string {
 
 interface Outcome {
   readonly kind: Kind;
-  /** ms from the launch: the first byte of the answer, or the end of the connection. */
+  /**
+   * ms from the launch: the first byte of the answer, or the end of the
+   * connection; null when it stayed open without a byte (`NO_ANSWER`).
+   */
   readonly at: number | null;
   /** The first line received; empty when the connection ended without a byte. */
   readonly head: string;
@@ -231,7 +237,7 @@ function send(socket: Socket, kind: Kind, bytes: string, t0: number): Promise<Ou
       error = e.code ?? e.message;
     });
     socket.once('close', () => finish(''));
-    socket.setTimeout(240_000, () => {
+    socket.setTimeout(120_000, () => {
       error = 'TIMEOUT';
       finish('');
     });
@@ -274,16 +280,38 @@ async function requestsInTheWindow(
     await v6Watch;
     return { v4, v6, outcomes: [] };
   }
+  const sockets: Socket[] = [first];
   const [firstKind, ...others] = KINDS;
-  const outcomes = await Promise.all([
+  const sends = [
     send(first, firstKind!, requestOf(firstKind!, port), t0),
     ...others.map(async (kind): Promise<Outcome> => {
       const s = await tryConnect('127.0.0.1', port);
-      return s === null
-        ? { kind, at: Math.round(performance.now() - t0), head: '', error: 'REFUSED' }
-        : send(s, kind, requestOf(kind, port), t0);
+      if (s === null) {
+        return { kind, at: Math.round(performance.now() - t0), head: '', error: 'REFUSED' };
+      }
+      sockets.push(s);
+      return send(s, kind, requestOf(kind, port), t0);
     }),
-  ]);
+  ];
+  // A request the server keeps open without a byte (a production server
+  // leaves an upgrade on a path that has no WebSocket that way) is not waited
+  // for forever: once every HTTP request has its outcome and [::1] was seen,
+  // or the server exited, it gets 5 s more, then reads as never answered
+  // (`at: null`). It answered nothing in the window either way.
+  const settled = (async (): Promise<void> => {
+    await Promise.all(sends.filter((_, i) => KINDS[i] !== 'WebSocket upgrade'));
+    await v6Watch;
+    await new Promise((r) => setTimeout(r, 5_000));
+  })();
+  const outcomes = await Promise.all(
+    sends.map((p, i) =>
+      Promise.race([
+        p,
+        settled.then((): Outcome => ({ kind: KINDS[i]!, at: null, head: '', error: 'NO_ANSWER' })),
+      ]),
+    ),
+  );
+  for (const s of sockets) s.destroy();
   await v6Watch;
   return { v4, v6, outcomes };
 }
@@ -315,8 +343,9 @@ describe.skipIf(!RUN)(
         for (const o of seen.outcomes.filter((x) => x.kind !== 'WebSocket upgrade')) {
           expect(o.head, `${o.kind} ${output()}`).toMatch(/^HTTP\/1\.1 \d{3} /);
         }
-        // Nothing, not a byte and not a close, before [::1] accepted.
-        const early = seen.outcomes.filter((o) => o.at === null || o.at < seen.v6!);
+        // Nothing, not a byte and not a close, before [::1] accepted. An
+        // upgrade left open without a byte (`at: null`) answered nothing.
+        const early = seen.outcomes.filter((o) => o.at !== null && o.at < seen.v6!);
         expect(early, output()).toEqual([]);
         expect(output()).toContain(
           `[loopback-twin] web LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
