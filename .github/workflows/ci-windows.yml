@@ -221,3 +221,52 @@ jobs:
           name: vitest-reports-windows-${{ matrix.shard }}
           path: ${{ runner.temp }}/vitest-reports
           if-no-files-found: warn
+
+  # ── Le mode de langage contraint de PowerShell (#1217) ──────────────────────
+  # Une machine gérée peut imposer à PowerShell le mode de langage contraint,
+  # qui refuse les appels de méthode .NET. Le lecteur et l'écriture des droits
+  # du dossier de Nodal n'en font aucun (whoami.exe, Get-Acl, icacls.exe) : ce
+  # job le prouve sur leurs vrais tests, le mode posé pour la MACHINE (le seul
+  # niveau où Windows PowerShell 5.1 le lit ; posé pour un processus, il est
+  # sans effet), sur son propre runner : aucune autre suite ne tourne sous ce
+  # réglage. Le mode est vérifié avant les tests : s'il n'est pas actif, le job
+  # est ROUGE, jamais vert sans preuve. Les étapes d'après le réglage tournent
+  # sous cmd : PowerShell 7 le lit aussi, et une étape pwsh n'aurait plus pu le
+  # retirer (mesuré, run 50409525320). Mesures du job : voir la PR #1217.
+  constrained-language:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Put PowerShell in constrained language mode, for the machine
+        timeout-minutes: 1
+        shell: cmd
+        run: reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /t REG_SZ /d 4 /f
+
+      - name: Check that a new Windows PowerShell starts in constrained language mode
+        timeout-minutes: 2
+        shell: cmd
+        run: node scripts/expect-powershell-language-mode.mjs ConstrainedLanguage
+
+      - name: The permission reader and writer, in constrained language mode
+        timeout-minutes: 10
+        shell: cmd
+        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts src/tests/windows-powershell.test.ts
+
+      - name: Take PowerShell out of constrained language mode
+        if: always()
+        timeout-minutes: 1
+        shell: cmd
+        run: reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f
