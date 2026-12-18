@@ -8,6 +8,9 @@ import {
   formatPortRotation,
   listenersOnPort,
   portConflictRefusal,
+  readInstallPort,
+  foreignListenersOf,
+  planInstallPorts,
 } from '../lib/ports.ts';
 import { createServer } from 'net';
 import { readFileSync } from 'node:fs';
@@ -56,13 +59,13 @@ async function blockConsecutivePorts(
 
 describe('findFreePort', () => {
   it('returns a number in the valid port range', async () => {
-    const port = await findFreePort(40000);
+    const port = await findFreePort('web', 40000);
     expect(port).toBeGreaterThanOrEqual(1024);
     expect(port).toBeLessThanOrEqual(65535);
   });
 
   it('returns a port that can actually be bound', async () => {
-    const port = await findFreePort(40001);
+    const port = await findFreePort('web', 40001);
     // Verify we can actually listen on the returned port
     await new Promise<void>((resolve, reject) => {
       const server = createServer();
@@ -79,7 +82,7 @@ describe('findFreePort', () => {
   it('returns the preferred port if it is free', async () => {
     // Use a high port unlikely to be in use
     const preferred = 59876;
-    const port = await findFreePort(preferred);
+    const port = await findFreePort('web', preferred);
     // Should be preferred or higher (if preferred was taken)
     expect(port).toBeGreaterThanOrEqual(preferred);
   });
@@ -99,7 +102,7 @@ describe('findFreePort', () => {
     });
 
     try {
-      const port = await findFreePort(blockedPort);
+      const port = await findFreePort('web', blockedPort);
       // Should have skipped the blocked port
       expect(port).not.toBe(blockedPort);
       expect(port).toBeGreaterThan(blockedPort);
@@ -113,7 +116,9 @@ describe('findFreePort', () => {
     const { base, servers } = await blockConsecutivePorts(maxAttempts);
 
     try {
-      await expect(findFreePort(base, maxAttempts)).rejects.toThrow('Could not find a free port');
+      await expect(findFreePort('web', base, maxAttempts)).rejects.toThrow(
+        'Could not find a free port',
+      );
     } finally {
       await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r()))));
     }
@@ -122,8 +127,8 @@ describe('findFreePort', () => {
 
 describe('isPortBindable', () => {
   it('returns true for a port that nothing is holding', async () => {
-    const port = await findFreePort(60100);
-    await expect(isPortBindable(port)).resolves.toBe(true);
+    const port = await findFreePort('web', 60100);
+    await expect(isPortBindable('web', port)).resolves.toBe(true);
   });
 
   it('returns false when the port is already in use', async () => {
@@ -137,7 +142,7 @@ describe('isPortBindable', () => {
     });
 
     try {
-      await expect(isPortBindable(blockedPort)).resolves.toBe(false);
+      await expect(isPortBindable('web', blockedPort)).resolves.toBe(false);
     } finally {
       await new Promise<void>((r) => blocker.close(() => r()));
     }
@@ -145,12 +150,12 @@ describe('isPortBindable', () => {
 
   it('returns false for an out-of-range port (negative)', async () => {
     // Out-of-range integers raise on listen(); the helper resolves to false.
-    await expect(isPortBindable(-1)).resolves.toBe(false);
+    await expect(isPortBindable('web', -1)).resolves.toBe(false);
   });
 
   it('does not throw — always resolves boolean', async () => {
     // Whatever the kernel says, the helper must not reject.
-    const result = await isPortBindable(0).catch(() => 'rejected');
+    const result = await isPortBindable('web', 0).catch(() => 'rejected');
     expect(typeof result).toBe('boolean');
   });
 });
@@ -187,7 +192,7 @@ describe.skipIf(!V6)(
     it('isPortBindable is false when another program listens on [::1] only', async () => {
       const held = await holdV6Only();
       try {
-        await expect(isPortBindable(held.port)).resolves.toBe(false);
+        await expect(isPortBindable('web', held.port)).resolves.toBe(false);
       } finally {
         await held.close();
       }
@@ -196,8 +201,83 @@ describe.skipIf(!V6)(
     it('findFreePort skips a port held on [::1] only', async () => {
       const held = await holdV6Only();
       try {
-        const port = await findFreePort(held.port);
+        const port = await findFreePort('web', held.port);
         expect(port).toBeGreaterThan(held.port);
+      } finally {
+        await held.close();
+      }
+    });
+
+    it('the database port has no twin: [::1] taken does not keep it from starting, nor move it', async () => {
+      const held = await holdV6Only();
+      try {
+        await expect(isPortBindable('postgres', held.port)).resolves.toBe(true);
+        await expect(findFreePort('postgres', held.port)).resolves.toBe(held.port);
+        const reading = await readInstallPort('postgres', held.port);
+        expect(reading.addresses.map((a) => [a.address, a.state.state])).toEqual([
+          ['127.0.0.1', 'free'],
+        ]);
+      } finally {
+        await held.close();
+      }
+    });
+
+    it('planInstallPorts: [::1] taken on the web port is refused, the same port as the database is kept, nothing moves', async () => {
+      const held = await holdV6Only();
+      try {
+        const free = await findFreePort('runner', held.port + 1);
+        const plan = await planInstallPorts(
+          { web: held.port, runner: free, postgres: held.port },
+          new Set(),
+        );
+        expect(plan).toEqual({
+          foreign: [
+            {
+              port: held.port,
+              address: '[::1]',
+              pid: process.platform === 'win32' ? process.pid : null,
+            },
+          ],
+          moves: [],
+        });
+      } finally {
+        await held.close();
+      }
+    });
+
+    it('planInstallPorts: a port our own killed orphan still holds (a ghost) is moved, not refused', async () => {
+      const held = await holdV6Only();
+      try {
+        const free = await findFreePort('runner', held.port + 1);
+        const plan = await planInstallPorts(
+          { web: free, runner: held.port, postgres: free },
+          new Set([held.port]),
+        );
+        expect(plan.foreign).toEqual([]);
+        expect(plan.moves.map((m) => [m.name, m.from])).toEqual([['runner', held.port]]);
+        expect(plan.moves[0]?.to).toBeGreaterThan(held.port);
+      } finally {
+        await held.close();
+      }
+    });
+
+    it('the holder of [::1] is named the same way on every system: address, port, and the pid where the system gives one', async () => {
+      const held = await holdV6Only();
+      try {
+        const reading = await readInstallPort('runner', held.port);
+        expect(reading.bindable).toBe(false);
+        expect(reading.addresses.map((a) => [a.address, a.state.state])).toEqual([
+          ['127.0.0.1', 'free'],
+          ['::1', 'in_use'],
+        ]);
+        // netstat is read on Windows only: elsewhere the pid is not invented.
+        expect(await foreignListenersOf(reading)).toEqual([
+          {
+            port: held.port,
+            address: '[::1]',
+            pid: process.platform === 'win32' ? process.pid : null,
+          },
+        ]);
       } finally {
         await held.close();
       }
@@ -253,6 +333,15 @@ describe('the refusal for a port somebody else holds @cap:installer-et-demarrer/
         '  work. Stop it yourself, or change the port in CONFIG.',
     );
   });
+
+  it('the same text where the system gives no pid: the address and the reason, no pid invented', () => {
+    expect(portConflictRefusal([{ port: 3001, address: '[::1]', pid: null }], 'CONFIG')).toBe(
+      'Port conflict with a process that is not ours:\n' +
+        '  - [::1]:3001 is held by a program Nodal-Agents did not start (this system does not say which pid)\n\n' +
+        '  Nodal-Agents will not kill a process it did not start — it could be your own\n' +
+        '  work. Stop it yourself, or change the port in CONFIG.',
+    );
+  });
 });
 
 describe('DEFAULT_PORTS', () => {
@@ -288,14 +377,13 @@ describe('formatPortRotation @cap:installer-et-demarrer/moteur', () => {
     expect(lines).toEqual(['  - postgres: 25432 → 25433']);
   });
 
-  it('is what `up` prints when it rotates, with the holder actually measured', () => {
-    // Read from source: the rotation block runs inside `runUp`, which cannot be
-    // driven here without a real config and real ports. What IS checkable is
-    // that `up` asks who holds the old port and hands the answer to this
-    // formatter — remove either and this goes red.
+  it('is what `up` prints when it rotates the plan it made', () => {
+    // Read from source: the printing runs inside `runUp`, which cannot be
+    // driven here without a real config. The plan itself (who holds the old
+    // port, measured) is tested for real in `planInstallPorts` below.
     const up = readFileSync(new URL('../commands/up.ts', import.meta.url), 'utf-8');
-    const block = up.slice(up.indexOf('const portChanges'), up.indexOf('writeConfig(config)'));
-    expect(block).toContain('heldBy: await pidListeningOnPort(configured)');
+    const block = up.slice(up.indexOf('moves: portChanges'), up.indexOf('writeConfig(config)'));
+    expect(block).toContain('moves: portChanges } = await planInstallPorts(config.ports');
     expect(block).toContain('formatPortRotation(portChanges)');
   });
 

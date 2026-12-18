@@ -61,7 +61,7 @@ async function probe(): Promise<EmbeddedPostgresProbe> {
     // vitest par paquet, et trois d'entre eux démarrent de vrais clusters. Le
     // `fileParallelism: false` de ce paquet ne voit pas les autres processus.
     const handle = await withPostgresClusterStart('cli/postgres-logging', async () => {
-      const port = await findFreePort(25460);
+      const port = await findFreePort('postgres', 25460);
       const started = await startEmbeddedPostgres(dataDir, port, 'nodalai-test', logDir);
       // Inscrit : ce cluster vit jusqu'à l'`afterAll` du fichier, donc bien
       // au-delà de son démarrage, et un Ctrl+C entre-temps doit l'emporter.

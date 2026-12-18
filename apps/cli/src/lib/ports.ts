@@ -1,6 +1,13 @@
 // ports.ts — find available ports for services
 
-import { LOOPBACK_V4, LOOPBACK_V6, probeLoopbackAddress } from '@nodal-agents/shared/loopback-twin';
+import {
+  INSTALL_PORT_ADDRESSES,
+  LOOPBACK_V4,
+  probeLoopbackAddress,
+  type InstallService,
+  type LoopbackAddress,
+  type LoopbackAddressState,
+} from '@nodal-agents/shared/loopback-twin';
 
 /** One listening socket as `netstat` shows it: its local address and its pid. */
 export interface PortListener {
@@ -54,22 +61,28 @@ export interface ForeignListener {
   readonly port: number;
   /** As netstat writes it: `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`. */
   readonly address: string;
-  readonly pid: number;
+  /** Null where this system gives no pid for a port (netstat is read on Windows only). */
+  readonly pid: number | null;
 }
 
 /**
- * THE refusal for a port somebody else holds, whatever its address: the
- * pre-flight of `up` throws it, and so does a start a server ended because its
- * port, or the other loopback address of it, was taken meanwhile. One text for
- * both families: a port is free only when it is free on both loopback addresses.
+ * THE refusal for a port somebody else holds, whatever its address and
+ * whatever the system: the pre-flight of `up` throws it, and so does a start a
+ * server ended because its port, or the other loopback address of it, was
+ * taken meanwhile. The fact is measured the same way everywhere (a bind on
+ * each address the port must be free on, `readInstallPort`); the pid is added
+ * where the system gives it.
  */
 export function portConflictRefusal(
   foreign: readonly ForeignListener[],
   configFile: string,
 ): string {
   const lines = foreign
-    .map(
-      (s) => `  - ${s.address}:${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`,
+    .map((s) =>
+      s.pid === null
+        ? `  - ${s.address}:${s.port} is held by a program Nodal-Agents did not start` +
+          ` (this system does not say which pid)`
+        : `  - ${s.address}:${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`,
     )
     .join('\n');
   return (
@@ -79,39 +92,131 @@ export function portConflictRefusal(
   );
 }
 
-/**
- * Test whether a port is free for one of Nodal's loopback servers: free on
- * 127.0.0.1 AND on ::1, Nodal holding both addresses of the ports it serves
- * (packages/shared/src/loopback-twin.ts). A port another program holds on ::1
- * only is not free: a browser that reaches `localhost` there would get that
- * program. An absent ::1 (IPv6 turned off) does not count against the port:
- * nobody can listen there.
- *
- * On Windows, a port can be unbindable not because something is listening
- * but because the OS has reserved it (Hyper-V / WinNAT excluded ranges).
- * `netstat` shows no PID, but `listen()` returns EACCES. That's the case
- * this helper catches: it returns false in both "in use" and "reserved"
- * scenarios, so the caller can rotate to a different port.
- */
-export async function isPortBindable(port: number): Promise<boolean> {
-  if ((await probeLoopbackAddress(LOOPBACK_V4, port)).state !== 'free') return false;
-  const v6 = (await probeLoopbackAddress(LOOPBACK_V6, port)).state;
-  return v6 === 'free' || v6 === 'absent';
+/** `[::1]` / `127.0.0.1`, the way netstat writes a local address. */
+function netstatAddress(address: LoopbackAddress): string {
+  return address === LOOPBACK_V4 ? address : `[${address}]`;
+}
+
+/** One configured port, read on every address the table says it must be free on. */
+export interface InstallPortReading {
+  readonly service: InstallService;
+  readonly port: number;
+  /** What each address answered, in the table's order. */
+  readonly addresses: ReadonlyArray<{ address: LoopbackAddress; state: LoopbackAddressState }>;
+  /**
+   * The service can start on it: the address its server listens on is free,
+   * and its twin's address is free or absent (nobody can listen there).
+   */
+  readonly bindable: boolean;
 }
 
 /**
- * Find a free port starting from the given preferred port: free in the sense
- * of `isPortBindable`, on both loopback addresses.
- * Tries preferred, then preferred+1, preferred+2, etc., up to maxAttempts.
+ * Read `port` for `service` on the addresses of INSTALL_PORT_ADDRESSES
+ * (packages/shared): web and runner on both loopback addresses, the database on
+ * 127.0.0.1 only. The same table decides which servers hold a twin.
+ *
+ * On Windows, a port can be unbindable not because something is listening
+ * but because the OS has reserved it (Hyper-V / WinNAT excluded ranges):
+ * `netstat` shows no PID, but `listen()` returns EACCES. That reads
+ * `unavailable` here, never `in_use`, and the caller rotates around it.
  */
-export async function findFreePort(preferred: number, maxAttempts = 20): Promise<number> {
+export async function readInstallPort(
+  service: InstallService,
+  port: number,
+): Promise<InstallPortReading> {
+  const { listens, twin } = INSTALL_PORT_ADDRESSES[service];
+  const addresses: Array<{ address: LoopbackAddress; state: LoopbackAddressState }> = [
+    { address: listens, state: await probeLoopbackAddress(listens, port) },
+  ];
+  if (twin !== null)
+    addresses.push({ address: twin, state: await probeLoopbackAddress(twin, port) });
+  const bindable = addresses.every(
+    (a) => a.state.state === 'free' || (a.address !== listens && a.state.state === 'absent'),
+  );
+  return { service, port, addresses, bindable };
+}
+
+/** Whether `service` can start on `port` right now (`readInstallPort`). */
+export async function isPortBindable(service: InstallService, port: number): Promise<boolean> {
+  return (await readInstallPort(service, port)).bindable;
+}
+
+/**
+ * The programs holding addresses of a reading, as the refusal names them: one
+ * entry per address another socket listens on, with the pid when netstat gives
+ * it (the socket itself, or a wildcard of the same family that covers it).
+ */
+export async function foreignListenersOf(reading: InstallPortReading): Promise<ForeignListener[]> {
+  const taken = reading.addresses.filter((a) => a.state.state === 'in_use');
+  if (taken.length === 0) return [];
+  const measured = await listenersOnPort(reading.port);
+  return taken.map(({ address }) => {
+    const exact = netstatAddress(address);
+    const wildcard = address === LOOPBACK_V4 ? '0.0.0.0' : '[::]';
+    const holder =
+      measured.find((l) => l.address === exact) ?? measured.find((l) => l.address === wildcard);
+    return { port: reading.port, address: exact, pid: holder?.pid ?? null };
+  });
+}
+
+/**
+ * Find a port `service` can start on, from `preferred` upwards: bindable in the
+ * sense of `readInstallPort`. Tries preferred, preferred+1, … up to maxAttempts.
+ */
+export async function findFreePort(
+  service: InstallService,
+  preferred: number,
+  maxAttempts = 20,
+): Promise<number> {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const port = preferred + attempt;
-    if (await isPortBindable(port)) return port;
+    if (await isPortBindable(service, port)) return port;
   }
   throw new Error(
     `Could not find a free port after ${maxAttempts} attempts starting at ${preferred}`,
   );
+}
+
+/**
+ * What `up` does with the configured ports before it starts anything. Each is
+ * read on the addresses the table says it must be free on (`readInstallPort`):
+ *   - another program listening on one of them is REFUSED (`foreign`), on every
+ *     system, with the address and the pid where the system gives one: never
+ *     moved around, since the browser was given that port;
+ *   - anything else that keeps it from being listened on (a reservation, a
+ *     ghost of our own orphans, `ghostPorts`) MOVES it to a free neighbour
+ *     (`moves`), with the pid still holding it when one is measured.
+ * Nothing is written: the caller refuses, or applies the moves and saves them.
+ */
+export async function planInstallPorts(
+  ports: Readonly<Record<InstallService, number>>,
+  ghostPorts: ReadonlySet<number>,
+): Promise<{ foreign: ForeignListener[]; moves: Array<PortRotation & { name: InstallService }> }> {
+  const foreign: ForeignListener[] = [];
+  const moves: Array<PortRotation & { name: InstallService }> = [];
+  for (const name of Object.keys(INSTALL_PORT_ADDRESSES) as InstallService[]) {
+    const configured = ports[name];
+    const reading = await readInstallPort(name, configured);
+    if (reading.bindable) continue;
+    if (!ghostPorts.has(configured)) {
+      const holders = await foreignListenersOf(reading);
+      if (holders.length > 0) {
+        foreign.push(...holders);
+        continue;
+      }
+    }
+    // WHO still holds it. Asked here, at the moment of the move, because this
+    // is the only place that knows the port is being abandoned — and after a
+    // hard Ctrl+C with an unreadable process table, the answer is a pid we
+    // declined to kill and would otherwise never have mentioned again.
+    moves.push({
+      name,
+      from: configured,
+      to: await findFreePort(name, configured + 1),
+      heldBy: await pidListeningOnPort(configured),
+    });
+  }
+  return { foreign, moves };
 }
 
 export const DEFAULT_PORTS = {

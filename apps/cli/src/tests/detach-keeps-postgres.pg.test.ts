@@ -49,7 +49,7 @@ import { processTable } from './process-table-available.ts';
 const PASSWORD = 'detached-launcher-password-0123456789';
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/detached-launcher.fixture.ts', import.meta.url));
-const port = await findFreePort(25900);
+const port = await findFreePort('postgres', 25900);
 const pgCtl = await resolvePgCtl();
 
 interface Launched {

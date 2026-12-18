@@ -40,13 +40,14 @@ import {
   resolveAuthMode,
 } from '../lib/env.ts';
 import {
-  isPortBindable,
-  findFreePort,
+  readInstallPort,
+  foreignListenersOf,
+  planInstallPorts,
   pidListeningOnPort,
   listenersOnPort,
   portConflictRefusal,
+  type ForeignListener,
   formatPortRotation,
-  type PortRotation,
 } from '../lib/ports.ts';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { measuredPort } from '../lib/orphans.ts';
@@ -486,6 +487,9 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     orphans.push({ name: 'postgres', port: measuredPort(pid, listeners), pid });
   }
 
+  // Ports our own orphans still held once killed (a Windows ghost socket bound
+  // to a dead pid): moved below, never refused as somebody else's.
+  const ghostPorts = new Set<number>();
   if (orphans.length > 0) {
     console.log(
       chalk.yellow(
@@ -679,6 +683,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
       await new Promise((r) => setTimeout(r, 500));
     }
 
+    for (const o of stillHeld) if (o.port !== null) ghostPorts.add(o.port);
     if (stillHeld.length > 0) {
       // Windows can leave a "ghost socket" bound to a dead pid — the process
       // is reaped but the TCP/IP driver hasn't released the port. Don't bail
@@ -741,25 +746,14 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     logLauncherEvent('loopback', 'ipv6 loopback absent');
   }
 
-  // A port is unavailable when either loopback address refuses it
-  // (`isPortBindable`): a reserved ::1 moves the port like a reserved 127.0.0.1.
-  const portChanges: PortRotation[] = [];
-  for (const name of ['web', 'runner', 'postgres'] as const) {
-    const configured = config.ports[name];
-    if (await isPortBindable(configured)) continue;
-    const next = await findFreePort(configured + 1);
-    // WHO still holds it. Asked here, at the moment of the move, because this
-    // is the only place that knows the port is being abandoned — and after a
-    // hard Ctrl+C with an unreadable process table, the answer is a pid we
-    // declined to kill and would otherwise never have mentioned again.
-    portChanges.push({
-      name,
-      from: configured,
-      to: next,
-      heldBy: await pidListeningOnPort(configured),
-    });
-    config.ports[name] = next;
+  // Each port read on the addresses the install's table says it must be free
+  // on: another program there is refused, the same way on every system, the
+  // rest moves (`planInstallPorts`, lib/ports.ts).
+  const { foreign, moves: portChanges } = await planInstallPorts(config.ports, ghostPorts);
+  if (foreign.length > 0) {
+    throw new Error(portConflictRefusal(foreign, CONFIG_FILE));
   }
+  for (const move of portChanges) config.ports[move.name] = move.to;
 
   if (portChanges.length > 0) {
     console.log(chalk.yellow('Configured ports unavailable — rotating:'));
@@ -1142,16 +1136,15 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     if (err instanceof ServiceExitedError) {
       // A server that ended its start may have found its port, or the other
       // loopback address of it, taken since the pre-flight: the ports are read
-      // again, our own processes stopped above, and whoever holds one gets the
-      // pre-flight's refusal, word for word. Nothing measured (netstat is read
-      // on Windows only): the exit itself was said above, with the log tail.
-      const foreign: Array<{ port: number; address: string; pid: number }> = [];
-      for (const port of [config.ports.web, config.ports.runner]) {
-        for (const { address, pid } of await listenersOnPort(port)) {
-          foreign.push({ port, address, pid });
-        }
+      // again the way the pre-flight reads them (`readInstallPort`), our own
+      // processes stopped above, and whoever holds one gets the pre-flight's
+      // refusal, word for word, on every system. Nobody there any more: the
+      // exit itself was said above, with the log tail.
+      const late: ForeignListener[] = [];
+      for (const name of ['web', 'runner'] as const) {
+        late.push(...(await foreignListenersOf(await readInstallPort(name, config.ports[name]))));
       }
-      if (foreign.length > 0) throw new Error(portConflictRefusal(foreign, CONFIG_FILE));
+      if (late.length > 0) throw new Error(portConflictRefusal(late, CONFIG_FILE));
       throw err;
     }
     // The first run on a fresh machine is slow (Postgres binary fetched at

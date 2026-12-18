@@ -94,15 +94,18 @@ describe('the env a spawned service receives (#454)', () => {
   });
 });
 
-describe('the address the dashboard listens on, in every launch form @cap:installer-et-demarrer/moteur', () => {
+describe('the address the dashboard is TOLD to listen on, in every launch form @cap:installer-et-demarrer/moteur', () => {
   // The published package runs Next's standalone server, which reads HOSTNAME.
   // `next dev` and `next start` ignore HOSTNAME and listen on every address of
   // both families unless told with -H: the dashboard of a repository start then
-  // answered on ::1 and on the network whatever `bind` said. Both forms now
-  // listen on the address of `bind`, and the twin holds the other loopback.
+  // answered on ::1 and on the network whatever `bind` said.
+  //
+  // What this proves: the launch line and the env the CLI hands to Next. NOT
+  // where the real server listens: that is measured on the real launches
+  // (next dev, next start, the package's server.js) and recorded in the PR.
   for (const bind of ['loopback', 'lan'] as const) {
     for (const dev of [true, false]) {
-      it(`${bind}, ${dev ? 'next dev' : 'next start'}: listens on the bind address, nowhere else`, () => {
+      it(`${bind}, ${dev ? 'next dev' : 'next start'}: launched with -H and HOSTNAME set to the bind address`, () => {
         const env = buildEnvForWeb({ ...CONFIG, bind }, DB);
         spawnWeb(env, { dev });
         const call = execaCalls.at(-1);

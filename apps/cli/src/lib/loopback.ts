@@ -7,11 +7,17 @@
 // and its bind, nothing more (lib/env.ts).
 //
 // What `up` itself does about the other address is no second branch:
-//   - a port is free only when it is free on BOTH addresses (`isPortBindable`):
-//     the pre-flight names whoever listens on either one, and the rotation moves
-//     a port either one refuses, the same path for ::1 as for 127.0.0.1;
+//   - each port is read on the addresses the one table of the install says it
+//     must be free on (INSTALL_PORT_ADDRESSES, read by `readInstallPort`): web
+//     and runner on both, the database on 127.0.0.1. Another program on any of
+//     them is refused, with the address, the same way on every system; a port
+//     refused for any other reason is moved;
 //   - a server that cannot hold its twin exits with a code `up` reads
-//     (`ServiceExitedError`, lib/processes.ts), and `up` reads the ports again;
+//     (`ServiceExitedError`, lib/processes.ts), and `up` reads the ports again
+//     the same way, for the same refusal;
+//   - a server's own log carries its twin's events as codes and data
+//     (LOOPBACK_TWIN_HELD, _ABSENT, _LOST, …); the sentence a person reads
+//     about an exit is the CLI's (`ServiceExitedError`);
 //   - a machine without an IPv6 loopback is said once, here: nobody can listen
 //     there, so there is nothing to hold.
 
