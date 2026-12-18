@@ -283,14 +283,17 @@ const [nodal, home] = [Number(process.argv[2]), process.argv[3]];
       }
     }, 120_000);
 
-    // LA LIMITE NOMMÉE SANDBOX_NETWORK_SERVER_SAME_JOB (#1243). Un serveur qu'une
-    // commande lance est joint par les commandes suivantes du MÊME job (le même
-    // conteneur), et par personne d'autre : Windows ne laisse rien de
-    // l'extérieur d'un conteneur se connecter à un écouteur qui y est
-    // (« Unresolved ingress limitation » du guide réseau de MXC). Les cas
-    // « autre job » et « machine » affirment ce que Windows fait AUJOURD'HUI :
-    // ils rougiront le jour où ce chemin s'ouvre, et c'est ce jour-là que la
-    // limite se retire (windows-mxc.ts, SERVER_LIMIT).
+    // LA LIMITE SANDBOX_NETWORK_SERVER_SAME_JOB, MESURÉE (#1243). Un serveur
+    // qu'une commande lance est joint par les commandes suivantes du MÊME job
+    // (le même conteneur). De l'EXTÉRIEUR du conteneur (la machine, un autre
+    // job), cela dépend de la machine : Windows 10.0.26200 arm64 (la CI) laisse
+    // entrer la connexion, 26300.10251 x64 ne la laisse pas entrer. La sonde le
+    // mesure (hostIngressCheck) et ne dit la limite que là où l'entrée est
+    // refusée. Ces cas n'affirment donc ni l'un ni l'autre : ils affirment
+    // l'ACCORD entre la limite rendue par la sonde et la mesure directe depuis
+    // la machine, et comparent la mesure depuis un autre job à la même limite.
+    // Si un jour la machine et un autre job divergent, le cas rougit en le
+    // disant.
     //
     // Le serveur ajoute un octet à un fichier toutes les 100 ms : chaque cas
     // vérifie qu'il tourne ENCORE après les tentatives, pour qu'un serveur mort
@@ -350,13 +353,20 @@ const h = host.includes(':') ? '[' + host + ']' : host;
       ['::1', '::1'],
     ] as const;
 
+    /** Ce que la sonde a mesuré : l'entrée refusée (la limite), ou non. Jamais « pas mesuré » ici. */
+    const ingressRefused = (): boolean => {
+      const limits = status?.state === 'available' ? (status.limits ?? []) : [];
+      expect(limits.join('\n'), 'the probe measured the ingress on this machine').not.toMatch(
+        /SANDBOX_NETWORK_SERVER_UNVERIFIED/,
+      );
+      return limits.some((l) => l.startsWith('SANDBOX_NETWORK_SERVER_SAME_JOB:'));
+    };
+    const BLOCKED = /^ERR ETIMEDOUT$|^ERR ECONNREFUSED$|^TIMEOUT$/;
+
     it.each(BINDS)(
       'a server one command starts (bound to %s) IS reached by the next command of the same job',
       async (bind, target) => {
         if (unavailable()) return;
-        expect(status?.state === 'available' && status.limits?.join('\n')).toMatch(
-          /SANDBOX_NETWORK_SERVER_SAME_JOB/,
-        );
         const scope = new JobProcessScope(`net-same-${bind}`, sandbox!);
         try {
           const container = await scope.container([ws], env());
@@ -374,9 +384,10 @@ const h = host.includes(':') ? '[' + host + ']' : host;
     );
 
     it.each(BINDS)(
-      'a server one job starts (bound to %s) is NOT reached by a command of ANOTHER job (named limit)',
+      'a server one job starts (bound to %s): a command of ANOTHER job sees what the probe measured from this machine',
       async (bind, target) => {
         if (unavailable()) return;
+        const refused = ingressRefused();
         const jobA = new JobProcessScope(`net-a-${bind}`, sandbox!);
         const jobB = new JobProcessScope(`net-b-${bind}`, sandbox!);
         try {
@@ -385,8 +396,13 @@ const h = host.includes(':') ? '[' + host + ']' : host;
           const b = await jobB.container([ws], env());
           // Le paquet est jeté : le délai de connexion de l'OS, ou le nôtre.
           const res = await tryFromContainer(b, target, server.port);
-          expect(res.http, JSON.stringify(res)).toMatch(/^ERR ETIMEDOUT$|^TIMEOUT$/);
-          expect(res.tcp, JSON.stringify(res)).toMatch(/^ERR ETIMEDOUT$|^TIMEOUT$/);
+          const diverge = `this machine and another job diverge: the probe measured the ingress from this machine as ${refused ? 'refused' : 'open'}, another job saw ${JSON.stringify(res)}`;
+          if (refused) {
+            expect(res.http, diverge).toMatch(BLOCKED);
+            expect(res.tcp, diverge).toMatch(BLOCKED);
+          } else {
+            expect(res, diverge).toEqual({ http: '200:server-in-job', tcp: 'CONNECTED' });
+          }
           await expectStillRunning(server.beat);
         } finally {
           await jobB.close();
@@ -397,15 +413,16 @@ const h = host.includes(':') ? '[' + host + ']' : host;
     );
 
     it.each(BINDS)(
-      'a server one job starts (bound to %s) is NOT reached from this machine outside the container, a browser included (named limit)',
+      'a server one job starts (bound to %s): from this machine outside the container (a browser), what the probe says, measured directly',
       async (bind, target) => {
         if (unavailable()) return;
+        const refused = ingressRefused();
         const scope = new JobProcessScope(`net-host-${bind}`, sandbox!);
         try {
           const container = await scope.container([ws], env());
           const server = await startServer(container, `srv-host-${bind.replace(/\W/g, '_')}`, bind);
           // Un client de l'hôte, hors de tout conteneur : ce que fait un
-          // navigateur. Le paquet est jeté, la connexion n'aboutit jamais.
+          // navigateur.
           const fromHost = await new Promise<string>((resolve) => {
             const s = connect(Number(server.port), target);
             s.on('connect', () => {
@@ -418,7 +435,9 @@ const h = host.includes(':') ? '[' + host + ']' : host;
               resolve('TIMEOUT');
             }, 25_000);
           });
-          expect(fromHost).toMatch(/^ERR ETIMEDOUT$|^TIMEOUT$/);
+          const disagree = `the probe says the ingress is ${refused ? 'refused (SANDBOX_NETWORK_SERVER_SAME_JOB)' : 'open (no limit)'}, this machine saw ${fromHost}`;
+          if (refused) expect(fromHost, disagree).toMatch(BLOCKED);
+          else expect(fromHost, disagree).toBe('CONNECTED');
           await expectStillRunning(server.beat);
         } finally {
           await scope.close();

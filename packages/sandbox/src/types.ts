@@ -26,28 +26,12 @@ export type SandboxUnavailableCode =
   | 'SANDBOX_NODAL_PORTS_UNKNOWN';
 
 /**
- * Les FAIBLESSES qu'une sonde mesure sur cette machine (#1243). Jamais un code
- * d'indisponibilité : indisponible veut dire « les commandes tournent sans
- * confinement », et une frontière affaiblie ne retire pas les autres. Chacune
- * est une limite nommée de l'état `available` (`limits`), montrée au
- * propriétaire :
- *   - `SANDBOX_EGRESS_OPEN` : une connexion directe du conteneur vers internet
- *     n'est pas refusée par son filtre ;
- *   - `SANDBOX_EGRESS_UNVERIFIED` : l'épreuve de ce filtre n'a rien mesuré
- *     (pas de route, une machine hors ligne au démarrage, une épreuve plantée) ;
- *   - `SANDBOX_NODAL_SECRETS_READABLE` : un fichier qui prouve un appelant à
- *     Nodal (sa config, sa clé maîtresse) se lit depuis le conteneur ;
- *   - `SANDBOX_NODAL_SECRETS_UNVERIFIED` : la lecture de ces fichiers n'a été
- *     ni réussie ni refusée ;
- *   - `SANDBOX_DATABASE_PASSWORD_KNOWN` : Nodal se connecte à sa base locale
- *     avec le mot de passe que toute installation avait.
+ * Les FAIBLESSES qu'une sonde mesure sur cette machine (#1243) : jamais un
+ * code d'indisponibilité. Déclarées dans `@nodal-agents/shared`
+ * (`SANDBOX_WEAKNESS_CODES`), le seul endroit que le journal, les Réglages et
+ * le bandeau lisent.
  */
-export type SandboxWeaknessCode =
-  | 'SANDBOX_EGRESS_OPEN'
-  | 'SANDBOX_EGRESS_UNVERIFIED'
-  | 'SANDBOX_NODAL_SECRETS_READABLE'
-  | 'SANDBOX_NODAL_SECRETS_UNVERIFIED'
-  | 'SANDBOX_DATABASE_PASSWORD_KNOWN';
+export type { SandboxWeaknessCode } from '@nodal-agents/shared/sandbox-settings';
 
 /**
  * L'utilisateur a COUPÉ le bac à sable de l'espace (#876, Réglages → Safety →

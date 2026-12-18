@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,8 @@ import {
   databasePasswordCheck,
   directEgressCheck,
   EGRESS_PROBE_TARGET,
+  hostIngressCheck,
+  INGRESS_WAIT_MS,
   mxcBackend,
   MXC_BACKEND_NAME,
   MXC_SDK_FROM,
@@ -32,7 +35,7 @@ import {
 } from '../windows-mxc';
 import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
 import type { NodalProxy } from '../proxy';
-import type { SandboxStatus } from '../types';
+import type { ProcessEnd, SandboxStatus, StartedProcess } from '../types';
 import { mxcErrorText } from '../mxc-broker';
 import { SandboxStartError } from '../types';
 
@@ -301,6 +304,102 @@ describe('databasePasswordCheck — Nodal connects to a local database with the 
   });
 });
 
+/**
+ * A started process ON THIS MACHINE, unconfined, through the system shell:
+ * what a container whose listeners this machine reaches would give.
+ */
+function startUnconfined(command: string): Promise<StartedProcess> {
+  const child = spawn(command, { shell: true, windowsHide: true });
+  const done = new Promise<ProcessEnd>((resolve) =>
+    child.on('close', (code) => resolve({ kind: 'exit', exitCode: code ?? -1 })),
+  );
+  return Promise.resolve({
+    stdin: null,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    done,
+    spawned: Promise.resolve(null),
+    kill: () => {
+      child.kill();
+    },
+  });
+}
+
+/** A "listener" that only says a port, then waits to be killed: what was started is decided by the test. */
+function saysPort(port: number | null, stderr = ''): StartedProcess {
+  const stdout = new PassThrough();
+  const err = new PassThrough();
+  let end: (e: ProcessEnd) => void = () => undefined;
+  const done = new Promise<ProcessEnd>((r) => (end = r));
+  if (port === null) {
+    err.end(stderr);
+    stdout.end();
+    end({ kind: 'exit', exitCode: 7 });
+  } else {
+    stdout.write(`PORT ${port}\n`);
+  }
+  return {
+    stdin: null,
+    stdout,
+    stderr: err,
+    done,
+    spawned: Promise.resolve(null),
+    kill: () => {
+      stdout.end();
+      end({ kind: 'signal' });
+    },
+  };
+}
+
+describe('hostIngressCheck — can a program on this machine (a browser) reach a server started in the container? (tous systèmes) @cap:executer-une-commande/moteur', () => {
+  it('the real listener, run on this machine with no container: reached, with the nonce it was given, no limit', async () => {
+    const commands: string[] = [];
+    const limit = await hostIngressCheck((c) => {
+      commands.push(c);
+      return startUnconfined(c);
+    });
+    expect(limit).toBeNull();
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatch(/listen\(0,'127\.0\.0\.1'/);
+  }, 30_000);
+
+  it('nothing answers on the port the listener says: the limit SANDBOX_NETWORK_SERVER_SAME_JOB, with what was seen', async () => {
+    const port = await closedLocalPort();
+    const limit = await hostIngressCheck(() => Promise.resolve(saysPort(port)));
+    expect(limit).toMatch(
+      /^SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job, not from outside its container: a connection from this machine to a listener in the container got (ECONNREFUSED|no answer in 1500 ms), so a browser on this computer cannot open it$/,
+    );
+    expect(INGRESS_WAIT_MS).toBe(1500);
+  }, 30_000);
+
+  it('something else answers on that port: not measured, SANDBOX_NETWORK_SERVER_UNVERIFIED, never counted as reached', async () => {
+    const other = createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.end('someone-else');
+    });
+    other.listen(0, '127.0.0.1');
+    await once(other, 'listening');
+    try {
+      const { port } = other.address() as AddressInfo;
+      const limit = await hostIngressCheck(() => Promise.resolve(saysPort(port)));
+      expect(limit).toBe(
+        `SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container did not measure it (port ${port} answered "someone-else", not the listener of the check)`,
+      );
+    } finally {
+      other.close();
+    }
+  }, 30_000);
+
+  it('the listener does not start, or the check cannot run: SANDBOX_NETWORK_SERVER_UNVERIFIED, with what was seen', async () => {
+    expect(await hostIngressCheck(() => Promise.resolve(saysPort(null, 'EACCES')))).toBe(
+      'SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container did not measure it (the listener in the container did not start: exit 7: EACCES)',
+    );
+    expect(await hostIngressCheck(() => Promise.reject(new Error('host channel closed')))).toBe(
+      'SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container did not run (host channel closed)',
+    );
+  });
+});
+
 /** The environment the probe passes to its container, as the probe builds it. */
 function probeEnvironment(): Record<string, string> {
   const env: Record<string, string> = {};
@@ -424,10 +523,10 @@ describe.runIf(process.platform === 'win32')(
     });
 
     const probeWith = async (
-      mode: 'run' | 'offline',
+      machine: { offline?: boolean; ingressRefused?: boolean } = {},
       proxyUrl?: string,
     ): Promise<{ status: SandboxStatus; received: Array<Record<string, unknown>> }> => {
-      const sdk = fakeMxcSdk(mode);
+      const sdk = fakeMxcSdk('run', machine);
       const proxy = await bareMxcProxy();
       try {
         const status = await mxcBackend(
@@ -451,7 +550,7 @@ describe.runIf(process.platform === 'win32')(
       writeFileSync(join(home, 'secrets.key'), 'FAKE');
       process.env['DATABASE_URL'] =
         `postgres://nodalai:${LEGACY_PG_PASSWORD}@127.0.0.1:25432/nodalai`;
-      const { status, received } = await probeWith('run');
+      const { status, received } = await probeWith();
       expect(status, JSON.stringify(status)).toMatchObject({
         state: 'available',
         backend: MXC_BACKEND_NAME,
@@ -463,7 +562,6 @@ describe.runIf(process.platform === 'win32')(
         'SANDBOX_DATA_DIR_NEW_CHILD',
         'SANDBOX_NETWORK_LOCAL_OPEN',
         'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
-        'SANDBOX_NETWORK_SERVER_SAME_JOB',
       ]);
       const limits = status.state === 'available' ? (status.limits ?? []) : [];
       expect(limits[0]).toMatch(
@@ -476,23 +574,38 @@ describe.runIf(process.platform === 'win32')(
     }, 120_000);
 
     it('a machine with no route to the internet (offline at start): available, the limit SANDBOX_EGRESS_UNVERIFIED says what was seen', async () => {
-      const { status } = await probeWith('offline');
+      const { status } = await probeWith({ offline: true });
       expect(status, JSON.stringify(status)).toMatchObject({ state: 'available' });
       expect(codes(status)).toEqual([
         'SANDBOX_EGRESS_UNVERIFIED',
         'SANDBOX_DATA_DIR_NEW_CHILD',
         'SANDBOX_NETWORK_LOCAL_OPEN',
         'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
-        'SANDBOX_NETWORK_SERVER_SAME_JOB',
       ]);
       expect(status.state === 'available' && status.limits?.[0]).toBe(
         "SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not measure the filter (the container's connect to 192.0.2.1:9: exit 7: ENETUNREACH)",
       );
     }, 120_000);
 
+    it('a server started in the container cannot be reached from this machine: available, the limit SANDBOX_NETWORK_SERVER_SAME_JOB with what was seen; reached: no such limit (the case above)', async () => {
+      const { status } = await probeWith({ ingressRefused: true });
+      expect(status, JSON.stringify(status)).toMatchObject({ state: 'available' });
+      const limits = status.state === 'available' ? (status.limits ?? []) : [];
+      expect(codes(status)).toEqual([
+        'SANDBOX_EGRESS_OPEN',
+        'SANDBOX_DATA_DIR_NEW_CHILD',
+        'SANDBOX_NETWORK_LOCAL_OPEN',
+        'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
+        'SANDBOX_NETWORK_SERVER_SAME_JOB',
+      ]);
+      expect(limits[4]).toMatch(
+        /^SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job, not from outside its container: a connection from this machine to a listener in the container got (ECONNREFUSED|no answer in 1500 ms), so a browser on this computer cannot open it$/,
+      );
+    }, 120_000);
+
     it('the proxy cannot be reached from the container: still unavailable, SANDBOX_PROXY_UNREACHABLE (the container cannot do its work)', async () => {
       const port = await closedLocalPort();
-      const { status } = await probeWith('run', `http://127.0.0.1:${port}`);
+      const { status } = await probeWith({}, `http://127.0.0.1:${port}`);
       expect(status, JSON.stringify(status)).toMatchObject({
         state: 'unavailable',
         code: 'SANDBOX_PROXY_UNREACHABLE',
@@ -672,12 +785,20 @@ describe.runIf(isWindows && tier === 'base-container')(
       const codes = (status.state === 'available' ? (status.limits ?? []) : []).map(
         (l) => l.split(':')[0],
       );
-      expect(codes).toEqual([
+      // The server limit is MEASURED, and depends on the machine (#1243):
+      // Windows 10.0.26200 arm64 lets a program outside the container reach a
+      // listener in it, 26300.10251 x64 does not. Whichever it is, the probe
+      // says it, and never says it could not measure it on a working machine.
+      // sandbox-proxy-windows.test.ts checks the limit against the direct
+      // measurement.
+      expect(codes.slice(0, 3)).toEqual([
         'SANDBOX_DATA_DIR_NEW_CHILD',
         'SANDBOX_NETWORK_LOCAL_OPEN',
         'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
-        'SANDBOX_NETWORK_SERVER_SAME_JOB',
       ]);
+      expect([[], ['SANDBOX_NETWORK_SERVER_SAME_JOB']].map((t) => JSON.stringify(t))).toContain(
+        JSON.stringify(codes.slice(3)),
+      );
     }, 240_000);
 
     it('régime deny-all (valeur de test de la CI) : `available`, aucun réseau, aucune limite réseau à dire (seule celle du dossier de données)', async () => {

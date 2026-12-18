@@ -38,7 +38,9 @@
 // Linux il n'est jamais lu, et son absence d'une installation se dit
 // (`SANDBOX_BACKEND_MISSING`) au lieu de faire tomber le runner au démarrage.
 
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { connect } from 'node:net';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as MxcSdk from '@microsoft/mxc-sdk/v1';
@@ -61,6 +63,7 @@ import {
   type JobContainer,
   type ProcessEnd,
   type SandboxBackend,
+  type StartedProcess,
   type SandboxStatus,
 } from './types';
 
@@ -90,9 +93,9 @@ export type NetworkPolicy = 'proxy' | 'deny-all';
 export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
 
 /**
- * Les limites nommées du régime proxy, dites dans le statut (`limits`) et dans
- * le résultat de chaque commande confinée (shell-engine.ts), là où l'agent les
- * rencontre. Mesurées le 18/12/2026 sur Windows 11 26300.10251 :
+ * Les limites nommées du régime proxy, dites dans le statut (`limits`) : le
+ * journal du runner, les Réglages, et le bloc `## Runtime` de l'agent pour
+ * celles qu'il sait dire (`buildRuntimeBlock`). Mesurées le 18/12/2026 :
  *   - LE PRIX de la forme : une commande confinée parle à tout ce qui écoute
  *     sur la machine, ports de Nodal compris (ceux-ci exigent la preuve de
  *     l'appelant, #1225, sauf la demande d'appairage d'un appareil, qui ne
@@ -102,20 +105,20 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
  *     proxy explicitement (exemple MESURÉ : Windows PowerShell 5.1, dont les
  *     commandes web partent en direct et sont refusées, et qu'un
  *     `-Proxy $env:HTTPS_PROXY` fait passer) ;
- *   - un serveur qu'une commande lance n'est joint que par les commandes
- *     suivantes du MÊME job : chaque job a son conteneur, et Windows ne laisse
- *     rien de l'extérieur d'un conteneur se connecter à un écouteur qui y est
- *     (ni un autre job, ni un programme de la machine, le navigateur compris :
- *     délai dépassé). C'est la « Unresolved ingress limitation » du guide
- *     réseau de MXC. Le jour où ce chemin s'ouvre, les tests qui l'affirment
- *     (sandbox-proxy-windows.test.ts) rougissent, et la limite se retire.
+ *   - un serveur qu'une commande lance : joint par les commandes suivantes
+ *     du même job, et, DEPUIS L'EXTÉRIEUR de son conteneur (un autre job, un
+ *     programme de la machine, le navigateur), selon la MACHINE. Mesuré :
+ *     Windows 10.0.26200 arm64 laisse entrer la connexion ; 26300.10251 x64
+ *     ne la laisse pas entrer (délai dépassé, la « Unresolved ingress
+ *     limitation » du guide réseau de MXC). La sonde le MESURE donc
+ *     (`hostIngressCheck`), et la limite `SANDBOX_NETWORK_SERVER_SAME_JOB`
+ *     n'est dite que là où l'entrée est refusée. Aucune version de Windows
+ *     n'est nommée dans le code : seulement ce qui est mesuré.
  */
 const LOCAL_OPEN_LIMIT =
   "SANDBOX_NETWORK_LOCAL_OPEN: a confined command reaches every service that listens on this machine, over any protocol: local tools (ComfyUI, Ollama), databases, and Nodal's own ports, which serve a caller without Nodal's key nothing but a device pairing request, held until the owner confirms it";
 const INTERNET_LIMIT =
   'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: a confined command reaches the internet only over HTTP and HTTPS, through the sandbox proxy named in HTTPS_PROXY and HTTP_PROXY; a client that ignores those variables must be given the proxy explicitly (for example Windows PowerShell 5.1: -Proxy $env:HTTPS_PROXY), and any other direct connection (ssh, raw TCP, UDP) is refused';
-const SERVER_LIMIT =
-  'SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job only, not by a command of another job and not by a program on this machine outside the sandbox (a browser included): Windows lets nothing outside a container connect to a listener inside it (MXC: unresolved ingress limitation)';
 /** La limite du refus du dossier de données (policy.ts, `sandboxDeniedPaths`). */
 const DATA_DIR_LIMIT =
   "SANDBOX_DATA_DIR_NEW_CHILD: Nodal's data folder is refused child by child, computed when a container opens; a child created while a container runs is refused only at the next open, and the names of the folder's children are visible (their contents are not)";
@@ -436,6 +439,152 @@ export function databasePasswordCheck(databaseUrl: string | undefined): string |
   return `SANDBOX_DATABASE_PASSWORD_KNOWN: Nodal's database on this machine (${u.host}) still uses the password it was installed with; restart Nodal to change it`;
 }
 
+/** Le délai d'une connexion de la machine vers l'écouteur de l'épreuve : une connexion locale qui passe s'établit en millisecondes. */
+export const INGRESS_WAIT_MS = 1500;
+/** Le délai du démarrage de l'écouteur dans le conteneur (un Node qui démarre). */
+const LISTENER_START_MS = 10_000;
+
+/**
+ * La commande d'épreuve qui ÉCOUTE dans le conteneur, sur `127.0.0.1`, un
+ * port libre : elle écrit `PORT <n>`, répond `nonce` à qui se connecte, et
+ * s'arrête seule au bout de 15 s si personne ne la tue.
+ */
+function listenerCommand(nonce: string): string {
+  return nodeProbe(
+    `const s=require('net').createServer(c=>{c.on('error',()=>{});c.end(process.argv[1])});s.on('error',e=>{console.error(e.code||e.message);process.exit(7)});s.listen(0,'127.0.0.1',()=>console.log('PORT '+s.address().port));setTimeout(()=>process.exit(0),15000)`,
+    nonce,
+  );
+}
+
+/** Le port que l'écouteur annonce, ou ce qui a été vu à la place. */
+function listenerPort(listener: StartedProcess): Promise<number | string> {
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    const timer = setTimeout(
+      () => resolve(`no port in ${LISTENER_START_MS / 1000} s`),
+      LISTENER_START_MS,
+    );
+    listener.stdout?.on('data', (chunk: Buffer | string) => {
+      out += String(chunk);
+      const m = /PORT (\d+)/.exec(out);
+      if (m) {
+        clearTimeout(timer);
+        resolve(Number(m[1]));
+      }
+    });
+    listener.stderr?.on('data', (chunk: Buffer | string) => {
+      if (err.length < PROBE_STDERR_MAX) err += String(chunk);
+    });
+    // Ce qu'elle a écrit avant de sortir est lu d'abord (un tour de boucle).
+    void listener.done.then((end) =>
+      setImmediate(() => {
+        clearTimeout(timer);
+        resolve(observedOutcome({ end, stderr: err.trim().slice(0, PROBE_STDERR_MAX) }));
+      }),
+    );
+  });
+}
+
+type IngressSeen =
+  | { kind: 'reached' }
+  | { kind: 'blocked'; seen: string }
+  | { kind: 'other'; seen: string };
+
+/** Une connexion DE CETTE MACHINE vers `127.0.0.1:port`, hors de tout conteneur : ce que fait un navigateur. */
+function connectFromHost(port: number, nonce: string): Promise<IngressSeen> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let data = '';
+    let connected = false;
+    const settle = (r: IngressSeen): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(r);
+    };
+    const socket = connect(port, '127.0.0.1');
+    const timer = setTimeout(
+      () =>
+        settle(
+          connected
+            ? {
+                kind: 'other',
+                seen: `port ${port} accepted the connection and said nothing in ${INGRESS_WAIT_MS} ms`,
+              }
+            : { kind: 'blocked', seen: `no answer in ${INGRESS_WAIT_MS} ms` },
+        ),
+      INGRESS_WAIT_MS,
+    );
+    socket.on('connect', () => (connected = true));
+    socket.on('data', (chunk: Buffer) => {
+      data += String(chunk);
+      if (data === nonce) settle({ kind: 'reached' });
+    });
+    socket.on('close', () =>
+      settle(
+        data === nonce
+          ? { kind: 'reached' }
+          : {
+              kind: 'other',
+              seen: `port ${port} answered ${JSON.stringify(data.slice(0, 40))}, not the listener of the check`,
+            },
+      ),
+    );
+    socket.on('error', (e: NodeJS.ErrnoException) => {
+      const code = e.code ?? e.message;
+      settle(
+        ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(code)
+          ? { kind: 'blocked', seen: code }
+          : { kind: 'other', seen: `the connection to port ${port} failed: ${code}` },
+      );
+    });
+  });
+}
+
+/**
+ * UN SERVEUR LANCÉ DANS LE CONTENEUR SE JOINT-IL DE L'EXTÉRIEUR ? (#1243) La
+ * réponse dépend de la machine (mesuré : oui sur Windows 10.0.26200 arm64,
+ * non sur 26300.10251 x64). L'épreuve lance un écouteur dans le conteneur et
+ * s'y connecte DEPUIS CETTE MACHINE, hors de tout conteneur : ce que fait un
+ * navigateur qui ouvre le serveur de développement qu'un agent a lancé.
+ * L'écouteur répond un nonce : un autre programme de la machine qui écoute
+ * sur le même port ne passe jamais pour lui.
+ *
+ * Trois issues, comme toute mesure de la sonde, aucune n'éteint le bac à
+ * sable : joint (rien) ; refusé ou sans réponse (la limite
+ * `SANDBOX_NETWORK_SERVER_SAME_JOB`) ; pas mesuré (la limite
+ * `SANDBOX_NETWORK_SERVER_UNVERIFIED`).
+ */
+export async function hostIngressCheck(
+  start: (command: string) => Promise<StartedProcess>,
+): Promise<string | null> {
+  const unverified = (what: string): string =>
+    `SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container ${what}`;
+  const nonce = randomBytes(12).toString('hex');
+  let listener: StartedProcess;
+  try {
+    listener = await start(listenerCommand(nonce));
+  } catch (e) {
+    return unverified(`did not run (${thrownText(e)})`);
+  }
+  try {
+    const port = await listenerPort(listener);
+    if (typeof port === 'string') {
+      return unverified(
+        `did not measure it (the listener in the container did not start: ${port})`,
+      );
+    }
+    const seen = await connectFromHost(port, nonce);
+    if (seen.kind === 'reached') return null;
+    if (seen.kind === 'other') return unverified(`did not measure it (${seen.seen})`);
+    return `SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job, not from outside its container: a connection from this machine to a listener in the container got ${seen.seen}, so a browser on this computer cannot open it`;
+  } finally {
+    listener.kill();
+  }
+}
+
 function messageOf(e: unknown): string {
   return e instanceof Error ? mxcErrorText(e as MxcErrorFields) : String(e);
 }
@@ -584,6 +733,8 @@ export function mxcBackend(
     }
     let container: JobContainer | null = null;
     const weaknesses: string[] = [];
+    // Les limites de fonctionnement que la sonde MESURE (le serveur du conteneur).
+    const operation: string[] = [];
     try {
       container = await openContainer([], env);
       const selfTest = await runProbeCommand(container, 'exit 0', env);
@@ -602,9 +753,12 @@ export function mxcBackend(
       //   (c) les fichiers qui prouvent un appelant à Nodal sont illisibles
       //       (secretFilesCheck) ;
       //   (d) la base de Nodal n'est pas sur le mot de passe livré
-      //       (databasePasswordCheck, sans conteneur).
-      // (b), (c), (d) ne rendent jamais le bac à sable indisponible : une
-      // faiblesse est une limite nommée, le reste du confinement tient.
+      //       (databasePasswordCheck, sans conteneur) ;
+      //   (e) un serveur lancé dans le conteneur se joint, ou non, de la
+      //       machine (hostIngressCheck).
+      // (b) à (e) ne rendent jamais le bac à sable indisponible : une
+      // faiblesse, ou ce que la machine fait d'un serveur, est une limite
+      // nommée, le reste du confinement tient.
       if (networkPolicy === 'proxy') {
         const url = new URL((await proxy()).url);
         const box = container;
@@ -621,6 +775,16 @@ export function mxcBackend(
         const secrets = await secretFilesCheck(run, nodalSecretFiles());
         const database = databasePasswordCheck(process.env['DATABASE_URL']);
         weaknesses.push(...(egress ? [egress] : []), ...secrets, ...(database ? [database] : []));
+        // (e) un serveur du conteneur se joint-il de la machine ? Mesuré,
+        // jamais supposé : la réponse dépend de la version de Windows.
+        const server = await hostIngressCheck((command) =>
+          box.start({
+            target: { command },
+            cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
+            env,
+          }),
+        );
+        if (server) operation.push(server);
       }
     } catch (e) {
       if (e instanceof SandboxStartError) {
@@ -640,7 +804,7 @@ export function mxcBackend(
       // Les faiblesses de CETTE machine d'abord, puis les limites de la forme.
       limits:
         networkPolicy === 'proxy'
-          ? [...weaknesses, DATA_DIR_LIMIT, LOCAL_OPEN_LIMIT, INTERNET_LIMIT, SERVER_LIMIT]
+          ? [...weaknesses, DATA_DIR_LIMIT, LOCAL_OPEN_LIMIT, INTERNET_LIMIT, ...operation]
           : [DATA_DIR_LIMIT],
     };
   };

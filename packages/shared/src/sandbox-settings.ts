@@ -72,6 +72,41 @@ export function parseSandboxFolders(raw: unknown): SandboxFolders {
 // #2), le web le lit, le valide par ce schéma et en fait des phrases. Rien
 // n'est recalculé côté web.
 
+/**
+ * Le code d'une limite : ce qui précède son premier `:` (`SANDBOX_…: détail`).
+ */
+export function sandboxLimitCode(limit: string): string {
+  const at = limit.indexOf(':');
+  return at > 0 ? limit.slice(0, at) : limit;
+}
+
+/**
+ * LES FAIBLESSES, déclarées ICI et nulle part ailleurs (#1243). Une limite
+ * de l'état `available` est de deux sortes :
+ *   - une limite de FONCTIONNEMENT : ce que la forme du bac à sable laisse
+ *     faire ou empêche sur toute machine ou selon ce que la sonde mesure (le
+ *     réseau local ouvert, internet par le proxy, un serveur qui ne s'ouvre
+ *     pas depuis le navigateur, le dossier de données) ;
+ *   - une FAIBLESSE : une frontière que la sonde a trouvée affaiblie sur
+ *     CETTE machine, ou qu'elle n'a pas pu vérifier. Le bac à sable reste
+ *     actif (le reste du confinement tient), et la faiblesse se dit au
+ *     propriétaire : le journal du runner (`SANDBOX_WEAKENED`), les Réglages
+ *     et le bandeau du tableau de bord la lisent ici.
+ */
+export const SANDBOX_WEAKNESS_CODES = [
+  'SANDBOX_EGRESS_OPEN',
+  'SANDBOX_EGRESS_UNVERIFIED',
+  'SANDBOX_NODAL_SECRETS_READABLE',
+  'SANDBOX_NODAL_SECRETS_UNVERIFIED',
+  'SANDBOX_DATABASE_PASSWORD_KNOWN',
+] as const;
+export type SandboxWeaknessCode = (typeof SANDBOX_WEAKNESS_CODES)[number];
+
+/** Cette limite (`CODE: détail`, ou le code seul) est-elle une faiblesse ? */
+export function isSandboxWeakness(limit: string): boolean {
+  return (SANDBOX_WEAKNESS_CODES as readonly string[]).includes(sandboxLimitCode(limit));
+}
+
 const SandboxStatusSchema = z.discriminatedUnion('state', [
   z.object({
     state: z.literal('available'),

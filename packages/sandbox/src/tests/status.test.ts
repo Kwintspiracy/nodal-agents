@@ -53,6 +53,43 @@ describe('createSandbox', () => {
     expect(probes).toBe(1);
     expect(codes).toEqual(['SANDBOX_ACTIVE']);
   });
+
+  it('a weakness among the limits is said in the log on a line of its own, SANDBOX_WEAKENED, the limits of operation are not (#1243)', async () => {
+    const limits = [
+      'SANDBOX_EGRESS_UNVERIFIED: the check did not measure the filter (exit 7: ENETUNREACH)',
+      'SANDBOX_NODAL_SECRETS_READABLE: a command in the container read x',
+      'SANDBOX_NETWORK_LOCAL_OPEN: this machine is open',
+      'SANDBOX_NETWORK_SERVER_SAME_JOB: a server is reached by its own job only',
+    ];
+    const backend: SandboxBackend = {
+      probe: async () => ({ state: 'available', backend: 'fake', limits }),
+      openContainer: async () => {
+        throw new Error('not used');
+      },
+    };
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    await createSandbox(backend, { log: (code, fields) => logged.push({ code, fields }) }).status();
+    expect(logged).toEqual([
+      { code: 'SANDBOX_ACTIVE', fields: { backend: 'fake', limits } },
+      { code: 'SANDBOX_WEAKENED', fields: { weaknesses: limits.slice(0, 2) } },
+    ]);
+  });
+
+  it('limits of operation only: SANDBOX_ACTIVE alone', async () => {
+    const backend: SandboxBackend = {
+      probe: async () => ({
+        state: 'available',
+        backend: 'fake',
+        limits: ['SANDBOX_NETWORK_SERVER_UNVERIFIED: not measured'],
+      }),
+      openContainer: async () => {
+        throw new Error('not used');
+      },
+    };
+    const codes: string[] = [];
+    await createSandbox(backend, { log: (code) => codes.push(code) }).status();
+    expect(codes).toEqual(['SANDBOX_ACTIVE']);
+  });
 });
 
 describe('getSandboxStatus — le statut de CE processus', () => {

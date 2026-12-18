@@ -35,15 +35,25 @@ export interface FakeMxcSdk {
  * chacune, puis :
  *   - `refuse` : la refuse comme MXC le fait avant de créer un conteneur ;
  *   - `run` : la lance SANS AUCUN confinement — une machine dont le filtre du
- *     conteneur ne tient pas ;
- *   - `offline` : comme `run`, sur une machine sans route vers internet : toute
- *     connexion à une adresse hors de la boucle locale échoue sur-le-champ en
- *     `ENETUNREACH`, ce que Node rend quand aucune route n'existe.
+ *     conteneur ne tient pas, et dont un serveur lancé dans le conteneur se
+ *     joint depuis la machine.
  *
- * Seul Windows lance l'hôte de job (cmd.exe) : `run` et `offline` ne servent
- * qu'aux suites Windows.
+ * `machine` ajoute à `run` ce que la machine fait du réseau :
+ *   - `offline` : aucune route vers internet : toute connexion à une adresse
+ *     hors de la boucle locale échoue sur-le-champ en `ENETUNREACH`, ce que
+ *     Node rend quand aucune route n'existe ;
+ *   - `ingressRefused` : un serveur lancé dans le « conteneur » sur
+ *     `127.0.0.1` ne se joint pas depuis la machine (il écoute ailleurs, sur
+ *     `127.0.0.2`, et dit le même port) : ce que Windows fait sur certaines
+ *     versions.
+ *
+ * Seul Windows lance l'hôte de job (cmd.exe) : `run` ne sert qu'aux suites
+ * Windows.
  */
-export function fakeMxcSdk(mode: 'refuse' | 'run' | 'offline'): FakeMxcSdk {
+export function fakeMxcSdk(
+  mode: 'refuse' | 'run',
+  machine: { offline?: boolean; ingressRefused?: boolean } = {},
+): FakeMxcSdk {
   const dir = mkdtempSync(join(tmpdir(), 'nodal-fake-mxc-'));
   const sdkDir = join(dir, 'node_modules', '@microsoft', 'mxc-sdk');
   mkdirSync(sdkDir, { recursive: true });
@@ -52,15 +62,13 @@ export function fakeMxcSdk(mode: 'refuse' | 'run' | 'offline'): FakeMxcSdk {
     join(sdkDir, 'package.json'),
     JSON.stringify({ name: '@microsoft/mxc-sdk', exports: { './v1': './v1.mjs' } }),
   );
-  // `offline` : un module chargé avant tout script Node du « conteneur »
+  // La machine : un module chargé avant tout script Node du « conteneur »
   // (NODE_OPTIONS, que l'hôte de job transmet à chaque commande comme ce que
-  // le conteneur ajoute). Il remplace `net.connect` pour une adresse hors de
-  // la boucle locale.
-  const noRoute = join(dir, 'no-route.cjs');
-  writeFileSync(
-    noRoute,
-    `const net = require('node:net');
-const original = net.connect;
+  // le conteneur ajoute).
+  const machineModule = join(dir, 'machine.cjs');
+  const patches: string[] = [`const net = require('node:net');`];
+  if (machine.offline) {
+    patches.push(`const original = net.connect;
 const local = (h) => h === undefined || h === 'localhost' || h === '::1' || /^127\\./.test(h);
 net.connect = net.createConnection = function (...args) {
   const host = typeof args[0] === 'object' && args[0] !== null ? args[0].host : args[1];
@@ -68,15 +76,22 @@ net.connect = net.createConnection = function (...args) {
   const socket = new net.Socket();
   process.nextTick(() => socket.emit('error', Object.assign(new Error('connect ENETUNREACH ' + host), { code: 'ENETUNREACH' })));
   return socket;
-};
-`,
-  );
+};`);
+  }
+  if (machine.ingressRefused) {
+    patches.push(`const listen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (...args) {
+  if (typeof args[0] === 'number' && args[1] === '127.0.0.1') args[1] = '127.0.0.2';
+  return listen.apply(this, args);
+};`);
+  }
+  writeFileSync(machineModule, patches.join('\n') + '\n');
   const refuse = `throw Object.assign(new Error(${JSON.stringify(FAKE_MXC_REFUSAL.message)}), { code: ${JSON.stringify(FAKE_MXC_REFUSAL.code)}, remediation: ${JSON.stringify(FAKE_MXC_REFUSAL.remediation)} });`;
   const extraEnv =
-    mode === 'offline'
-      ? `{ NODE_OPTIONS: ${JSON.stringify(`--require "${noRoute.replace(/\\/g, '/')}"`)} }`
+    machine.offline || machine.ingressRefused
+      ? `{ NODE_OPTIONS: ${JSON.stringify(`--require "${machineModule.replace(/\\/g, '/')}"`)} }`
       : '{}';
-  // `run`/`offline` : la commande de la demande est `"<node>" "<job host>"`,
+  // `run` : la commande de la demande est `"<node>" "<job host>"`,
   // lancée telle quelle, sans shell, pour que tuer le « conteneur » tue l'hôte.
   const run = `const argv = [...request.command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
   const c = spawnChild(argv[0], argv.slice(1), { cwd: request.workingDirectory, env: { ...request.environment, ...${extraEnv} }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });

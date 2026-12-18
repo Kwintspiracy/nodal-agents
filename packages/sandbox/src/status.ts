@@ -12,6 +12,7 @@
 // transition D2 : bandeau + double confirmation du Yolo viennent avec
 // l'écran).
 
+import { isSandboxWeakness } from '@nodal-agents/shared/sandbox-settings';
 import { mxcBackend } from './windows-mxc';
 import type { SandboxBackend, SandboxStatus } from './types';
 
@@ -56,6 +57,11 @@ export function createSandbox(
           };
       if (s.state === 'available') {
         log('SANDBOX_ACTIVE', { backend: s.backend, ...(s.limits ? { limits: s.limits } : {}) });
+        // Une FAIBLESSE (une frontière affaiblie ou non vérifiée sur cette
+        // machine, `SANDBOX_WEAKNESS_CODES`) a sa ligne à elle : le bac à sable
+        // reste actif, et le propriétaire doit la voir (#1243).
+        const weaknesses = (s.limits ?? []).filter(isSandboxWeakness);
+        if (weaknesses.length > 0) log('SANDBOX_WEAKENED', { weaknesses });
       } else {
         log('SANDBOX_UNAVAILABLE', { code: s.code, reason: s.reason, platform });
       }

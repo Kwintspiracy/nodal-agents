@@ -54,14 +54,14 @@ describe.runIf(process.platform === 'win32')(
     it.each([
       {
         machine: 'offline at start (no route: the egress check measures nothing)',
-        mode: 'offline' as const,
+        network: { offline: true },
         prepare: (): void => undefined,
         weaknesses: ['SANDBOX_EGRESS_UNVERIFIED'],
       },
       {
         machine:
           "whose filter lets a direct connection out, Nodal's secret files read, the shipped database password",
-        mode: 'run' as const,
+        network: {},
         prepare: (): void => {
           writeFileSync(join(home, 'config.json'), '{"fake":true}');
           writeFileSync(join(home, 'secrets.key'), 'FAKE');
@@ -76,9 +76,9 @@ describe.runIf(process.platform === 'win32')(
       },
     ])(
       'a machine $machine: the sandbox stays available with the limits named, and the next command runs in a container MXC is asked to confine',
-      async ({ mode, prepare, weaknesses }) => {
+      async ({ network, prepare, weaknesses }) => {
         prepare();
-        const sdk = fakeMxcSdk(mode);
+        const sdk = fakeMxcSdk('run', network);
         const proxy = await bareMxcProxy();
         const logged: Array<{ code: string; fields: Record<string, unknown> }> = [];
         const sandbox = createSandbox(
@@ -104,11 +104,16 @@ describe.runIf(process.platform === 'win32')(
               : [];
           expect(limitCodes.slice(0, weaknesses.length)).toEqual(weaknesses);
           // Le journal du runner le dit au propriétaire : SANDBOX_ACTIVE, avec
-          // ces limites, jamais SANDBOX_UNAVAILABLE.
-          expect(logged.map((l) => l.code)).toEqual(['SANDBOX_ACTIVE']);
-          expect(logged[0]!.fields['limits']).toEqual(
-            status.state === 'available' && status.limits,
-          );
+          // ces limites, puis SANDBOX_WEAKENED avec les faiblesses ; jamais
+          // SANDBOX_UNAVAILABLE.
+          const limits = status.state === 'available' ? (status.limits ?? []) : [];
+          expect(logged).toEqual([
+            { code: 'SANDBOX_ACTIVE', fields: { backend: MXC_BACKEND_NAME, limits } },
+            {
+              code: 'SANDBOX_WEAKENED',
+              fields: { weaknesses: limits.slice(0, weaknesses.length) },
+            },
+          ]);
 
           const r = await runShellCommand({
             target: { file: process.execPath, args: ['-e', "process.stdout.write('ran')"] },
