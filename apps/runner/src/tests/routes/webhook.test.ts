@@ -8,6 +8,7 @@
 // real DB rows and real response bodies (invariant 5), never call counts.
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { _setMasterKeyForTests } from '@nodal-agents/secrets';
 import type { Mock } from 'vitest';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
@@ -82,6 +83,9 @@ const testEnv: RunnerEnv = {
 };
 
 beforeAll(async () => {
+  // The key a started Nodal checked against its database (`up`, the
+  // dashboard's start): set here, never created in the user's Nodal folder.
+  _setMasterKeyForTests(Buffer.alloc(32, 0x5a));
   const result = await spinUpTestDb();
   db = result.db;
   const s = await seedMinimal(db);
