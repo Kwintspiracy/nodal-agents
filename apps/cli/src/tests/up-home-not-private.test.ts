@@ -73,6 +73,7 @@ vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
 });
 
 import { runUp } from '../commands/up.ts';
+import { _forgetSaidCheckingForTests } from '../lib/start-lock.ts';
 
 const configFile = (): string => `${paths.home}/config.json`;
 
@@ -88,6 +89,7 @@ const OLDER_CONFIG = JSON.stringify(
 );
 
 beforeEach(() => {
+  _forgetSaidCheckingForTests();
   rmSync(paths.home, { recursive: true, force: true });
   mkdirSync(paths.home, { recursive: true });
 });

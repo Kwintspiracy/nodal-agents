@@ -88,6 +88,33 @@ export interface StartLock {
   release(): void;
 }
 
+/** The folders this process has already said it checks: the line is said once per command. */
+const saidChecking = new Set<string>();
+
+/** Test-only: a new command in the same process (a test file runs several). */
+export function _forgetSaidCheckingForTests(): void {
+  saidChecking.clear();
+}
+
+/**
+ * The first step of every CLI command that reads or writes the Nodal folder:
+ * said on stdout, then the folder created and made private, or refused
+ * (`NodalHomeNotPrivateError`). Nothing in the folder is read before. A
+ * command that reads the folder before it takes the start lock (`init` reads
+ * the config, then asks its questions, then writes under the lock) calls it
+ * first; the start lock calls it again, which neither reads the folder again
+ * (private-folder.ts keeps it once per process) nor says the line again.
+ * Returns the folder.
+ */
+export function checkNodalFolder(env: Readonly<Record<string, string | undefined>>): string {
+  const home = nodalHome(env);
+  if (!saidChecking.has(home)) {
+    saidChecking.add(home);
+    process.stdout.write(chalk.gray(`  Checking that the Nodal folder ${home} is private…\n`));
+  }
+  return makeNodalHomePrivate(env).dir;
+}
+
 /**
  * Take the start lock of a Nodal folder, or throw `StartLockError`. The
  * folder is the one `env` names (NODALAI_HOME, or the default); it is made
@@ -103,11 +130,7 @@ export async function acquireStartLock(
   command: string,
   opts: { env?: Readonly<Record<string, string | undefined>>; probes?: LockProbes } = {},
 ): Promise<StartLock> {
-  const env = opts.env ?? process.env;
-  process.stdout.write(
-    chalk.gray(`  Checking that the Nodal folder ${nodalHome(env)} is private…\n`),
-  );
-  const { dir } = makeNodalHomePrivate(env);
+  const dir = checkNodalFolder(opts.env ?? process.env);
   const path = join(dir, START_LOCK_FILE);
   try {
     const lock = await takeOwnedLock(path, {

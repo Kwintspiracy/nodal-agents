@@ -12,7 +12,7 @@ import {
   type Config,
 } from '../lib/config.ts';
 import { LLM_PRESETS, fetchModels, isEndpointReachable } from '../lib/llm-presets.ts';
-import { acquireStartLock } from '../lib/start-lock.ts';
+import { acquireStartLock, checkNodalFolder } from '../lib/start-lock.ts';
 
 /**
  * Run the interactive init wizard.
@@ -33,6 +33,10 @@ import { acquireStartLock } from '../lib/start-lock.ts';
 export async function runInit(
   options: { force?: boolean; nonInteractive?: boolean } = {},
 ): Promise<Config> {
+  // The folder first, on every path of `init`: made private or refused, said
+  // as a step, before the config is read and before any question is asked
+  // (lib/start-lock.ts). The lock itself is taken around the write only.
+  checkNodalFolder(process.env);
   const existing = readConfig();
 
   if (existing && !options.force) {
@@ -233,10 +237,13 @@ export async function runInit(
  *
  * Under the start lock (lib/start-lock.ts), like the other CLI commands that
  * write config.json: a `up` starting at the same moment either finishes its
- * writes before this one, or finds the lock taken and stops. Before the lock,
- * the folder is created and made private, or `init` is refused; it is
- * registered under it, by the writer (`ensureConfigDir`). The dashboard's own
- * writes of config.json are not ordered by this lock.
+ * writes before this one, or finds the lock taken and stops. The folder was
+ * made private, or `init` refused, at its very start (`runInit`); it is
+ * registered under the lock, by the writer (`ensureConfigDir`). The choice
+ * between creating and editing is made on a reading from before the lock: a
+ * config that appeared since is never written over, `createConfig` refuses it
+ * (`STATE_FILE_EXISTS`). The dashboard's own writes of config.json are not
+ * ordered by this lock.
  */
 async function save(
   existing: Config | null,
