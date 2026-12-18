@@ -37,6 +37,7 @@ import {
   mkdir,
   open,
   readdir,
+  readFile,
   rename,
   rm,
   utimes,
@@ -227,8 +228,94 @@ async function removeWorkDir(dir: string): Promise<void> {
   }
 }
 
+// ─── Les octets exacts : les attributs du magasin ────────────────────────────
+//
+// Le git de l'arbre lit le workspace comme arbre de travail : les
+// `.gitattributes` qu'on y trouve, à toute profondeur, s'appliquent à lui. Six
+// attributs de gitattributes(5) (« EFFECTS ») changent les octets que git range
+// (`add`) ou réécrit (`checkout`), sans lancer aucun programme pour la plupart :
+// `text` (et `text=auto`), `eol`, l'ancien `crlf`, `working-tree-encoding`,
+// `ident`, et `filter`. `* text=auto` est dans une foule de dépôts ordinaires.
+// Mesuré avant ce correctif (git 2.55, Windows) : le magasin gardait des fins
+// de ligne converties et de l'UTF-8 à la place d'UTF-16, une restauration
+// écrivait d'autres octets que ceux photographiés (CRLF, `$Id: … $` développé),
+// un changement des seules fins de ligne n'était ni photographié ni montré par
+// `diffFile`, et un fichier qui contredisait son encodage déclaré faisait
+// échouer tout l'instantané.
+//
+// Le magasin le dit UNE fois, pour tout chemin, dans `$GIT_DIR/info/attributes` :
+// le fichier d'attributs de plus haute priorité, au-dessus de tout
+// `.gitattributes` de l'arbre et de leurs macros. La règle vaut donc pour tout
+// git qui lit l'arbre contre le magasin (instantané, restauration, diff contre
+// l'arbre, statut figé), sur tout OS, quoi que dise le workspace.
+//
+// `-attr` (désactivé), jamais `!attr` (non spécifié) : non spécifié, `text`
+// laisse `core.autocrlf` / `core.eol` décider ; désactivé, rien ne dépend d'un
+// réglage. `-text` suffit déjà pour `eol` et `crlf` (git ne les lit que si
+// `text` n'est pas dit, mesuré) : ils sont posés quand même, pour que la ligne
+// ne dépende pas de cet ordre de lecture. Un `filter` est un programme, que
+// l'étape 3 du lanceur neutralise déjà ; ici, aucun ne s'applique au magasin.
+// Les attributs qui ne changent que l'AFFICHAGE d'un diff (`diff`) ne sont pas
+// touchés.
+const STORE_ATTRIBUTES = '* -text -eol -crlf -working-tree-encoding -ident -filter\n';
+
+/** Le nom d'un index de workspace sous `indexes/` (`workspaceKey`). */
+const WORKSPACE_INDEX_NAME = /^[0-9a-f]{16}$/;
+
+async function readTextOrNull(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Pose les attributs du magasin, s'ils n'y sont pas déjà tels quels. Appelé à
+ * l'ouverture de CHAQUE jetable (`openScratch`), la seule porte du git de
+ * l'arbre : un magasin créé par une version d'avant est réparé à sa première
+ * utilisation, pas seulement un magasin neuf.
+ *
+ * Un index de workspace (`indexes/<clé>`) garde l'empreinte de chaque fichier
+ * calculée sous les attributs d'alors, et git le CROIT tant que la date et la
+ * taille n'ont pas bougé : gardé, il ferait reprendre les octets convertis d'un
+ * fichier inchangé. Quand les attributs du magasin changent, ces index sont
+ * donc retirés AVANT d'écrire la nouvelle ligne (un arrêt entre les deux refait
+ * les deux) ; l'instantané suivant relit tout le dossier une fois. Les copies
+ * figées du constat (`<clé>.constat-…`) ne sont pas touchées : une lecture en
+ * cours s'en sert.
+ */
+async function pinStoreAttributes(store: string): Promise<void> {
+  const file = join(store, 'store', 'info', 'attributes');
+  if ((await readTextOrNull(file)) === STORE_ATTRIBUTES) return;
+  const indexes = join(store, 'indexes');
+  let names: string[] = [];
+  try {
+    names = await readdir(indexes);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  for (const name of names) {
+    if (WORKSPACE_INDEX_NAME.test(name)) await rm(join(indexes, name), { force: true });
+  }
+  await mkdir(join(store, 'store', 'info'), { recursive: true });
+  const staged = `${file}.${randomBytes(8).toString('hex')}`;
+  await writeFile(staged, STORE_ATTRIBUTES, 'utf-8');
+  try {
+    await rename(staged, file);
+  } catch (err) {
+    await rm(staged, { force: true });
+    // Une autre opération vient de la poser : c'est l'état voulu. Sinon, l'échec
+    // est dit : aucun git ne lit l'arbre sans ces attributs.
+    if ((await readTextOrNull(file)) !== STORE_ATTRIBUTES) throw err;
+  }
+}
+
 /** Ouvre un jetable sous le magasin ; `seed` y copie l'index du workspace. */
 async function openScratch(store: string, workspace: string, seed: boolean): Promise<Scratch> {
+  // Avant de copier l'index : un index d'avant les attributs est retiré ici.
+  await pinStoreAttributes(store);
   const dir = await openWorkDir(store, 'scratch');
   const objects = join(dir, 'objects');
   await mkdir(objects, { recursive: true });
@@ -1231,7 +1318,8 @@ export async function ensureStore(store: string): Promise<void> {
       readableRoots: [],
     });
     // Excludes live in the store, not in the user's workspace: a checkpoint
-    // must never add a file to a project it is protecting.
+    // must never add a file to a project it is protecting. Its attributes
+    // (`info/attributes`) are pinned by `openScratch`, for new and old stores.
     await mkdir(join(gitDir, 'info'), { recursive: true });
     await writeFile(join(gitDir, 'info', 'exclude'), EXCLUDES.join('\n') + '\n', 'utf-8');
   }
