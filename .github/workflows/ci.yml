@@ -464,10 +464,11 @@ jobs:
     # The job bound is the SUM of its steps' bounds, so no step can be cut by
     # the job before its own bound (review of PR #516): ~2 setup, 10 install,
     # 2 Playwright version, 15 Playwright install, 8 web build (#748), 10 boot,
-    # 10 journeys, 10 real dashboard first answer, ~2 uploads = 69. Measured
-    # before #852: install 0.1 min, Playwright 0.4, boot 0.5, journeys 2.0. A
-    # JOB timeout kills everything; a step timeout still runs `if: failure()`.
-    timeout-minutes: 70
+    # 10 journeys, 3 both loopbacks of the running stack, 10 real dashboard
+    # first answer, ~2 uploads = 72. Measured before #852: install 0.1 min,
+    # Playwright 0.4, boot 0.5, journeys 2.0. A JOB timeout kills everything;
+    # a step timeout still runs `if: failure()`.
+    timeout-minutes: 73
     steps:
       - uses: actions/checkout@v5
 
@@ -543,6 +544,7 @@ jobs:
       # The script's own cap is 8 min, a net under the CLI's 300 s health
       # budget; 10 here leaves it time to print before the step is cut.
       - name: Boot the stack
+        id: boot
         timeout-minutes: 10
         run: node scripts/boot-stack.mjs --log "$RUNNER_TEMP/stack.log"
 
@@ -573,6 +575,17 @@ jobs:
           tests/e2e/memory-kept.spec.ts
           tests/e2e/activity-runs.spec.ts
           tests/e2e/edrow-narrow.spec.ts
+
+      # The stack `up` started, still running after the journeys: each server
+      # with a twin (web, runner) answers its health route alike by 127.0.0.1
+      # and by [::1] of its port (#1258). Whenever the stack booted, so that a
+      # failed journey does not hide it.
+      - name: The running stack answers alike on both loopback addresses
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          NODAL_RUNNING_STACK: '1'
+        run: pnpm --filter nodal-agents exec vitest run src/tests/stack-both-loopbacks.real.test.ts --reporter=verbose
 
       # The REAL dashboard, built above, launched three ways (`next start`, the
       # package's standalone `server.js`, `next dev`) on ports the system
