@@ -181,10 +181,64 @@ describe('completeConfig: the secrets an older config lacks, through the one wri
     writeFileSync(configFile, text, 'utf-8');
 
     const result = readConfig(configFile);
+    expect(result).toEqual(ConfigSchema.parse(VALID_CONFIG));
     expect(result?.serverActionsKey).toBeUndefined();
     expect(result?.authSecret).toBeUndefined();
     expect(readFileSync(configFile, 'utf-8')).toBe(text);
     expect(existsSync(`${configFile}.last-good`)).toBe(false);
+  });
+
+  // From main's tests of #1251, kept when `mintMissingSecrets` gave way to
+  // `completeConfig` on this branch (#1217).
+  it('keeps the secrets the file holds, read after read', () => {
+    const serverActionsKey = Buffer.alloc(32, 0x42).toString('base64');
+    const authSecret = Buffer.alloc(32, 0x24).toString('base64');
+    writeFileSync(
+      configFile,
+      JSON.stringify({ ...VALID_CONFIG, serverActionsKey, authSecret }, null, 2),
+      'utf-8',
+    );
+    for (const read of [readConfig(configFile), readConfig(configFile)]) {
+      expect(read?.serverActionsKey).toBe(serverActionsKey);
+      expect(read?.authSecret).toBe(authSecret);
+    }
+  });
+
+  it('created, then read: both secrets round-trip', () => {
+    const cfg: Config = {
+      ...VALID_CONFIG,
+      serverActionsKey: Buffer.alloc(32, 0x99).toString('base64'),
+      authSecret: Buffer.alloc(32, 0x11).toString('base64'),
+    };
+    createConfig(cfg, configFile, {
+      pgData: join(tmpDir, 'pg-data'),
+      masterKey: join(tmpDir, 'secrets.key'),
+    });
+    expect(readConfig(configFile)).toEqual(ConfigSchema.parse(cfg));
+  });
+
+  it('adds both to a config without either, and changes nothing else', async () => {
+    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    const { serverActionsKey: _k, authSecret: _a, ...rest } = await completeConfig(configFile);
+    expect(rest).toEqual(ConfigSchema.parse(VALID_CONFIG));
+  });
+
+  it('adds only the one that is missing, whichever it is', async () => {
+    const authSecret = Buffer.alloc(32, 0x24).toString('base64');
+    writeFileSync(configFile, JSON.stringify({ ...VALID_CONFIG, authSecret }, null, 2), 'utf-8');
+    const out = await completeConfig(configFile);
+    expect(out.authSecret).toBe(authSecret);
+    expect(Buffer.from(out.serverActionsKey!, 'base64')).toHaveLength(32);
+  });
+
+  it('two configs get different secrets', async () => {
+    const other = join(tmpDir, 'other.json');
+    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    writeFileSync(other, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    const a = await completeConfig(configFile);
+    const b = await completeConfig(other);
+    expect(a.authSecret).not.toBe(b.authSecret);
+    expect(a.serverActionsKey).not.toBe(b.serverActionsKey);
   });
 
   it('mints both when absent and persists them, distinct from workerSecret (M-4)', async () => {
