@@ -488,6 +488,26 @@ describe.skipIf(!setup.ok)(
       expect(configPassword(install)).toBe(written);
     }, 300_000);
 
+    it('the harness itself: an error thrown while `up` runs still stops its cluster and its launcher', async () => {
+      const install = await newInstall('harness-throws');
+      writeInstallConfig(install);
+
+      const thrown = await runUp(install, {
+        watch: async () => {
+          if (livePostmasterPid(install.dataDir) !== null) throw new Error('THROWN_WHILE_UP_RUNS');
+        },
+      }).then(
+        () => null,
+        (err: unknown) => err,
+      );
+
+      expect(String(thrown)).toContain('THROWN_WHILE_UP_RUNS');
+      // Nothing left behind for `afterAll` to delete a folder under.
+      expect(livePostmasterPid(install.dataDir)).toBeNull();
+      expect(await isPortBindable(install.ports.postgres)).toBe(true);
+      expect(lockHolderPid(install)).toBeNull();
+    }, 300_000);
+
     it('the shipped password cannot be replaced: `up` stops with the named error, and starts nothing', async () => {
       const install = await newInstall('cannot-replace');
       // A real refusal from the server: every transaction of this role is
