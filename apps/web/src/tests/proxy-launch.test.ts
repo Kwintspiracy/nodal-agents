@@ -13,10 +13,13 @@
 //   5. a navigation from another site, which carries no Strict cookie, is
 //      opened once more from here;
 //   6. the modes with a sign-in keep their own proof: no launch link there;
-//   7. no launch link is ever written to the dev server's request log.
+//   7. no launch link is ever written to the dev server's request log;
+//   8. a used link stays used for every dashboard process of the install, and
+//      across a restart; a link whose use cannot be recorded is refused.
 
-import { describe, it, expect, afterEach, beforeAll } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
+import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from 'vitest';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
@@ -36,13 +39,32 @@ const OWN = 'http://localhost:3000';
 const SECRET = 'install-secret-of-this-dashboard-0123456789'; // secrets:allow (a test fixture, not a credential)
 const OTHER_INSTALL = 'install-secret-of-another-install-98765';
 
+// The install's home of this dashboard: where it records the links it has
+// accepted (lib/launch-ledger.ts). Never the developer's own.
+const HOME = mkdtempSync(join(tmpdir(), 'proxy-launch-home-'));
+const LEDGER_KEY = Symbol.for('nodal.dashboard.launch-ledger');
+
+/** What a restart of the dashboard process forgets: its module state. */
+function forgetProcessState(): void {
+  delete (globalThis as unknown as Record<symbol, unknown>)[LEDGER_KEY];
+}
+
 beforeAll(() => {
   process.env['WORKER_SECRET'] = SECRET;
+  process.env['NODALAI_HOME'] = HOME;
 });
 
 afterEach(() => {
   delete process.env['AUTH_MODE'];
+  delete process.env['NODAL_SECRET_SCOPE'];
   process.env['WORKER_SECRET'] = SECRET;
+  process.env['NODALAI_HOME'] = HOME;
+});
+
+afterAll(() => {
+  forgetProcessState();
+  delete process.env['NODALAI_HOME'];
+  rmSync(HOME, { recursive: true, force: true });
 });
 
 interface Opts {
@@ -265,6 +287,85 @@ describe('the launch link lets one browser in, once @cap:se-connecter/moteur', (
         }),
       ),
     ).toBe('401 page proof_required');
+  });
+});
+
+// ─── 8. A used link stays used ───────────────────────────────────────────────
+
+describe('a used link stays used for every process of the install, across restarts @cap:se-connecter/moteur', () => {
+  it('a link used once is refused after the dashboard restarts (module state reset)', async () => {
+    const link = new URL(launchUrl(`${OWN}/agents`, SECRET));
+    expect((await proxy(request('GET', `${link.pathname}${link.search}`))).status).toBe(303);
+    forgetProcessState();
+    vi.resetModules();
+    const { proxy: restarted } = await import('../proxy.ts');
+    const res = await restarted(request('GET', `${link.pathname}${link.search}`));
+    expect(res.status).toBe(401);
+    expect(res.headers.get('x-nodal-refusal')).toBe('launch_used');
+    // A fresh link is accepted by the restarted process: only used ones are refused.
+    const fresh = new URL(launchUrl(`${OWN}/agents`, SECRET));
+    expect((await restarted(request('GET', `${fresh.pathname}${fresh.search}`))).status).toBe(303);
+  });
+
+  it('a dashboard that cannot record the claim refuses the link: 500, reason launch_unrecorded', async () => {
+    const blocked = mkdtempSync(join(tmpdir(), 'proxy-launch-blocked-'));
+    try {
+      // A FILE where the claims folder should be.
+      writeFileSync(join(blocked, 'launch-claims'), 'in the way');
+      process.env['NODALAI_HOME'] = blocked;
+      forgetProcessState();
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const link = new URL(launchUrl(`${OWN}/agents`, SECRET));
+        const res = await proxy(request('GET', `${link.pathname}${link.search}`));
+        expect(await decide(request('GET', `${link.pathname}${link.search}`))).toBe(
+          '500 page launch_unrecorded',
+        );
+        expect(res.status).toBe(500);
+        expect(res.headers.get('set-cookie')).toBeNull();
+        expect(errors.mock.calls.map((c) => String(c[0]))).toContain(
+          '[proxy] a launch link was refused: its use could not be recorded:',
+        );
+      } finally {
+        errors.mockRestore();
+      }
+    } finally {
+      forgetProcessState();
+      rmSync(blocked, { recursive: true, force: true });
+    }
+  });
+
+  it('a secret that lives as long as its process (Bench Studio) keeps its claims in that process, never under the home', async () => {
+    const studioHome = mkdtempSync(join(tmpdir(), 'proxy-launch-studio-'));
+    try {
+      process.env['NODALAI_HOME'] = studioHome;
+      process.env['NODAL_SECRET_SCOPE'] = 'process';
+      forgetProcessState();
+      const link = new URL(launchUrl(`${OWN}/bench-studio`, SECRET));
+      expect((await proxy(request('GET', `${link.pathname}${link.search}`))).status).toBe(303);
+      expect(await decide(request('GET', `${link.pathname}${link.search}`))).toBe(
+        '401 page launch_used',
+      );
+      expect(existsSync(join(studioHome, 'launch-claims'))).toBe(false);
+    } finally {
+      forgetProcessState();
+      rmSync(studioHome, { recursive: true, force: true });
+    }
+  });
+
+  it('a scope that is none of the two is refused: no link is accepted', async () => {
+    process.env['NODAL_SECRET_SCOPE'] = 'session';
+    forgetProcessState();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const link = new URL(launchUrl(`${OWN}/agents`, SECRET));
+      expect(await decide(request('GET', `${link.pathname}${link.search}`))).toBe(
+        '500 page launch_unrecorded',
+      );
+    } finally {
+      errors.mockRestore();
+      forgetProcessState();
+    }
   });
 });
 

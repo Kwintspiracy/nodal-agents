@@ -345,13 +345,23 @@ describe('Bench Studio never touches the running stack', () => {
     const config = await import('../../apps/web/next.config.ts');
     expect(config.BENCH_STUDIO_DIST_DIR).toBe(STUDIO_DIST_DIR);
     expect(config.BENCH_STUDIO_ENV).toBe('NODAL_BENCH_STUDIO');
-    const env = studioEnv({ PATH: 'p', PORT: '3000' }, 4320, GATE, CSRF);
+    const env = studioEnv(
+      { PATH: 'p', PORT: '3000', WORKER_SECRET: 'inherited' },
+      4320,
+      GATE,
+      CSRF,
+      'k'.repeat(64),
+    );
     expect(env).toMatchObject({
       NODAL_BENCH_STUDIO_CSRF: CSRF,
       NODAL_BENCH_STUDIO: '1',
       NODAL_BENCH_STUDIO_GATE: GATE,
       PORT: '4320',
       PATH: 'p',
+      // Its own secret, made for this session, declared as such: the used
+      // launch links are kept in its memory, never under an install's home.
+      WORKER_SECRET: 'k'.repeat(64),
+      NODAL_SECRET_SCOPE: 'process',
     });
   });
 

@@ -58,14 +58,13 @@ async function main() {
   // le second, seule la page le reçoit et le renvoie (anti-CSRF).
   const gate = randomBytes(24).toString('hex');
   const csrf = randomBytes(24).toString('hex');
-  Object.assign(process.env, studioEnv(process.env, port, gate, csrf));
   // Le studio est un serveur Next de plus : comme le tableau de bord, il
   // n'admet un navigateur que par un lien de lancement, fait d'un secret que
   // seul ce processus connaît (un par session du studio), et qui laisse un
   // cookie (packages/auth/src/lib/launch-link.ts). Rien ne l'appelle d'autre
   // que sa page : il n'a pas de runner à joindre.
   const launchSecret = randomBytes(32).toString('hex');
-  process.env['WORKER_SECRET'] = launchSecret;
+  Object.assign(process.env, studioEnv(process.env, port, gate, csrf, launchSecret));
 
   // Next réécrit next-env.d.ts pour son dossier de build : remis tel quel dès
   // qu'il a fini de se préparer, et encore à la sortie.

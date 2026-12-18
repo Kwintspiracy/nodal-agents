@@ -6,7 +6,6 @@ import {
   DASHBOARD_COOKIE_MAX_AGE_S,
   LAUNCH_PARAM,
   LAUNCH_TTL_MS,
-  LaunchLedger,
   dashboardCookieName,
   launchUrl,
   mintDashboardCookie,
@@ -78,23 +77,6 @@ describe('the launch link @cap:se-connecter/moteur', () => {
     const a = verifyLaunchToken(SECRET, mintLaunchToken(SECRET, NOW), NOW);
     const b = verifyLaunchToken(SECRET, mintLaunchToken(SECRET, NOW), NOW);
     expect(a.ok && b.ok && a.nonce !== b.nonce).toBe(true);
-  });
-});
-
-describe('the ledger of used links @cap:se-connecter/moteur', () => {
-  it('a nonce is accepted once', () => {
-    const ledger = new LaunchLedger();
-    expect(ledger.consume('n', NOW + LAUNCH_TTL_MS, NOW)).toBe(true);
-    expect(ledger.consume('n', NOW + LAUNCH_TTL_MS, NOW + 1)).toBe(false);
-    expect(ledger.consume('m', NOW + LAUNCH_TTL_MS, NOW + 2)).toBe(true);
-  });
-
-  it('a nonce is forgotten only once its link has expired anyway', () => {
-    const ledger = new LaunchLedger();
-    ledger.consume('n', NOW + LAUNCH_TTL_MS, NOW);
-    expect(ledger.consume('n', NOW + LAUNCH_TTL_MS, NOW + LAUNCH_TTL_MS)).toBe(false);
-    // Past its expiry the verifier refuses the link before the ledger is asked.
-    expect(ledger.consume('n', NOW + 2 * LAUNCH_TTL_MS, NOW + LAUNCH_TTL_MS + 1)).toBe(true);
   });
 });
 

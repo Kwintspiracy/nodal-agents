@@ -13,7 +13,12 @@
 import type { LaunchRefusal } from '@nodal-agents/auth';
 
 /** Why this browser is shown the page. */
-export type LaunchPageReason = 'proof_required' | 'proof_invalid' | LaunchRefusal | 'launch_used';
+export type LaunchPageReason =
+  | 'proof_required'
+  | 'proof_invalid'
+  | LaunchRefusal
+  | 'launch_used'
+  | 'launch_unrecorded';
 
 const DETAIL: Record<LaunchPageReason, string | null> = {
   proof_required: null,
@@ -22,6 +27,8 @@ const DETAIL: Record<LaunchPageReason, string | null> = {
   launch_invalid: 'This link was not made by this Nodal.',
   launch_expired: 'This link has expired.',
   launch_used: 'This link was already used.',
+  launch_unrecorded:
+    'Nodal could not record this link as used, so it refused it. Check that its folder can be written to.',
 };
 
 export interface LaunchPageOptions {

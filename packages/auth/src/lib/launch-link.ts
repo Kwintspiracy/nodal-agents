@@ -5,9 +5,10 @@
 //   launch link   `<dashboard>/?nodal_launch=<token>`, minted by a program
 //                 that read the secret (`nodal-agents up`, `nodal-agents
 //                 open`). The token names an expiry and a random nonce, and is
-//                 signed with the secret. The dashboard accepts it ONCE (its
-//                 ledger remembers the nonce until the expiry), sets the
-//                 cookie, and redirects to the same address without it.
+//                 signed with the secret. The dashboard accepts it ONCE (the
+//                 claim is recorded where every process that holds the secret
+//                 sees it, launch-ledger.ts), sets the cookie, and redirects
+//                 to the same address without it.
 //   cookie        `nodal_dash_<id of this install>`, `HttpOnly`,
 //                 `SameSite=Strict`: an issue date signed with the secret. It
 //                 holds as long as a browser keeps a cookie at most, and stops
@@ -133,22 +134,4 @@ export function verifyDashboardCookie(
   }
   if (now - issuedAt > DASHBOARD_COOKIE_MAX_AGE_S * 1000) return 'launch_expired';
   return null;
-}
-
-/**
- * The nonces of the launch links already used, each kept until its link would
- * have expired anyway. A link is accepted once per ledger: the dashboard keeps
- * one for its whole life. A restarted dashboard starts an empty one, which is
- * why a link expires within LAUNCH_TTL_MS.
- */
-export class LaunchLedger {
-  readonly #used = new Map<string, number>();
-
-  /** True the first time `nonce` is seen; false after. */
-  consume(nonce: string, expiresAt: number, now: number): boolean {
-    for (const [n, exp] of this.#used) if (exp < now) this.#used.delete(n);
-    if (this.#used.has(nonce)) return false;
-    this.#used.set(nonce, expiresAt);
-    return true;
-  }
 }
