@@ -1,8 +1,8 @@
 // AES-256-GCM encryption with a filesystem-stored master key.
 // Storage format: enc:v1:{iv_b64}:{tag_b64}:{ct_b64}
 // The master key lives at <Nodal home>/secrets.key — NODALAI_HOME, or ~/.nodalai
-// (packages/shared/src/nodal-home.ts) — (mode 0600 on Unix; Windows
-// relies on the user's profile directory ACL being user-private by default).
+// (packages/shared/src/nodal-home.ts). It is private to its owner before its
+// first byte, on every OS (`@nodal-agents/shared/state-files`, "Owner only").
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
@@ -11,19 +11,8 @@ import {
   createStateFile,
   masterKeyFilePath,
   readStateFile,
-  restrictFileToOwner as restrictStateFileToOwner,
   type StateFileSpec,
 } from '@nodal-agents/shared/state-files';
-
-/**
- * Restrict a secret file to its owner on ALL platforms (FA-5, audit sécu
- * 2026-07-07). The rule lives with the other state-file rules
- * (`@nodal-agents/shared/state-files`); re-exported here for callers that
- * already import it from this package.
- */
-export function restrictFileToOwner(path: string): void {
-  restrictStateFileToOwner(path);
-}
 
 const VERSION = 'v1';
 const ALGO = 'aes-256-gcm';

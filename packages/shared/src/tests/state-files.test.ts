@@ -5,14 +5,18 @@
 // that holds a space and non-ASCII characters, and asserts the BYTES on disk.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -260,6 +264,157 @@ describe('where the state files live, on every OS path form @cap:installer-et-de
       '/home/zoë/Nodal data/pids/processes.json',
     );
   });
+});
+
+// ─── Owner only, before the first byte ──────────────────────────────────────
+
+/**
+ * A Windows tool by its full path: a shell's PATH may put another `whoami`
+ * first (Git for Windows ships one that prints the user name alone).
+ */
+function windowsTool(name: string): string {
+  return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
+}
+
+/** The ACL of `file` as `icacls` prints it: one `<account>:<rights>` per entry. */
+function aclOf(file: string): string[] {
+  const out = execFileSync(windowsTool('icacls.exe'), [file], { encoding: 'latin1' });
+  const entries: string[] = [];
+  for (const [i, raw] of out.split(/\r?\n/).entries()) {
+    const line = i === 0 ? raw.slice(file.length) : raw;
+    if (line.trim() === '') break;
+    entries.push(line.trim());
+  }
+  return entries;
+}
+
+/** `DOMAIN\user`, as `icacls` names the current user. */
+function me(): string {
+  return execFileSync(windowsTool('whoami.exe'), { encoding: 'latin1' }).trim();
+}
+
+describe('every file written is private to its owner BEFORE its first byte @cap:installer-et-demarrer/moteur', () => {
+  // An ASCII folder: `icacls` prints in the console code page.
+  let aclDir: string;
+  beforeEach(() => {
+    aclDir = join(root, 'acl');
+    mkdirSync(aclDir);
+  });
+
+  it('a restriction that fails stops the write: nothing secret written, the old file kept', () => {
+    const file = join(dir, 'state.json');
+    replaceStateFile(file, '{"n":1}', COUNTER);
+    let seen = '';
+    const err = catchError(() =>
+      replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', COUNTER, {
+        restrictToOwner: (tmp) => {
+          seen = readFileSync(tmp, 'utf-8');
+          throw new Error('the disk keeps no permissions');
+        },
+      }),
+    );
+    expect(seen).toBe('');
+    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
+    expect(err.message).toContain(file);
+    expect(err.message).toContain('the disk keeps no permissions');
+    expect(err.message).toContain('Nothing secret was written');
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('a creation whose restriction fails creates nothing', () => {
+    const file = join(dir, 'new.json');
+    const err = catchError(() =>
+      createStateFile(file, '{"n":7}', COUNTER, {
+        restrictToOwner: () => {
+          throw new Error('no ACL here');
+        },
+      }),
+    );
+    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'POSIX: the temporary file is mode 0600 and empty when its first byte comes, and so is the target',
+    () => {
+      const file = join(dir, 'state.json');
+      replaceStateFile(file, '{"n":1}', COUNTER);
+      const seen: { mode: number; size: number }[] = [];
+      replaceStateFile(file, '{"n":2}', COUNTER, {
+        beforeFirstByte: (tmp) => {
+          const st = statSync(tmp);
+          seen.push({ mode: st.mode & 0o777, size: st.size });
+        },
+      });
+      expect(seen[0]).toEqual({ mode: 0o600, size: 0 });
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(statSync(lastGoodCopyPath(file)).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: the temporary file carries ONLY its owner’s entry, and is empty, when its first byte comes (icacls)',
+    () => {
+      const file = join(aclDir, 'state.json');
+      replaceStateFile(file, '{"n":1}', COUNTER);
+      const seen: { acl: string[]; size: number }[] = [];
+      replaceStateFile(file, '{"n":2}', COUNTER, {
+        beforeFirstByte: (tmp) => seen.push({ acl: aclOf(tmp), size: statSync(tmp).size }),
+      });
+      const owner = [`${me()}:(F)`.toLowerCase()];
+      expect(seen[0]?.size).toBe(0);
+      expect(seen[0]?.acl.map((e) => e.toLowerCase())).toEqual(owner);
+      // The target and its last good copy are those files, renamed: same ACL.
+      expect(aclOf(file).map((e) => e.toLowerCase())).toEqual(owner);
+      expect(aclOf(lastGoodCopyPath(file)).map((e) => e.toLowerCase())).toEqual(owner);
+      // And what a folder would have given it is inherited entries: not these.
+      writeFileSync(join(aclDir, 'plain.txt'), 'x');
+      expect(aclOf(join(aclDir, 'plain.txt')).some((e) => e.includes('(I)'))).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a created file carries only its owner’s entry (icacls)',
+    () => {
+      const file = join(aclDir, 'new.json');
+      createStateFile(file, '{"n":7}', COUNTER);
+      expect(aclOf(file).map((e) => e.toLowerCase())).toEqual([`${me()}:(F)`.toLowerCase()]);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a handle opened on the empty file before it was made private stops the write, and reads nothing',
+    () => {
+      const file = join(aclDir, 'state.json');
+      replaceStateFile(file, '{"n":1}', COUNTER);
+      let early: number | null = null;
+      let err: StateFileError | null = null;
+      let leaked = '';
+      try {
+        err = catchError(() =>
+          replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', COUNTER, {
+            // What another account reading the folder could do: open the new
+            // file while it still has the folder's ACL, and keep it open.
+            afterCreate: (tmp) => {
+              early = openSync(tmp, 'r');
+            },
+          }),
+        );
+      } finally {
+        if (early !== null) {
+          const buf = Buffer.alloc(64);
+          leaked = buf.subarray(0, readSync(early, buf, 0, 64, 0)).toString('utf-8');
+          closeSync(early);
+        }
+      }
+      expect(leaked).toBe('');
+      expect(err?.code).toBe('STATE_FILE_NOT_PRIVATE');
+      expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
+      expect(readdirSync(aclDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    },
+    15_000,
+  );
 });
 
 /**

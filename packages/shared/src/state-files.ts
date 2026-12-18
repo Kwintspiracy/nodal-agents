@@ -44,12 +44,15 @@
 import {
   closeSync,
   chmodSync,
+  constants,
+  fstatSync,
   fsyncSync,
   linkSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
@@ -128,6 +131,7 @@ export type StateFileErrorCode =
   | 'STATE_FILE_INVALID'
   | 'STATE_FILE_WRITE_FAILED'
   | 'STATE_FILE_LAST_GOOD_STALE'
+  | 'STATE_FILE_NOT_PRIVATE'
   | 'STATE_FILE_EXISTS';
 
 /**
@@ -248,38 +252,159 @@ export function readStateFile<T>(path: string, spec: StateFileSpec<T>): T | null
  * code.
  */
 export interface StateFileWriteSeams {
+  /** The temporary file exists, EMPTY, and is not yet restricted to its owner. */
+  readonly afterCreate?: (tempPath: string) => void;
+  /** The temporary file is restricted to its owner and still empty. */
+  readonly beforeFirstByte?: (tempPath: string) => void;
+  /** Stands in for the owner-only restriction (a test makes it fail). */
+  readonly restrictToOwner?: (path: string) => void;
   /** After the temporary file is written and flushed, before the rename. */
   readonly beforeRename?: (tempPath: string) => void;
   /** After the target was replaced, before its last good copy is. */
   readonly beforeLastGood?: () => void;
 }
 
+// ─── Owner only ──────────────────────────────────────────────────────────────
+//
+// Every file this module writes (the target, its temporary file, its last
+// good copy) is PRIVATE TO ITS OWNER BEFORE ITS FIRST BYTE: `config.json`
+// holds the database password and the install's secrets, `secrets.key` the
+// master key. The order, for every file:
+//
+//   1. created EMPTY and exclusively (`wx`; mode 0600 on POSIX);
+//   2. restricted to its owner, and the restriction CHECKED: a failure is an
+//      error (`STATE_FILE_NOT_PRIVATE`), never a file left as its folder made
+//      it. POSIX: the mode and the owner are read back from the file. Windows:
+//      the mode is ignored and a new file inherits its folder's ACL, so the
+//      inherited entries are removed and Full control is granted to the
+//      current user's SID alone (`icacls`), whose exit code is checked;
+//   3. reopened for writing, and on Windows ALONE (share mode none,
+//      `UV_FS_O_EXLOCK`): a handle somebody opened on the empty file before
+//      step 2 keeps the access it had, and this open fails while it exists.
+//      The reopened file must be the one created at step 1 (same volume and
+//      index): a file swapped in under its name is refused;
+//   4. written, flushed, closed.
+//
+// A disk that cannot keep per-user permissions (FAT, exFAT, a share that does
+// not keep them) therefore cannot hold these files, and the error says so: it
+// cannot hold the Nodal folder anyway, whose files are created by hard links
+// (`createStateFile`, `exclusive-create.ts`), which those disks do not have.
+
+/** libuv's share-mode-none flag (`UV_FS_O_EXLOCK`), Windows only. */
+const WINDOWS_EXCLUSIVE_OPEN = 0x10000000;
+
+function systemTool(name: string): string {
+  return win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
+}
+
+let currentUserSid: string | null = null;
+
+/** The SID of the user this process runs as (Windows), asked once. */
+function windowsUserSid(): string {
+  if (currentUserSid !== null) return currentUserSid;
+  const out = execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+    encoding: 'utf-8',
+    windowsHide: true,
+  });
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(out.trim())?.[1];
+  if (sid === undefined) throw new Error(`whoami did not give this user's SID (${out.trim()})`);
+  currentUserSid = sid;
+  return sid;
+}
+
 /**
- * Restrict a file to its owner. `chmod 0600` on POSIX; on Windows the mode is
- * ignored and a fresh file inherits its folder's ACL, so an explicit owner-only
- * ACL is laid down with `icacls` (FA-5). Best-effort: a file whose ACL could
- * not be tightened keeps the profile's default, which is user-private.
+ * Make `path` readable and writable by its owner only, and check that it is.
+ * Throws when that could not be done: the caller writes nothing secret then.
  */
-export function restrictFileToOwner(path: string): void {
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* POSIX only; the Windows ACL below is what counts there */
+function restrictToOwner(path: string): void {
+  if (process.platform === 'win32') {
+    execFileSync(
+      systemTool('icacls.exe'),
+      [path, '/inheritance:r', '/grant:r', `*${windowsUserSid()}:F`],
+      { stdio: 'pipe', windowsHide: true },
+    );
+    return;
   }
-  if (process.platform !== 'win32') return;
-  const user = process.env['USERNAME'] || process.env['USER'];
-  if (!user) return;
-  try {
-    execFileSync('icacls', [path, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore' });
-  } catch {
-    /* best-effort, see above */
+  chmodSync(path, 0o600);
+  const st = statSync(path);
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(
+      `the file system kept mode ${(st.mode & 0o777).toString(8)}: it does not apply per-user permissions`,
+    );
+  }
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) {
+    throw new Error(`it belongs to user ${st.uid}, not to the user running Nodal (${uid})`);
   }
 }
 
-/** Write `data` to a NEW file at `path` (exclusive), flushed, owner-only. */
-function writeNewFile(path: string, data: string): void {
-  const fd = openSync(path, 'wx', 0o600);
+function notPrivate(target: string, err: unknown): StateFileError {
+  return new StateFileError(
+    'STATE_FILE_NOT_PRIVATE',
+    target,
+    `Could not make the new version of ${target} private to its owner: ${reasonOf(err)}\n` +
+      'Nothing secret was written, and the file on disk is the one that was there before.\n' +
+      'The Nodal folder must be on a disk that keeps per-user permissions (NTFS on Windows; ' +
+      'ext4, APFS and the like elsewhere). FAT and exFAT drives, and network shares that do ' +
+      'not keep permissions, cannot hold it.',
+  );
+}
+
+/** Open the restricted, empty file for its first byte (Windows: alone). */
+function openForFirstByte(path: string): number {
+  if (process.platform !== 'win32') return openSync(path, constants.O_WRONLY);
+  const deadline = Date.now() + RENAME_RETRY_MS;
+  let wait = 10;
+  for (;;) {
+    try {
+      return openSync(path, constants.O_WRONLY | WINDOWS_EXCLUSIVE_OPEN);
+    } catch (err) {
+      // EBUSY: a handle is open on it. A scanner looking at a file that was
+      // just created lets go within milliseconds; a handle still there past
+      // the budget is somebody keeping it, and the write stops.
+      if (errnoOf(err) !== 'EBUSY' || Date.now() >= deadline) throw err;
+      sleepSync(Math.min(wait, Math.max(1, deadline - Date.now())));
+      wait = Math.min(wait * 2, 250);
+    }
+  }
+}
+
+/**
+ * Write `data` to a NEW file at `path` (exclusive), private to its owner
+ * before its first byte (see "Owner only" above), flushed. `target` is the
+ * file this one becomes, named in the errors.
+ */
+function writeNewFile(
+  path: string,
+  data: string,
+  target: string,
+  seams: StateFileWriteSeams = {},
+): void {
+  const created = openSync(path, 'wx', 0o600);
+  let dev: bigint;
+  let ino: bigint;
   try {
+    ({ dev, ino } = fstatSync(created, { bigint: true }));
+  } finally {
+    closeSync(created);
+  }
+  seams.afterCreate?.(path);
+  let fd: number;
+  try {
+    (seams.restrictToOwner ?? restrictToOwner)(path);
+    seams.beforeFirstByte?.(path);
+    fd = openForFirstByte(path);
+  } catch (err) {
+    throw notPrivate(target, err);
+  }
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    if (st.dev !== dev || st.ino !== ino) {
+      throw notPrivate(
+        target,
+        new Error('another file was put in its place before its first byte'),
+      );
+    }
     const bytes = Buffer.from(data, 'utf-8');
     let offset = 0;
     while (offset < bytes.length) {
@@ -289,7 +414,6 @@ function writeNewFile(path: string, data: string): void {
   } finally {
     closeSync(fd);
   }
-  restrictFileToOwner(path);
 }
 
 function tempPathFor(path: string): string {
@@ -355,7 +479,7 @@ function syncFolderOf(path: string): void {
 function replaceAtomically(path: string, data: string, seams: StateFileWriteSeams): void {
   const tmp = tempPathFor(path);
   try {
-    writeNewFile(tmp, data);
+    writeNewFile(tmp, data, path, seams);
     seams.beforeRename?.(tmp);
     renameWithRetry(tmp, path);
   } catch (err) {
@@ -431,6 +555,7 @@ export function replaceStateFile<T>(
     mkdirSync(dirname(path), { recursive: true });
     replaceAtomically(path, text, seams);
   } catch (err) {
+    if (err instanceof StateFileError) throw err;
     throw writeFailed(path, err);
   }
   let copyFailure: { readonly err: unknown } | null = null;
@@ -458,7 +583,12 @@ export function replaceStateFile<T>(
  * with the error of `link()`: no fallback onto a non-exclusive write
  * (invariant #4, same choice as `exclusive-create.ts`).
  */
-export function createStateFile<T>(path: string, text: string, spec: StateFileSpec<T>): void {
+export function createStateFile<T>(
+  path: string,
+  text: string,
+  spec: StateFileSpec<T>,
+  seams: StateFileWriteSeams = {},
+): void {
   try {
     spec.parse(text);
   } catch (err) {
@@ -471,7 +601,7 @@ export function createStateFile<T>(path: string, text: string, spec: StateFileSp
   mkdirSync(dirname(path), { recursive: true });
   const tmp = tempPathFor(path);
   try {
-    writeNewFile(tmp, text);
+    writeNewFile(tmp, text, path, seams);
     try {
       linkSync(tmp, path);
     } catch (err) {
