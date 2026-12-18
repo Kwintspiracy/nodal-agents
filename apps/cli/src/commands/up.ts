@@ -83,7 +83,6 @@ import {
 } from '@nodal-agents/db';
 import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
 import { installProbes } from '../lib/install-probes.ts';
-import { ServiceStoppedAtStartError, untilReadyOrStopped } from '../lib/start-wait.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
 import { installServerUrl } from '@nodal-agents/shared/own-server';
 
@@ -1106,33 +1105,23 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   ticker.unref?.();
 
   try {
-    // A service that ends during the wait stops it at once
-    // (lib/start-wait.ts): its log says why, and the budget is not spent.
-    await untilReadyOrStopped(
-      (async () => {
-        await Promise.all([
-          probes.waitForRunner(runnerHealthMs).then(() => {
-            pending.delete('runner');
-          }),
-          probes.waitForWeb(webHealthMs).then(() => {
-            pending.delete('web');
-          }),
-        ]);
-        // /api/health alone is NOT proof the dashboard renders — see
-        // assertWebRenders' doc (0.7.8 ritual: every page 500'd on a missing
-        // standalone dependency while both health endpoints stayed green).
-        // Same generous budget as the health wait above — dev's first Turbopack
-        // compile of `/` can take minutes on a cold cache (see assertWebRenders).
-        pending.add('web page render');
-        healthSpinner.text = describeWait();
-        await probes.assertWebRenders(webHealthMs);
-        pending.delete('web page render');
-      })(),
-      [
-        { name: 'runner', ended: runnerProcess },
-        { name: 'web', ended: webProcess },
-      ],
-    );
+    await Promise.all([
+      probes.waitForRunner(runnerHealthMs).then(() => {
+        pending.delete('runner');
+      }),
+      probes.waitForWeb(webHealthMs).then(() => {
+        pending.delete('web');
+      }),
+    ]);
+    // /api/health alone is NOT proof the dashboard renders — see
+    // assertWebRenders' doc (0.7.8 ritual: every page 500'd on a missing
+    // standalone dependency while both health endpoints stayed green).
+    // Same generous budget as the health wait above — dev's first Turbopack
+    // compile of `/` can take minutes on a cold cache (see assertWebRenders).
+    pending.add('web page render');
+    healthSpinner.text = describeWait();
+    await probes.assertWebRenders(webHealthMs);
+    pending.delete('web page render');
     clearInterval(ticker);
     healthSpinner.succeed(chalk.green('All services healthy'));
 
@@ -1146,25 +1135,18 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     startLock.release();
   } catch (err) {
     clearInterval(ticker);
-    const stopped = err instanceof ServiceStoppedAtStartError ? err : null;
     healthSpinner.fail(
-      stopped !== null
-        ? `The ${stopped.service} stopped during its start`
-        : `Health check timed out — still waiting for ${[...pending].join(' + ')} after ` +
-            `${Math.round((Date.now() - startedAt) / 1000)}s`,
+      `Health check timed out — still waiting for ${[...pending].join(' + ')} after ` +
+        `${Math.round((Date.now() - startedAt) / 1000)}s`,
     );
     // The answer is almost always in the failing service's own log, and until
     // now the user was never told it existed. On 2026-08-20 the log said
     // "TypeError: Cannot read properties of undefined (reading 'validationLevel')"
     // — the exact root cause — while the CLI only reported a timeout, sending
     // the diagnosis off after Postgres instead.
-    if (stopped !== null) {
-      printLogTail(stopped.service, 20);
-    } else {
-      for (const svc of pending) {
-        const name = svc === 'web page render' ? 'web' : svc;
-        printLogTail(name, 20);
-      }
+    for (const svc of pending) {
+      const name = svc === 'web page render' ? 'web' : svc;
+      printLogTail(name, 20);
     }
     // IMPORTANT: tree-kill BOTH children (and await) so no orphan node.exe
     // survives to hold the port. Skipping this is what causes the next
@@ -1175,17 +1157,14 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     clearPids();
     // The first run on a fresh machine is slow (Postgres binary fetched at
     // runtime, a large module graph loaded off a cold disk cache). A retry runs
-    // warm — binary cached, modules loaded — and usually comes up fast. Not
-    // said when a service ENDED: waiting longer cures nothing there.
-    if (stopped === null) {
-      console.error(
-        chalk.yellow(
-          '\n  First run on a fresh machine can take a while to warm up.\n' +
-            '  → Run `nodal-agents up` again — it starts much faster the second time.\n' +
-            '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
-        ),
-      );
-    }
+    // warm — binary cached, modules loaded — and usually comes up fast.
+    console.error(
+      chalk.yellow(
+        '\n  First run on a fresh machine can take a while to warm up.\n' +
+          '  → Run `nodal-agents up` again — it starts much faster the second time.\n' +
+          '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
+      ),
+    );
     throw err;
   }
 
