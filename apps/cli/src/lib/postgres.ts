@@ -1,7 +1,18 @@
 // postgres.ts — start/stop embedded Postgres using the embedded-postgres package
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
 import {
@@ -10,6 +21,7 @@ import {
   armDetachedPostgresSpawn,
   releaseEmbeddedPostgresFromExit,
   type DetachedSpawnArm,
+  type EmbeddedPostgresCtor,
 } from './embedded-postgres-module.ts';
 import { applyPostgresLoggingConfig, postgresLogDirFor } from './pg-logging.ts';
 import {
@@ -783,12 +795,107 @@ export async function resolvePgCtl(): Promise<string | null> {
  * - On first boot: runs initdb with UTF-8 encoding (must override the
  *   Windows default WIN1252 locale, which can't represent emojis used in
  *   our seed/migration default values like entity icons).
+ * - The cluster is created whole or not at all (`createCluster`): initdb
+ *   works in a folder of its own, renamed to the data directory once it has
+ *   succeeded. A creation cut short leaves only that folder, removed by the
+ *   next start; it never leaves a data directory the next start cannot use.
  * - On subsequent boots: detects existing cluster (PG_VERSION file) and
- *   skips initdb, so a partial-failure leftover doesn't block the next run.
+ *   skips initdb.
  *
  * pgvector: if CREATE EXTENSION vector fails we log a yellow warning and
  * continue in keyword-only memory mode (no halt).
  */
+/**
+ * Where initdb works before its result becomes the data directory:
+ * `<data dir>.creating-<random>`, next to it (same volume, so the rename is
+ * one step).
+ */
+const CREATING = '.creating-';
+
+/**
+ * Remove what creations cut short left: the `<data dir>.creating-*` folders.
+ * They are Nodal's by construction: only `createCluster` makes them, and no
+ * server ever runs in one (a server starts in the data directory, after the
+ * rename). So removing one can never remove a database anybody used.
+ */
+function removeUnfinishedCreations(dataDir: string): void {
+  const parent = dirname(dataDir);
+  const prefix = basename(dataDir) + CREATING;
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  for (const name of names.filter((n) => n.startsWith(prefix))) {
+    const leftover = join(parent, name);
+    try {
+      rmSync(leftover, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (err) {
+      throw new Error(
+        `EMBEDDED_POSTGRES_UNFINISHED_CREATION_NOT_REMOVED: ${leftover} is what a database ` +
+          `creation cut short left, and it could not be removed (${(err as Error).message}). ` +
+          'No database is in it. Delete that folder, then run again.',
+        { cause: err },
+      );
+    }
+  }
+}
+
+/**
+ * The data directory, before a cluster is created in it: absent, or empty
+ * (removed, so that the rename can take its place on every system). A data
+ * directory that holds files but no `PG_VERSION` is not a database this
+ * version created (it creates by rename), and it may be anything: an older
+ * version's creation cut short, or files somebody put there. Nothing is
+ * deleted; the start stops and says what to do (invariant #4).
+ */
+function clearForCreation(dataDir: string): void {
+  if (!existsSync(dataDir)) return;
+  const entries = readdirSync(dataDir);
+  if (entries.length === 0) {
+    rmdirSync(dataDir);
+    return;
+  }
+  throw new Error(
+    `EMBEDDED_POSTGRES_DATA_DIR_UNFINISHED: ${dataDir} holds files but no database ` +
+      '(it has no PG_VERSION). Nodal deletes nothing in it. If it is what an older version ' +
+      'left when a database creation was cut short, and holds nothing you need, delete or ' +
+      'move that folder, then run again: a new database is created there.',
+  );
+}
+
+/**
+ * Create the cluster whole: initdb in `<data dir>.creating-<random>`, then one
+ * rename to the data directory. Until the rename the data directory does not
+ * exist; after it, it is a complete cluster. A cut anywhere in between (a kill,
+ * a power cut) leaves only the creating folder, which the next start removes.
+ * initdb records no path inside the cluster, so the renamed folder is the
+ * cluster it made.
+ */
+async function createCluster(
+  EmbeddedPostgres: EmbeddedPostgresCtor,
+  options: ConstructorParameters<EmbeddedPostgresCtor>[0],
+  dataDir: string,
+): Promise<void> {
+  const staging = `${dataDir}${CREATING}${randomBytes(6).toString('hex')}`;
+  // Nothing is cleaned up here when initdb fails: a creation that is killed
+  // runs no cleanup either, and the next start removes what either left
+  // (removeUnfinishedCreations). One path for both.
+  await new EmbeddedPostgres({ ...options, databaseDir: staging }).initialise();
+  try {
+    renameSync(staging, dataDir);
+  } catch (err) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_CREATION_NOT_PLACED: the new database was created in ${staging} ` +
+        `but could not be moved to ${dataDir} (${(err as Error).message}). The next start ` +
+        'removes it and creates the database again.',
+      { cause: err },
+    );
+  }
+}
+
 /**
  * How long a cluster may take to accept its first connection.
  *
@@ -1048,7 +1155,7 @@ export async function startEmbeddedPostgres(
   // Windows — guard accordingly.
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-  const pg = new EmbeddedPostgres({
+  const pgOptions: ConstructorParameters<typeof EmbeddedPostgres>[0] = {
     databaseDir: dataDir,
     user: PG_USER,
     // On FIRST boot this is what initdb sets the role's password to: the
@@ -1070,12 +1177,18 @@ export async function startEmbeddedPostgres(
       capturedLogs.push(m);
       if (verboseLog) process.stdout.write('[pg] ' + m + '\n');
     },
-  });
+  };
+  const pg = new EmbeddedPostgres(pgOptions);
 
-  // Skip initdb if a cluster already exists in the data dir. This handles
-  // both "previous successful run" and "previous partial-failure leftover"
-  // — the latter would otherwise crash with "directory exists but is not empty".
+  // A cluster already exists when the data directory has its PG_VERSION: this
+  // version creates the data directory whole, by rename (createCluster).
+  // Before a creation, what a cut one left is removed, and a data directory
+  // holding files but no cluster stops the start, deleting nothing.
   const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
+  if (!alreadyInitialised) {
+    removeUnfinishedCreations(dataDir);
+    clearForCreation(dataDir);
+  }
 
   // Clear any stale postmaster.pid (the recorded PID is dead). Postgres won't
   // start while it's there, and the embedded-postgres package surfaces the
@@ -1084,7 +1197,7 @@ export async function startEmbeddedPostgres(
   let arm: DetachedSpawnArm | null = null;
   try {
     if (!alreadyInitialised) {
-      await pg.initialise();
+      await createCluster(EmbeddedPostgres, pgOptions, dataDir);
     }
     // The cluster keeps its OWN log from here on (issue #111). Written after
     // initdb — the data directory does not exist before it — and before every
