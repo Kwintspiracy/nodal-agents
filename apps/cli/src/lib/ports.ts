@@ -174,7 +174,7 @@ export function strangersOnInstallPorts(
   isOurs: (listener: InstallPortListener) => boolean,
 ): ForeignListener[] {
   return listeners
-    .filter((l) => !isOurs(l) && installAddressesTakenBy(l.name, l.address).length > 0)
+    .filter((l) => !isOurs(l))
     .map(({ port, address, pid }) => ({ port, address, pid }));
 }
 
