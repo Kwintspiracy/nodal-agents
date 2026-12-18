@@ -4,7 +4,7 @@
 // Every case works on a real folder in the temporary directory, with a name
 // that holds a space and non-ASCII characters, and asserts the BYTES on disk.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import {
   chmodSync,
@@ -33,7 +33,6 @@ import {
 } from '../state-files';
 import {
   _forgetPrivateFoldersForTests,
-  _interruptSettingForTests,
   _setSystemToolTimeoutForTests,
   makeFolderPrivate,
   PrivateFolderError,
@@ -41,6 +40,14 @@ import {
   privateFileFault,
   privateFolderFault,
 } from '../private-folder';
+import { interruptPermissionWrite } from './fixtures/interrupted-permission-write';
+
+// The tool a write of permissions runs, as a pass-through spy: one test cuts
+// it while it sets a folder (fixtures/interrupted-permission-write.ts).
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 /** A JSON object with a `n` number: small enough to read, strict enough to refuse. */
 const COUNTER: StateFileSpec<{ n: number }> = {
@@ -528,12 +535,15 @@ describe('a file that carries a secret is written only into a private folder @ca
       mkdirSync(parent);
       openToOthers(parent);
       const target = join(parent, 'new', 'config.json');
-      _interruptSettingForTests('hang');
+      const putBack = interruptPermissionWrite('hang', join(parent, 'new'), {
+        execFileSync: vi.mocked(execFileSync),
+        chmodSync: null,
+      });
       let err: StateFileError;
       try {
         err = catchError(() => replaceStateFile(target, '{"n":1}', SECRET));
       } finally {
-        _interruptSettingForTests(null);
+        putBack();
       }
       expect(err.code).toBe('STATE_FILE_TOOL_TIMEOUT');
       expect(err.message).toContain(`Could not finish making the folder of ${target} private`);

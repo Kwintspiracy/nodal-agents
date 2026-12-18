@@ -16,10 +16,13 @@ import {
 import { execFileSync } from 'node:child_process';
 import {
   _forgetPrivateFoldersForTests,
-  _interruptSettingForTests,
   _setSystemToolTimeoutForTests,
   privateFolderFault,
 } from '../private-folder';
+import {
+  interruptPermissionWrite,
+  type PermissionWriteInterruption,
+} from './fixtures/interrupted-permission-write';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -31,6 +34,18 @@ import {
   registerNodalInstance,
   unregisterNodalInstance,
 } from '../nodal-instances';
+
+// The two boundaries a write of permissions crosses, as pass-through spies: a
+// test that interrupts a write doubles them (fixtures/interrupted-permission-write.ts),
+// every other call reaches the real function.
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, chmodSync: vi.fn(actual.chmodSync) };
+});
 
 let user: string;
 beforeEach(() => {
@@ -426,15 +441,18 @@ describe('a change of permissions that does not finish says what it was changing
     return { dir, config };
   }
 
-  function refusalWith(how: 'fail' | 'hang' | 'skip', dir: string): NodalHomeNotPrivateError {
-    _interruptSettingForTests(how);
+  function refusalWith(how: PermissionWriteInterruption, dir: string): NodalHomeNotPrivateError {
+    const putBack = interruptPermissionWrite(how, dir, {
+      execFileSync: vi.mocked(execFileSync),
+      chmodSync: vi.mocked(chmodSync),
+    });
     let err: unknown = null;
     try {
       openNodalHome({ NODALAI_HOME: dir }, user);
     } catch (e) {
       err = e;
     } finally {
-      _interruptSettingForTests(null);
+      putBack();
     }
     expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
     return err as NodalHomeNotPrivateError;
@@ -481,7 +499,7 @@ describe('a change of permissions that does not finish says what it was changing
       const err = refusalWith('hang', dir);
       expect(err.code).toBe('PRIVATE_FOLDER_TOOL_TIMEOUT');
       expect(err.message).toContain(`Could not finish making the folder ${dir} private`);
-      expect(err.message).toContain('did not answer within 3 s while setting the permissions');
+      expect(err.message).toContain('while setting the permissions');
       expect(err.message).toContain(
         'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.',
       );

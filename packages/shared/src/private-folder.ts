@@ -72,20 +72,6 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
   toolTimeoutMs = ms ?? SYSTEM_TOOL_TIMEOUT_MS;
 }
 
-/** Test-only: what a write of permissions meets after its first path (see `writeAndRead`). */
-type SettingInterruption = null | 'fail' | 'hang' | 'skip';
-let interruptSetting: SettingInterruption = null;
-
-/**
- * Test-only: interrupt the next writes of permissions after their first path,
- * the folder: `fail` (the tool stops with an error), `hang` (the tool does not
- * answer and is cut at a 3 s bound; Windows only, POSIX runs no tool), `skip`
- * (the other paths are left as they were, and the reading after finds them).
- */
-export function _interruptSettingForTests(how: SettingInterruption): void {
-  interruptSetting = how;
-}
-
 export type PrivateFolderErrorCode = 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT';
 
 /** Whether a tool past its bound was reading the permissions, or setting them. */
@@ -156,14 +142,13 @@ function runTool(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   doing: string,
-  bound: number = toolTimeoutMs,
 ): string {
   try {
     return execFileSync(file, args, {
       encoding: 'utf-8',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: bound,
+      timeout: toolTimeoutMs,
       env,
     });
   } catch (err) {
@@ -171,7 +156,7 @@ function runTool(
       throw new PrivateFolderError(
         'PRIVATE_FOLDER_TOOL_TIMEOUT',
         folder,
-        `${win32.basename(file)} did not answer within ${bound >= 1000 ? `${bound / 1000} s` : `${bound} ms`} while ${doing}`,
+        `${win32.basename(file)} did not answer within ${toolTimeoutMs >= 1000 ? `${toolTimeoutMs / 1000} s` : `${toolTimeoutMs} ms`} while ${doing}`,
       );
     }
     throw err;
@@ -355,7 +340,6 @@ function powershell(
   lines: readonly string[],
   env: Record<string, string>,
   doing: string,
-  bound?: number,
 ): string[] {
   const out = runTool(
     folder,
@@ -368,7 +352,6 @@ function powershell(
     ],
     { ...process.env, ...env },
     doing,
-    bound,
   );
   return out.trim().split(/\r?\n/);
 }
@@ -518,16 +501,10 @@ function writeAndRead(
   if (HOST_IS_WINDOWS) {
     const sid = String(reading.me);
     const resetFiles = change.filter((p) => p !== dir);
-    const interruption = {
-      fail: ['throw "stopped by a test after the first path"'],
-      hang: ['Start-Sleep -Seconds 60'],
-      skip: ['$env:NODAL_PRIVATE_RESET = ""'],
-    };
     const lines = powershell(
       dir,
       [
         'if ($env:NODAL_PRIVATE_ACL) { $a = [System.Security.AccessControl.DirectorySecurity]::new(); $a.SetSecurityDescriptorSddlForm($env:NODAL_PRIVATE_ACL, "Access"); [System.IO.DirectoryInfo]::new($env:NODAL_PRIVATE_FOLDER).SetAccessControl($a) }',
-        ...(interruptSetting === null ? [] : interruption[interruptSetting]),
         'foreach ($f in ($env:NODAL_PRIVATE_RESET -split "`n")) { if ($f) { $s = [System.Security.AccessControl.FileSecurity]::new(); $s.SetSecurityDescriptorSddlForm("D:AI", "Access"); [System.IO.FileInfo]::new($f).SetAccessControl($s) } }',
         ...READ_LINES,
       ],
@@ -538,17 +515,10 @@ function writeAndRead(
         NODAL_PRIVATE_PATHS: [dir, ...files].join('\n'),
       },
       'setting the permissions',
-      interruptSetting === 'hang' ? 3_000 : undefined,
     );
     return windowsReading(files, lines);
   }
-  change.forEach((p, i) => {
-    if (i > 0 && interruptSetting === 'fail') {
-      throw new Error('stopped by a test after the first path');
-    }
-    if (i > 0 && interruptSetting === 'skip') return;
-    chmodSync(p, p === dir ? 0o700 : 0o600);
-  });
+  for (const p of change) chmodSync(p, p === dir ? 0o700 : 0o600);
   return readPosix(dir, files);
 }
 
