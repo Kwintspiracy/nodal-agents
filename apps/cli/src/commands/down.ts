@@ -596,8 +596,21 @@ export async function runDown(): Promise<DownResult> {
     unstopped.push({ service: 'postgres', pid: postgresPid, reason: postgres });
   }
 
-  if (pids !== null && survivors.size > 0) retainPids(pids, survivors);
-  else clearPids();
+  // A record that cannot be written (a folder that cannot keep it private) is
+  // said, and does not undo what was stopped: `down` is what a person runs
+  // after `up` refused such a folder, and it must work there.
+  try {
+    if (pids !== null && survivors.size > 0) retainPids(pids, survivors);
+    else clearPids();
+  } catch (err) {
+    if (!(err instanceof StateFileError)) throw err;
+    console.log(chalk.red(`  ${err.message}`));
+    console.log(
+      chalk.yellow(
+        '  What is listed above was stopped; the record of the processes was not updated.',
+      ),
+    );
+  }
 
   if (unstopped.length > 0) {
     // Said instead of "stopped" / "No running … found": either would be false.

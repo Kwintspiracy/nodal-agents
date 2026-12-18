@@ -13,6 +13,7 @@ import {
   createConfig,
   newInstallConfig,
   ensureConfigDir,
+  CONFIG_DIR,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
@@ -79,6 +80,7 @@ import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
 import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
 import { installServerUrl } from '@nodal-agents/shared/own-server';
+import { assertFolderKeepsPrivateFiles } from '@nodal-agents/shared/state-files';
 
 async function killSilent(child: SpawnResult): Promise<void> {
   // Kill the whole process tree — see killProcessTree for the Windows
@@ -260,6 +262,13 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     console.log(chalk.cyan('  First run — opening the dashboard to finish setup…\n'));
     config = defaultConfig;
   }
+
+  // ── 1.0b Can the folder keep its files private? ───────────────────────────
+  // Every state file is private to its owner before its first byte. A disk
+  // that cannot do it (FAT, exFAT, /mnt/c under WSL without `metadata`) is
+  // refused HERE, before the folder is opened or a service started: never
+  // halfway, with the database already running. The folder is left as it was.
+  assertFolderKeepsPrivateFiles(CONFIG_DIR);
 
   // ── 1.1 Open this instance's home (NODALAI_HOME) ─────────────────────────
   // Every boot, not only the first: an existing config writes nothing, and the

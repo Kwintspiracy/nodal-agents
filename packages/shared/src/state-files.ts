@@ -436,16 +436,62 @@ function assertOwnerOnly(path: string): void {
   }
 }
 
+/** Where the Nodal folder can live, and what to do when it cannot. */
+const PRIVATE_DISK_ADVICE =
+  'The Nodal folder must be on a disk that keeps per-user permissions (NTFS on Windows; ' +
+  'ext4, APFS and the like elsewhere). FAT and exFAT drives, network shares that do not ' +
+  'keep permissions, and a Windows drive seen from WSL (/mnt/c) without the `metadata` ' +
+  'mount option cannot hold it. Move the folder to such a disk and point NODALAI_HOME at ' +
+  'it; under WSL, keep it in the Linux file system (the default, ~/.nodalai).';
+
+/** The reason inside a refusal of `writeNewFile`, for a caller that words its own. */
+const NOT_PRIVATE_REASON = Symbol('notPrivateReason');
+
 function notPrivate(target: string, err: unknown): StateFileError {
-  return new StateFileError(
-    'STATE_FILE_NOT_PRIVATE',
-    target,
-    `Could not make the new version of ${target} private to its owner: ${reasonOf(err)}\n` +
-      'Nothing secret was written, and the file on disk is the one that was there before.\n' +
-      'The Nodal folder must be on a disk that keeps per-user permissions (NTFS on Windows; ' +
-      'ext4, APFS and the like elsewhere). FAT and exFAT drives, and network shares that do ' +
-      'not keep permissions, cannot hold it.',
+  return Object.assign(
+    new StateFileError(
+      'STATE_FILE_NOT_PRIVATE',
+      target,
+      `Could not make the new version of ${target} private to its owner: ${reasonOf(err)}\n` +
+        'Nothing secret was written, and the file on disk is the one that was there before.\n' +
+        PRIVATE_DISK_ADVICE,
+    ),
+    { [NOT_PRIVATE_REASON]: reasonOf(err) },
   );
+}
+
+/**
+ * Whether the folder `dir` can hold state files: an empty file is created
+ * there the way every state file is (exclusive, private to its owner,
+ * checked, opened alone), then removed. `up` asks this before it opens the
+ * folder or starts anything, so that a disk that cannot (see
+ * PRIVATE_DISK_ADVICE) stops it there, never halfway with a database running.
+ * Nothing in the folder is changed either way.
+ */
+export function assertFolderKeepsPrivateFiles(dir: string, seams: StateFileWriteSeams = {}): void {
+  const probe = join(dir, `.private-check-${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    closeSync(writeNewFile(probe, '', probe, seams));
+  } catch (err) {
+    const reason =
+      err instanceof StateFileError && NOT_PRIVATE_REASON in err
+        ? String(err[NOT_PRIVATE_REASON])
+        : reasonOf(err);
+    throw new StateFileError(
+      err instanceof StateFileError ? 'STATE_FILE_NOT_PRIVATE' : 'STATE_FILE_WRITE_FAILED',
+      dir,
+      `The Nodal folder at ${dir} cannot keep its files private to their owner: ${reason}.\n` +
+        'Nothing was started, and nothing in the folder was changed: its files are as they ' +
+        'were. Commands that only read still work (`nodal-agents down`, `nodal-agents logs`).\n' +
+        PRIVATE_DISK_ADVICE,
+    );
+  } finally {
+    try {
+      unlinkSync(probe);
+    } catch {
+      /* never created, or already gone */
+    }
+  }
 }
 
 /**

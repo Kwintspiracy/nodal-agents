@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import {
   RENAME_RETRY_MS,
   StateFileError,
+  assertFolderKeepsPrivateFiles,
   createStateFile,
   isOwnerOnlyDacl,
   lastGoodCopyPath,
@@ -637,3 +638,33 @@ describe.skipIf(process.platform !== 'win32')(
     }, 30_000);
   },
 );
+
+describe('the Nodal folder can keep its files private: checked before anything starts @cap:installer-et-demarrer/moteur', () => {
+  it('a folder that can: nothing is left in it', () => {
+    writeFileSync(join(dir, 'config.json'), '{"kept":true}');
+    assertFolderKeepsPrivateFiles(dir);
+    expect(readdirSync(dir)).toEqual(['config.json']);
+  });
+
+  it('a folder that cannot: refused, its files intact, what still works and the remedy said', () => {
+    writeFileSync(join(dir, 'config.json'), '{"kept":true}');
+    const err = catchError(() =>
+      assertFolderKeepsPrivateFiles(dir, {
+        restrictToOwner: () => {
+          throw new Error('the disk keeps no permissions');
+        },
+      }),
+    );
+    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
+    expect(err.path).toBe(dir);
+    expect(err.message).toContain(dir);
+    expect(err.message).toContain('the disk keeps no permissions');
+    expect(err.message).toContain('Nothing was started');
+    expect(err.message).toContain('its files are as they were');
+    expect(err.message).toContain('nodal-agents down');
+    expect(err.message).toContain('NODALAI_HOME');
+    expect(err.message).toContain('/mnt/c');
+    expect(readdirSync(dir)).toEqual(['config.json']);
+    expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"kept":true}');
+  });
+});
