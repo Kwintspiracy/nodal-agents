@@ -342,6 +342,14 @@ function everyPeriod(write: (count: number) => void): () => void {
  * CLI connects to its database (`installDbClient`).
  *   web, runner  a browser reaches them by `localhost`: both addresses;
  *   postgres     only Nodal reaches it, on 127.0.0.1, never by name: that one.
+ *                127.0.0.1 is the address served and the only one required
+ *                free. Postgres itself (no `listen_addresses` given, so its
+ *                default `localhost`) also holds [::1] of its port when that is
+ *                free as it starts: neither required nor guaranteed, and no
+ *                client of Nodal goes there. Restricting Postgres to 127.0.0.1
+ *                would leave that [::1] to any program, for nothing Nodal uses.
+ *                What `up` sees there, held by another program, it says
+ *                (`answerStrangers`, apps/cli/src/lib/ports.ts).
  *
  * It does NOT say where a server listens: that is its bind, decided by
  * `bindAddress` (own-server.ts) from config.json's `bind` and handed to the
