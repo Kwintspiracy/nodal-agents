@@ -280,19 +280,22 @@ interface Pending {
  * poignée que Nodal tient sur lui.
  *
  * LA PROPRIÉTÉ DE MXC SUR LAQUELLE REPOSE TOUT ARRÊT DU COURTIER, dite ici et
- * nulle part ailleurs : l'hôte d'un conteneur ne survit pas à son courtier,
- * quelle que soit la façon dont le courtier meurt. Ce n'est pas le code de
- * Nodal qui l'assure : c'est MXC, et trois tests la prouvent sur le vrai MXC
- * (palier base-container, broker-hard-stop-windows.test.ts), un par façon de
- * mourir :
+ * nulle part ailleurs : l'hôte d'un conteneur ne survit pas à son courtier.
+ * Ce n'est pas le code de Nodal qui l'assure : c'est MXC. Deux façons de
+ * mourir sont prouvées sur le vrai MXC (palier base-container,
+ * broker-hard-stop-windows.test.ts) :
  *   - tué par sa poignée : « an open container with a running command: the
  *     host and the command die with the broker » (l'hôte meurt 29 à 39 ms
  *     après lui, mesuré sur Windows 10.0.26300) ;
- *   - parti à sa borne avec un hôte qu'il n'a pas pu arrêter : « it names the
- *     host, the release says so once, and the host does not outlive the
- *     release » ;
  *   - Nodal mort : « the Nodal process dies outright while a command runs in a
  *     container: the command goes with it ».
+ * Le courtier bloqué à sa borne n'est PAS une troisième façon de mourir : avec
+ * un hôte ouvert, sa sortie ne s'achève pas (les lectures bloquantes de MXC,
+ * voir le script), il est donc arrêté par sa poignée au bout de ce délai. Ce
+ * cas est prouvé jusqu'au bout (« it names the host, the release says so
+ * once, and the host does not outlive the release ») et finit par la poignée.
+ * Un courtier qui achèverait sa sortie à sa borne avec un hôte encore en vie
+ * n'a jamais été observé, et aucun test ne le prouve.
  * Si l'arrêt par la poignée échouait lui aussi, `close()` attendrait la fin
  * du courtier sans borne ; c'est la relâche du backend (`releaseWithin`) qui
  * borne alors l'attente, rend la main à sa borne et nomme le courtier comme
@@ -301,12 +304,16 @@ interface Pending {
 export const BROKER_STOP_GRACE_MS = BROKER_DRAIN_MS + 1_000;
 
 /**
- * Ce qui appartient à UN processus courtier, créé avec lui : le processus, et
- * ses derniers mots (ce qu'il dit laisser ouvert en partant à sa borne). Rien
- * d'un courtier n'est lu pour le suivant : un courtier relancé a les siens.
+ * Ce qui appartient à UN processus courtier, créé avec lui : le processus, les
+ * demandes qui lui ont été envoyées (une ouverture, puis la fin du conteneur
+ * ouvert), et ses derniers mots (ce qu'il dit laisser ouvert en partant à sa
+ * borne). Une demande n'existe jamais sans le courtier à qui elle est
+ * envoyée ; la fin d'un courtier ne règle que les siennes. Rien d'un courtier
+ * n'est lu ni réglé pour le suivant.
  */
 interface BrokerProcess {
   readonly child: ChildProcess;
+  readonly pending: Map<number, Pending>;
   leftOpen: LeftOpen | undefined;
   /** Résolue quand il a dit ses derniers mots. */
   readonly lastWords: Promise<void>;
@@ -317,7 +324,6 @@ export class MxcBroker {
   /** Le courtier en service, ou `null`. */
   private proc: BrokerProcess | null = null;
   private nextId = 0;
-  private readonly pending = new Map<number, Pending>();
   /** Fermé (`close`) : plus aucun courtier n'est lancé. */
   private closed = false;
 
@@ -333,32 +339,21 @@ export class MxcBroker {
     private readonly expectedSha256?: string,
   ) {}
 
-  /** Le courtier vivant, ou `null` — sans jamais en lancer un. */
-  private live(): ChildProcess | null {
-    const c = this.proc?.child;
-    return c && c.exitCode === null && !c.killed ? c : null;
-  }
-
   /**
    * Le courtier vivant, ou un courtier NEUF. Le seul endroit qui lance un
-   * processus hors conteneur : la somme du Node y est vérifiée d'abord. Une
-   * somme fausse rejette ce qui attend (code SANDBOX_BROKER_NODE_UNAVAILABLE)
-   * et ne lance rien.
+   * processus hors conteneur : la somme du Node y est vérifiée d'abord. Rend
+   * pourquoi aucun courtier ne sert, sans rien lancer : fermé, une somme
+   * fausse (code SANDBOX_BROKER_NODE_UNAVAILABLE), un lancement qui lève.
    */
-  private start(): ChildProcess | null {
-    const alive = this.live();
-    if (alive) return alive;
-    if (this.closed) {
-      this.rejectPending('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
-      return null;
-    }
+  private start(): BrokerProcess | SandboxStartError {
+    if (serving(this.proc)) return this.proc;
+    if (this.closed) return new SandboxStartError(BROKER_CLOSED);
     if (this.expectedSha256 !== undefined) {
       try {
         verifyPinnedNodeSync(this.nodePath, this.expectedSha256);
       } catch (e) {
         if (!(e instanceof BrokerNodeUnavailable)) throw e;
-        this.rejectPending(e.message, e.code);
-        return null;
+        return new SandboxStartError(e.message, e.code);
       }
     }
     let child: ChildProcess;
@@ -371,17 +366,17 @@ export class MxcBroker {
     } catch (e) {
       // `spawn` peut lever TOUT DE SUITE (Windows : `spawn UNKNOWN` sur un
       // binaire qui n'est pas un exécutable) au lieu d'émettre `error` : même
-      // règlement, même code — rien ne reste en attente.
+      // code que l'erreur émise.
       const err = e as NodeJS.ErrnoException;
-      this.rejectPending(
+      return new SandboxStartError(
         `SANDBOX_BROKER_START_FAILED: ${err.code ? `${err.code} ` : ''}${err.message}`,
         'SANDBOX_BROKER_START_FAILED',
       );
-      return null;
     }
     let heard!: () => void;
     const proc: BrokerProcess = {
       child,
+      pending: new Map(),
       leftOpen: undefined,
       lastWords: new Promise<void>((r) => (heard = r)),
     };
@@ -404,7 +399,7 @@ export class MxcBroker {
           // Ses derniers mots, gardés avec LUI.
           proc.leftOpen = m.leftOpen;
           heard();
-        } else this.handle(m);
+        } else this.handle(proc, m);
       }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -414,11 +409,11 @@ export class MxcBroker {
     // l'attend (ouvertures, fins de conteneur — donc les commandes et les
     // fermetures qui attendent ces fins). Rien ne reste en attente.
     child.on('exit', () => {
-      this.failAll(child, `SANDBOX_BROKER_EXITED${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
+      this.ended(proc, `SANDBOX_BROKER_EXITED${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
     });
     child.on('error', (e: NodeJS.ErrnoException) => {
-      this.failAll(
-        child,
+      this.ended(
+        proc,
         `SANDBOX_BROKER_START_FAILED: ${e.code ? `${e.code} ` : ''}${e.message}`,
         'SANDBOX_BROKER_START_FAILED',
       );
@@ -430,27 +425,19 @@ export class MxcBroker {
     (child.stdin as unknown as { unref?: () => void } | null)?.unref?.();
     this.proc = proc;
     this.hold();
-    return child;
+    return proc;
   }
 
   /**
-   * Le courtier `child` ne servira plus : chaque demande en attente est rejetée
-   * et chaque conteneur ouvert se dit fini, avec `why` ; la demande suivante
-   * relance un courtier neuf au lieu d'écrire à celui-ci.
+   * Le courtier `proc` ne servira plus (mort, ou jamais lancé) : SES demandes
+   * sont réglées avec `why` (UN seul chemin pour les ouvertures et les fins de
+   * conteneur, donc les commandes et les fermetures qui les attendent), celles
+   * d'un autre courtier jamais ; la demande suivante relance un courtier neuf.
    */
-  private failAll(child: ChildProcess, why: string, reasonCode?: SandboxUnavailableCode): void {
-    if (this.proc?.child === child) this.proc = null;
-    this.rejectPending(why, reasonCode);
+  private ended(proc: BrokerProcess, why: string, reasonCode?: SandboxUnavailableCode): void {
+    if (this.proc === proc) this.proc = null;
+    settleAll(proc, why, reasonCode);
     this.hold();
-  }
-
-  /** Chaque demande en attente est rejetée, chaque conteneur se dit fini. */
-  private rejectPending(why: string, reasonCode?: SandboxUnavailableCode): void {
-    for (const [id, p] of this.pending) {
-      this.pending.delete(id);
-      p.open?.reject(new SandboxStartError(why, reasonCode));
-      p.exit({ code: null, output: why });
-    }
   }
 
   /**
@@ -460,10 +447,11 @@ export class MxcBroker {
    * le runner, ou un CLI qui a fini, s'arrête sans lui.
    */
   private hold(): void {
-    const child = this.proc?.child;
-    if (!child) return;
+    const proc = this.proc;
+    if (!proc) return;
+    const child = proc.child;
     const out = child.stdout as unknown as { ref?: () => void; unref?: () => void } | null;
-    if (this.pending.size > 0) {
+    if (proc.pending.size > 0) {
       child.ref();
       out?.ref?.();
     } else {
@@ -472,11 +460,11 @@ export class MxcBroker {
     }
   }
 
-  private handle(m: BrokerMessage): void {
-    const p = this.pending.get(m.id);
+  private handle(proc: BrokerProcess, m: BrokerMessage): void {
+    const p = proc.pending.get(m.id);
     if (!p) return;
     if (m.error !== undefined) {
-      this.pending.delete(m.id);
+      proc.pending.delete(m.id);
       this.hold();
       const text = mxcErrorText(m.error);
       p.open?.reject(new SandboxStartError(text));
@@ -488,29 +476,29 @@ export class MxcBroker {
       open?.resolve({
         pid: m.pid ?? 0,
         exited: p.exited,
-        // Écrire ou tuer ne LANCE jamais de courtier : si le sien est mort,
-        // le conteneur l'est aussi (failAll a réglé sa fin), il n'y a
-        // personne à qui parler.
-        write: (data) => this.post({ op: 'write', id, data }),
+        // Écrire ou tuer va au courtier qui tient ce conteneur, et ne LANCE
+        // jamais de courtier : si le sien est mort, le conteneur l'est aussi
+        // (`ended` a réglé sa fin), il n'y a personne à qui parler.
+        write: (data) => this.post(proc, { op: 'write', id, data }),
         onOutput: (listener) => {
           p.listener = listener;
           for (const chunk of p.early.splice(0)) listener(chunk);
         },
-        kill: () => this.post({ op: 'kill', id }),
+        kill: () => this.post(proc, { op: 'kill', id }),
       });
     } else if (m.o !== undefined) {
       if (p.listener) p.listener(m.o);
       else p.early.push(m.o);
     } else if ('exited' in m) {
-      this.pending.delete(m.id);
+      proc.pending.delete(m.id);
       this.hold();
       p.exit({ code: m.exited ?? null, output: m.output ?? '' });
     }
   }
 
-  /** Un message au courtier VIVANT ; rien si aucun ne l'est. */
-  private post(message: unknown): void {
-    this.live()?.stdin?.write(`${JSON.stringify(message)}\n`);
+  /** Un message au courtier `proc` s'il sert encore ; rien sinon. */
+  private post(proc: BrokerProcess, message: unknown): void {
+    if (serving(proc)) proc.child.stdin?.write(`${JSON.stringify(message)}\n`);
   }
 
   /**
@@ -530,11 +518,19 @@ export class MxcBroker {
         reject(signal.reason);
         return;
       }
+      // Seule une ouverture peut LANCER un courtier (start vérifie son Node).
+      // La demande appartient au courtier à qui elle est envoyée : sans
+      // courtier, elle n'est inscrite nulle part, elle est refusée tout de suite.
+      const proc = this.start();
+      if (proc instanceof SandboxStartError) {
+        reject(proc);
+        return;
+      }
       const onAbort = (): void => {
-        const p = this.pending.get(id);
+        const p = proc.pending.get(id);
         if (!p?.open) return;
-        this.pending.delete(id);
-        this.post({ op: 'cancel', id });
+        proc.pending.delete(id);
+        this.post(proc, { op: 'cancel', id });
         this.hold();
         p.exit({ code: null, output: 'cancelled' });
         reject(signal?.reason);
@@ -546,15 +542,13 @@ export class MxcBroker {
           signal?.removeEventListener('abort', onAbort);
           f(v);
         };
-      this.pending.set(id, {
+      proc.pending.set(id, {
         open: { resolve: settle(resolve), reject: settle(reject) },
         exit,
         exited,
         early: [],
       });
-      // Seule une ouverture peut LANCER un courtier (start vérifie son Node).
-      this.start();
-      this.post({ op: 'open', id, request });
+      this.post(proc, { op: 'open', id, request });
       this.hold();
     });
   }
@@ -572,9 +566,10 @@ export class MxcBroker {
    */
   async close(graceMs: number = BROKER_STOP_GRACE_MS): Promise<void> {
     this.closed = true;
-    this.rejectPending('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
     const proc = this.proc;
     if (!proc) return;
+    settleAll(proc, BROKER_CLOSED);
+    this.hold();
     const child = proc.child;
     if (child.exitCode !== null || child.signalCode !== null) return;
     const exited = new Promise<number | null>((resolve) =>
@@ -613,6 +608,23 @@ export class MxcBroker {
       ]);
       throw new Error(leftOpenText(proc.leftOpen));
     }
+  }
+}
+
+const BROKER_CLOSED = 'SANDBOX_BROKER_CLOSED: the sandbox broker was closed';
+
+/** Ce courtier sert-il encore (ni sorti, ni arrêté) ? */
+function serving(proc: BrokerProcess | null): proc is BrokerProcess {
+  const c = proc?.child;
+  return c !== undefined && c.exitCode === null && !c.killed;
+}
+
+/** Chaque demande de `proc` est rejetée, chaque conteneur qu'il tenait se dit fini. */
+function settleAll(proc: BrokerProcess, why: string, reasonCode?: SandboxUnavailableCode): void {
+  for (const [id, p] of proc.pending) {
+    proc.pending.delete(id);
+    p.open?.reject(new SandboxStartError(why, reasonCode));
+    p.exit({ code: null, output: why });
   }
 }
 

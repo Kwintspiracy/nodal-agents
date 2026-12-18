@@ -260,10 +260,12 @@ function killIgnoredInBroker(): { set: () => void; restore: () => void; cleanup:
   };
 }
 
-// Le courtier qui part à sa BORNE avec un hôte qu'il n'a pas pu arrêter. Que
-// cet hôte ne lui survive pas est une propriété de MXC, pas du code de Nodal
-// (mxc-broker.ts, `BROKER_STOP_GRACE_MS`, la dit une fois pour les trois
-// façons de mourir) : ce test la prouve pour celle-ci.
+// Le courtier qui atteint sa BORNE avec un hôte qu'il n'a pas pu arrêter. Sa
+// sortie ne s'achève pas (les lectures bloquantes de MXC) : la relâche l'arrête
+// par sa POIGNÉE, la même mort que le premier test de ce fichier. Ce test ne
+// prouve donc pas une troisième façon de mourir (mxc-broker.ts,
+// `BROKER_STOP_GRACE_MS`) : il prouve ce cas de bout en bout, l'hôte nommé, dit
+// une fois, et parti avec le courtier.
 describe.runIf(realMxc)(
   'a broker of the real MXC that reaches its bound with a container it could not stop (#1243, base-container tier) @cap:executer-une-commande/moteur',
   () => {

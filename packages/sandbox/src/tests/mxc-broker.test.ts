@@ -358,6 +358,39 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
     40_000,
   );
 
+  it("the end of a broker, seen after the next one was asked: it settles its own requests only, and the next broker's opening goes through", async () => {
+    const sdk = fakeMxcSdk('run');
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    const internals = broker as unknown as { proc: { child: ChildProcess } | null };
+    const run = (): Promise<{ pid: number; exited: Promise<unknown> }> =>
+      broker.open({
+        command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+        workingDirectory: tmpdir(),
+        environment: { PATH: process.env['PATH'] ?? '' },
+      } as unknown as ContainerRequest);
+    try {
+      const first = await run();
+      // The first broker no longer serves (stopped through its handle), and
+      // its `exit` cannot be seen before the next tick: the next opening, in
+      // this same tick, starts a second broker and is sent to it.
+      internals.proc!.child.kill();
+      const second = settled(run(), 10_000);
+      // The first broker's end arrives now, while the second one has a request.
+      expect(await settled(first.exited, 10_000)).toEqual({
+        ok: { code: null, output: 'SANDBOX_BROKER_EXITED' },
+      });
+      const r = await second;
+      expect('ok' in r ? typeof r.ok.pid : r).toBe('number');
+      expect((await sdk.held()).brokers).toHaveLength(2);
+      // The second broker still holds its container, and leaves in order when closed.
+      await broker.close();
+    } finally {
+      await broker.close().catch(() => undefined);
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 40_000);
+
   it("a failure in the broker's handling of an open container: the opening is refused with it, the container is stopped, the broker serves on", async () => {
     const sdk = fakeMxcSdk('run', { outputThrows: true });
     const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
