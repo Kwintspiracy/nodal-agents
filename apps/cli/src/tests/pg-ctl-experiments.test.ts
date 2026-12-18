@@ -241,6 +241,106 @@ describe.runIf(PG_PROBE && !ROOT)(
   },
 );
 
+// ── a2 ─────────────────────────────────────────────────────────────────────
+//
+// The form that puts nothing of the person on the shell line: the data folder
+// reaches pg_ctl through PGDATA, without -D (pg_ctl.c, `case 'D'`: -D only
+// sets PGDATA and repeats itself on the line "for clearer postmaster 'ps'
+// display"; do_start leaves `pgdata_opt` empty without it), the log is a
+// constant RELATIVE name in the folder given to spawn as `cwd`, and `-o`
+// carries only the port. A folder name that the shell would run must create no
+// witness: the result is looked for, not the line.
+
+const WITNESS = 'nodal-witness';
+
+const SHELL_FOLDERS: Array<[string, string]> = WIN
+  ? [
+      ['space', 'a b'],
+      ['ampersand', 'a&b'],
+      ['parentheses', 'a(b)'],
+      ['non-ASCII inside the ANSI code page', 'aéb'],
+      ['non-ASCII outside the ANSI code page', 'a字b'],
+      ['a defined %NAME%', 'a%PATH%b'],
+      ['an undefined %NAME%', 'a%NODAL_PROBE_UNDEFINED%b'],
+      ['exclamation', 'a!PATH!b'],
+      ['caret', 'a^b'],
+      ['a command after &', `a&mkdir ${WITNESS}&b`],
+    ]
+  : [
+      ['space, &, parentheses, non-ASCII', 'a b&c(d) é字'],
+      ['dollar', 'a$HOME b'],
+      ['double quote', 'a"b'],
+      ['backslash', 'a\\b'],
+      ['single quote', "a'b"],
+      ['a command in $()', `a$(touch ${WITNESS})b`],
+      ['a command in backticks', `a\`touch ${WITNESS}\`b`],
+      ['a command after ;', `a;touch ${WITNESS};b`],
+    ];
+
+/** Every file or folder named like the witness under `root`, and in the working folder. */
+function witnesses(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.name === WITNESS) found.push(p);
+      if (e.isDirectory()) walk(p);
+    }
+  };
+  walk(root);
+  if (existsSync(join(process.cwd(), WITNESS))) found.push(join(process.cwd(), WITNESS));
+  return found;
+}
+
+describe.runIf(PG_PROBE && !ROOT)(
+  'EXPERIMENT a2: pg_ctl with nothing of the person on its shell line @cap:installer-et-demarrer/moteur',
+  () => {
+    it('the data folder through PGDATA, the log as a constant name in the working folder', async () => {
+      const b = await binaries();
+      const results: string[] = [];
+      for (const [name, folder] of SHELL_FOLDERS) {
+        for (const placement of ['data folder', 'log folder'] as const) {
+          const base = scratch();
+          const odd = join(base, `q ${folder}`);
+          const data = placement === 'data folder' ? join(odd, 'data') : join(base, 'data');
+          const logs = placement === 'log folder' ? join(odd, 'logs') : join(base, 'logs');
+          mkdirSync(logs, { recursive: true });
+          const failed = await initCluster(b.initdb, data);
+          if (failed !== null) {
+            const line = `a2, ${name}, ${placement}: ${failed}; witnesses ${JSON.stringify(witnesses(base))}`;
+            results.push(line);
+            say(line);
+            continue;
+          }
+          clusters.push({ pgCtl: b.pgCtl, data });
+          const env = { ...process.env, PGDATA: data };
+          const port = await pickFreePort();
+          const start = await execa(
+            b.pgCtl,
+            ['start', '-o', `-p ${port}`, '-l', 'postgres.log', '-w', '-t', '60'],
+            { cwd: logs, env, reject: false, timeout: 120_000, stdio: 'ignore' },
+          );
+          const read = start.exitCode === 0 ? await connectAndRead(data, port, 'trust') : 'no';
+          const stop = await execa(b.pgCtl, ['stop', '-m', 'fast', '-w', '-t', '30'], {
+            env,
+            reject: false,
+          });
+          const log = join(logs, 'postgres.log');
+          const line =
+            `a2, ${name}, ${placement}: start ${String(start.exitCode)}, stop ${String(stop.exitCode)}, ` +
+            `carried ${String(samePath(read, data))} (${JSON.stringify(read)}), ` +
+            `log in the working folder ${String(/ready to accept connections/.test(tail(log, 20_000)))}, ` +
+            `witnesses ${JSON.stringify(witnesses(base))}`;
+          results.push(line);
+          say(start.exitCode === 0 ? line : `${line}; log ${JSON.stringify(tail(log, 600))}`);
+        }
+      }
+      // A measurement, one line per case above.
+      expect(results).toHaveLength(SHELL_FOLDERS.length * 2);
+    }, 900_000);
+  },
+);
+
 // ── b ──────────────────────────────────────────────────────────────────────
 
 describe.runIf(PG_PROBE && ROOT)(
