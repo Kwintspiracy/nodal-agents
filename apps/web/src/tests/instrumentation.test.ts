@@ -102,7 +102,9 @@ describe.skipIf(!V6)(
       });
       cleanups.push(() => release(port));
       expect(exits).toEqual([]);
-      expect(logs).toEqual([`[loopback-twin] web held [::1]:${port} -> 127.0.0.1:${port}`]);
+      expect(logs).toEqual([
+        `[loopback-twin] web LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
+      ]);
       expect(await get('::1', port)).toBe(await get('127.0.0.1', port));
       expect(await get('::1', port, 'Bearer s')).toBe(`200 host=localhost:${port}`);
       expect((await probeLoopbackAddress('::1', port)).state).toBe('in_use');
@@ -119,9 +121,7 @@ describe.skipIf(!V6)(
         HOSTNAME: '127.0.0.1',
       });
       expect(exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE]);
-      expect(logs).toEqual([
-        `[loopback-twin] web LOOPBACK_TWIN_IN_USE [::1]:${port}; web does not start`,
-      ]);
+      expect(logs).toEqual([`[loopback-twin] web LOOPBACK_TWIN_IN_USE [::1]:${port}`]);
     });
   },
 );

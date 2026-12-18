@@ -229,7 +229,11 @@ describe.skipIf(!V6)(
 );
 
 describe('the runner holds the twin of its own port before it listens @cap:installer-et-demarrer/moteur', () => {
-  it('main() holds the twin of the PORT and BIND it listens on, before serve()', () => {
+  // What this proves: the ORDER IN THE SOURCE of main(), where the hold is
+  // awaited before serve() is called. The order on a real start (the first
+  // IPv4 connection accepted after [::1] is held) is measured on a real stack
+  // and recorded in the PR: main() needs a database to reach serve().
+  it('main() source: holdRunnerLoopbackTwin(runnerEnv, …) is awaited before serve() is called', () => {
     const src = readFileSync(new URL('../../server.ts', import.meta.url), 'utf-8');
     const main = src.slice(src.indexOf('async function main()'));
     const twin = main.indexOf('holdRunnerLoopbackTwin(runnerEnv,');
@@ -261,15 +265,13 @@ describe('the runner holds the twin of its own port before it listens @cap:insta
       );
       expect(twin).toBeNull();
       expect(exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE]);
-      expect(errors).toEqual([
-        `[loopback-twin] runner LOOPBACK_TWIN_IN_USE [::1]:${port}; runner does not start`,
-      ]);
+      expect(errors).toEqual([`[loopback-twin] runner LOOPBACK_TWIN_IN_USE [::1]:${port}`]);
     },
   );
 
   it.skipIf(!V6)(`a twin lost after the start ends the runner${skipped}`, async () => {
     const { exits, twin } = await startRunner();
-    twin?.server?.emit('error', Object.assign(new Error('gone'), { code: 'EBADF' }));
+    await new Promise<void>((r) => twin?.server?.close(() => r()));
     expect(exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_LOST]);
   });
 });
@@ -315,7 +317,9 @@ describe.skipIf(!V6)(
         });
         child.once('exit', (code) => reject(new Error(`exited ${String(code)}: ${out}${err}`)));
       });
-      expect(line).toBe(`[loopback-twin] runner held [::1]:${port} -> 127.0.0.1:${port}`);
+      expect(line).toBe(
+        `[loopback-twin] runner LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
+      );
       expect((await probeLoopbackAddress('::1', port)).state).toBe('in_use');
 
       child.kill('SIGKILL');

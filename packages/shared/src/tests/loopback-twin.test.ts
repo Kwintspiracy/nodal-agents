@@ -21,6 +21,8 @@ import {
   holdLoopbackTwin,
   holdOwnLoopbackTwin,
   LOOPBACK_TWIN_EXIT_CODES,
+  LOOPBACK_TWIN_MAX_CONNECTIONS,
+  INSTALL_PORT_ADDRESSES,
   LoopbackTwinError,
   loopbackTwinExitReason,
   loopbackTwinOf,
@@ -167,8 +169,16 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
 
     it('a port no server listens on is refused, never read as "no twin"', () => {
       for (const port of [0, -1, 65536, Number.NaN, 3000.5]) {
-        expect(() => loopbackTwinOf('127.0.0.1', port)).toThrow(/is not a port/);
+        expect(() => loopbackTwinOf('127.0.0.1', port)).toThrow(/^LOOPBACK_TWIN_BAD_PORT /);
       }
+    });
+
+    it('one table of the install ports: the browser ones on both loopbacks, the database on 127.0.0.1', () => {
+      expect(INSTALL_PORT_ADDRESSES).toEqual({
+        web: { listens: '127.0.0.1', twin: '::1' },
+        runner: { listens: '127.0.0.1', twin: '::1' },
+        postgres: { listens: '127.0.0.1', twin: null },
+      });
     });
 
     it('the exit codes a launcher reads: distinct, none is a crash (1) nor a next dev restart (77)', () => {
@@ -312,7 +322,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       );
       expect(err).toBeInstanceOf(LoopbackTwinError);
       expect(err).toMatchObject({ code: 'LOOPBACK_TWIN_IN_USE', spec: twinOf(b.port) });
-      expect((err as Error).message).toBe(`[::1]:${b.port} is already in use by another program`);
+      expect((err as Error).message).toBe(`LOOPBACK_TWIN_IN_USE [::1]:${b.port}`);
       await closeServer(squatter);
       // Nothing of the twin was left behind: the address is free once the squatter is gone.
       expect((await probeLoopbackAddress('::1', b.port)).state).toBe('free');
@@ -341,7 +351,8 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       const lost: LoopbackTwinSpec[] = [];
       const twin = await hold(twinOf(port), lost);
       expect(twin.state).toBe('held');
-      twin.server?.emit('error', Object.assign(new Error('boom'), { code: 'EBADF' }));
+      // Its listening socket closed by something other than `close()`.
+      await new Promise<void>((r) => twin.server?.close(() => r()));
       expect(lost).toEqual([twinOf(port)]);
 
       const other = await nodalLikeServer(door);
@@ -349,6 +360,54 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       const t2 = await holdLoopbackTwin(twinOf(other.port), { onLost: (s) => quiet.push(s) });
       await t2.close();
       expect(quiet).toEqual([]);
+    });
+
+    it('an error while it still listens is a failed accept, not a loss: reported, and the twin goes on', async () => {
+      const { port } = await nodalLikeServer(door);
+      const lost: LoopbackTwinSpec[] = [];
+      const failed: string[] = [];
+      const twin = await holdLoopbackTwin(twinOf(port), {
+        onLost: (s) => lost.push(s),
+        onAcceptError: (_s, e) => failed.push(String(e.code)),
+      });
+      cleanups.push(() => twin.close());
+      // What Node does when accept() fails (lib/net.js, onconnection): the
+      // error is emitted on the server, whose listening handle is untouched.
+      twin.server?.emit(
+        'error',
+        Object.assign(new Error('accept EMFILE'), { code: 'EMFILE', syscall: 'accept' }),
+      );
+      expect(failed).toEqual(['EMFILE']);
+      expect(lost).toEqual([]);
+      expect(twin.server?.listening).toBe(true);
+      expect((await send('::1', port)).status).toBe(401);
+    });
+
+    it('bounded: beyond its maximum a connection is closed at once and reported, the others go on', async () => {
+      const { port } = await nodalLikeServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: open\n\n'); // and never ends
+      });
+      const full: number[] = [];
+      const twin = await holdLoopbackTwin(twinOf(port), {
+        onLost: () => {},
+        onFull: (_s, max) => full.push(max),
+        maxConnections: 2,
+      });
+      cleanups.push(() => twin.close());
+      const open = (): Promise<string> =>
+        new Promise((resolve) => {
+          const req = request({ host: '::1', port, agent: false }, (res) =>
+            res.once('data', (c: Buffer) => resolve(c.toString())),
+          );
+          req.on('error', (e: NodeJS.ErrnoException) => resolve(`ERR ${e.code}`));
+          req.end();
+        });
+      expect(await open()).toBe('data: open\n\n');
+      expect(await open()).toBe('data: open\n\n');
+      expect(await open()).toMatch(/^ERR (ECONNRESET|EPIPE)$/);
+      expect(full).toEqual([2]);
+      expect(twin.server?.listening).toBe(true);
     });
 
     it('when its server is down, the twin drops the connection and keeps holding the address', async () => {
@@ -385,7 +444,9 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       const twin = await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, w.deps);
       cleanups.push(async () => twin?.close());
       expect(twin?.state).toBe('held');
-      expect(w.lines).toEqual([`[loopback-twin] web held [::1]:${port} -> 127.0.0.1:${port}`]);
+      expect(w.lines).toEqual([
+        `[loopback-twin] web LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
+      ]);
       expect(w.exits).toEqual([]);
       expect((await send('::1', port)).status).toBe(401);
       expect(await anotherProgramCanListen('::1', port)).toBe('EADDRINUSE');
@@ -418,9 +479,7 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       const twin = await holdOwnLoopbackTwin({ name: 'runner', port, bind: '127.0.0.1' }, w.deps);
       expect(twin).toBeNull();
       expect(w.exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE]);
-      expect(w.lines).toEqual([
-        `[loopback-twin] runner LOOPBACK_TWIN_IN_USE [::1]:${port}; runner does not start`,
-      ]);
+      expect(w.lines).toEqual([`[loopback-twin] runner LOOPBACK_TWIN_IN_USE [::1]:${port}`]);
     });
 
     it('a twin lost once held ends the server with LOOPBACK_TWIN_LOST', async () => {
@@ -428,20 +487,36 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
       const w = watchedStart();
       const twin = await holdOwnLoopbackTwin({ name: 'web', port, bind: '0.0.0.0' }, w.deps);
       cleanups.push(async () => twin?.close());
-      twin?.server?.emit('error', Object.assign(new Error('gone'), { code: 'EBADF' }));
+      await new Promise<void>((r) => twin?.server?.close(() => r()));
       expect(w.exits).toEqual([LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_LOST]);
-      expect(w.lines.at(-1)).toBe(
-        `[loopback-twin] web LOOPBACK_TWIN_LOST [::1]:${port} (EBADF); web stops`,
-      );
+      expect(w.lines.at(-1)).toBe(`[loopback-twin] web LOOPBACK_TWIN_LOST [::1]:${port} closed`);
+    });
+
+    it('failed accepts and a full twin are said, at most once per period, and the server goes on', async () => {
+      const { port } = await nodalLikeServer(door);
+      const w = watchedStart();
+      const twin = await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, w.deps);
+      cleanups.push(async () => twin?.close());
+      const emfile = Object.assign(new Error('accept EMFILE'), {
+        code: 'EMFILE',
+        syscall: 'accept',
+      });
+      twin?.server?.emit('error', emfile);
+      twin?.server?.emit('error', emfile);
+      twin?.server?.emit('drop');
+      expect(w.exits).toEqual([]);
+      expect(w.lines.slice(1)).toEqual([
+        `[loopback-twin] web LOOPBACK_TWIN_ACCEPT_ERROR [::1]:${port} EMFILE count=1`,
+        `[loopback-twin] web LOOPBACK_TWIN_FULL [::1]:${port} max=${LOOPBACK_TWIN_MAX_CONNECTIONS} dropped=1`,
+      ]);
+      expect(twin?.server?.listening).toBe(true);
     });
 
     it('a bind that already answers on both loopbacks: no twin, said, the server goes on', async () => {
       const w = watchedStart();
       expect(await holdOwnLoopbackTwin({ name: 'web', port: 3000, bind: '::' }, w.deps)).toBeNull();
       expect(w.exits).toEqual([]);
-      expect(w.lines).toEqual([
-        '[loopback-twin] web none: bind "::" answers on both loopback addresses or on neither',
-      ]);
+      expect(w.lines).toEqual(['[loopback-twin] web LOOPBACK_TWIN_NONE bind=::']);
     });
   });
 });
@@ -482,3 +557,101 @@ function acceptWebSockets(server: Server): void {
     socket.on('error', () => {});
   });
 }
+
+// Out of descriptors, for real: a child process whose limit is lowered (`ulimit
+// -n`, POSIX shells only) runs a server and its twin; connections through the
+// twin are opened until the process has no descriptor left. What libuv then
+// does at accept() is the system's business (it may drop the connection
+// itself, or hand Node an EMFILE that Node emits on the server); either way the
+// twin is not LOST: the process does not exit, and once the connections are
+// gone the twin serves again. What the child wrote is printed, so the CI log
+// shows which of the two happened.
+const posix = process.platform !== 'win32';
+describe.skipIf(!V6 || !posix)(
+  `out of descriptors in the server's process${V6 && posix ? '' : ' [SKIPPED: needs an IPv6 loopback and a POSIX shell for ulimit]'} @cap:installer-et-demarrer/moteur`,
+  () => {
+    it('the twin is not lost: the process stays up and the twin serves again once descriptors are back', async () => {
+      const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const { spawn } = await import('node:child_process');
+      const { createRequire } = await import('node:module');
+      const { pathToFileURL } = await import('node:url');
+      const { connect } = await import('node:net');
+      const dir = mkdtempSync(join(tmpdir(), 'nodal-twin-emfile-'));
+      cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+      const lib = new URL('../loopback-twin.ts', import.meta.url).href;
+      const script = join(dir, 'child.mts');
+      writeFileSync(
+        script,
+        `import { createServer } from 'node:http';\n` +
+          `import { holdOwnLoopbackTwin } from ${JSON.stringify(lib)};\n` +
+          `const server = createServer((req, res) => { if (req.url === '/hold') return; res.end('ok'); });\n` +
+          // The fixture's own server reports its accept errors instead of
+          // crashing on them: what is measured here is the twin, not it.
+          `server.on('error', (e) => console.log('SERVER_ERROR ' + e.code));\n` +
+          `await new Promise((r) => server.listen(0, '127.0.0.1', r));\n` +
+          `const port = server.address().port;\n` +
+          `await holdOwnLoopbackTwin({ name: 'web', port, bind: '127.0.0.1' }, {\n` +
+          `  exit: (c) => { console.log('EXIT ' + c); process.exit(c); },\n` +
+          `  log: { warn: (m) => console.log(m), error: (m) => console.log(m) },\n` +
+          `});\n` +
+          `console.log('READY ' + port);\n` +
+          `setInterval(() => {}, 1000);\n`,
+      );
+      const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href;
+      const child = spawn(
+        'sh',
+        ['-c', `ulimit -n 256 && exec "${process.execPath}" --import "${tsx}" "${script}"`],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      const lines: string[] = [];
+      let err = '';
+      child.stdout.on('data', (c: Buffer) =>
+        lines.push(...c.toString().split('\n').filter(Boolean)),
+      );
+      child.stderr.on('data', (c: Buffer) => (err += c.toString()));
+      const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
+      cleanups.push(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await exited;
+      });
+      const deadline = Date.now() + 20_000;
+      while (!lines.some((l) => l.startsWith('READY ')) && Date.now() < deadline) {
+        if (child.exitCode !== null) throw new Error(`child exited: ${lines.join('\n')}\n${err}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const port = Number(lines.find((l) => l.startsWith('READY '))?.slice(6));
+      expect(port).toBeGreaterThan(0);
+
+      // Open and keep connections through the twin, each one parked on a
+      // request the server never answers, until the child runs out.
+      const held: import('node:net').Socket[] = [];
+      for (let i = 0; i < 600; i++) {
+        const s = connect({ host: '::1', port });
+        s.on('error', () => {});
+        s.write(`GET /hold HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`);
+        held.push(s);
+        if (i % 50 === 49) await new Promise((r) => setTimeout(r, 200));
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      for (const s of held) s.destroy();
+      await new Promise((r) => setTimeout(r, 1500));
+
+      console.warn(`[emfile child] ${lines.join(' | ')}`);
+      expect(child.exitCode).toBeNull();
+      expect(lines.filter((l) => l.startsWith('EXIT '))).toEqual([]);
+      expect(lines.some((l) => l.includes('LOOPBACK_TWIN_LOST'))).toBe(false);
+      const reply = await new Promise<string>((resolve, reject) => {
+        const q = request({ host: '::1', port, agent: false, path: '/' }, (res) => {
+          let b = '';
+          res.on('data', (c: Buffer) => (b += c.toString()));
+          res.on('end', () => resolve(`${res.statusCode} ${b}`));
+        });
+        q.on('error', reject);
+        q.end();
+      });
+      expect(reply).toBe('200 ok');
+    }, 60_000);
+  },
+);
