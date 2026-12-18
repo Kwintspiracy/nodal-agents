@@ -65,7 +65,7 @@ import {
   MAX_READ_FILE_BYTES,
   resolveAndCheckPath,
   resolveWritePath,
-  writeRootsOf,
+  writeScopeOf,
   workspaceRefusal,
   type WorkspaceErrorCode,
   WORKFLOW_TEMPLATE_PROTECTED_MESSAGE,
@@ -375,7 +375,7 @@ export const renderPdfTool: ToolDefinition<typeof RenderPdfInputSchema, RenderPd
 
     try {
       if (input.create_dirs) {
-        await mkdir(await writeRootsOf(ctx), dirname(output), { recursive: true });
+        await mkdir(await writeScopeOf(ctx), dirname(output), { recursive: true });
       }
       const deliverableType =
         declaredWrittenFileType(ctx, output) ?? (await deliverableTypeForWrittenFile(ctx, output));

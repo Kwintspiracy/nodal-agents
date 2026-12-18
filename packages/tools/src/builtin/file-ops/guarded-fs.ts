@@ -3,8 +3,9 @@
 // Every file tool that creates, replaces, moves, renames, links or removes a
 // path writes through these functions, and each of them runs the guard
 // (`guardWritePath`, `guardRemovedPath`, workspace.ts) on every path it
-// writes, right before the system call, below the roots the write was
-// resolved under (`roots`: the workspace roots, or the skill folder). A tool
+// writes, right before the system call, within the scope the write was
+// resolved in (`WriteScope`, built by `writeScopeOf` only: the workspace
+// roots, or the skill folder; a path that lands outside it is refused). A tool
 // cannot write in git's data without going through here:
 // `architecture.test.ts` refuses, anywhere else in the package, any import of
 // a writing function of `node:fs` and of `open` (a descriptor can be opened
@@ -20,7 +21,7 @@
 // the temporary files, reservations and links a tool makes along the way.
 //
 // Same names and signatures as `node:fs/promises`, for the forms the package
-// uses, with the roots first.
+// uses, with the scope first: no write without one.
 
 import {
   copyFile as fsCopyFile,
@@ -35,23 +36,23 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import type { MakeDirectoryOptions } from 'node:fs';
-import { guardRemovedPath, guardWritePath, type WriteRoots } from './workspace';
+import { guardRemovedPath, guardWritePath, type WriteScope } from './workspace';
 import { assertWriteDeclared } from '../../write-gate';
 
 /** The gate, then the guard on every path the write changes. */
-async function judge(roots: WriteRoots, ...paths: string[]): Promise<void> {
+async function judge(scope: WriteScope, ...paths: string[]): Promise<void> {
   assertWriteDeclared();
-  for (const path of paths) await guardWritePath(roots, path);
+  for (const path of paths) await guardWritePath(scope, path);
 }
 
 /** Writes `data` to `path` (created or replaced in place). */
 export async function writeFile(
-  roots: WriteRoots,
+  scope: WriteScope,
   path: string,
   data: string | Uint8Array,
   encoding?: BufferEncoding,
 ): Promise<void> {
-  await judge(roots, path);
+  await judge(scope, path);
   await fsWriteFile(path, data, encoding);
 }
 
@@ -61,41 +62,41 @@ export async function writeFile(
  * (`guardRemovedPath`): this is the one primitive that can carry a
  * repository away.
  */
-export async function rename(roots: WriteRoots, from: string, to: string): Promise<void> {
-  await judge(roots, to);
-  await guardRemovedPath(roots, from);
+export async function rename(scope: WriteScope, from: string, to: string): Promise<void> {
+  await judge(scope, to);
+  await guardRemovedPath(scope, from);
   await fsRename(from, to);
 }
 
 /** Removes the file `path` (a directory is never removed by `unlink`). */
-export async function unlink(roots: WriteRoots, path: string): Promise<void> {
-  await judge(roots, path);
+export async function unlink(scope: WriteScope, path: string): Promise<void> {
+  await judge(scope, path);
   await fsUnlink(path);
 }
 
 /** Removes the EMPTY directory `path`: an empty one holds no git data. */
-export async function rmdir(roots: WriteRoots, path: string): Promise<void> {
-  await judge(roots, path);
+export async function rmdir(scope: WriteScope, path: string): Promise<void> {
+  await judge(scope, path);
   await fsRmdir(path);
 }
 
 /** Creates the directory `path` (and its parents with `recursive`). */
 export async function mkdir(
-  roots: WriteRoots,
+  scope: WriteScope,
   path: string,
   options?: MakeDirectoryOptions,
 ): Promise<string | undefined> {
-  await judge(roots, path);
+  await judge(scope, path);
   return fsMkdir(path, options);
 }
 
 /** Copies `source` (read) to `destination` (written). */
 export async function copyFile(
-  roots: WriteRoots,
+  scope: WriteScope,
   source: string,
   destination: string,
 ): Promise<void> {
-  await judge(roots, destination);
+  await judge(scope, destination);
   await fsCopyFile(source, destination);
 }
 
@@ -103,25 +104,25 @@ export async function copyFile(
  * Gives the file `existing` a second name `newPath`. Both are judged: a
  * second name of a file in git's data would let a later write reach it.
  */
-export async function link(roots: WriteRoots, existing: string, newPath: string): Promise<void> {
-  await judge(roots, existing, newPath);
+export async function link(scope: WriteScope, existing: string, newPath: string): Promise<void> {
+  await judge(scope, existing, newPath);
   await fsLink(existing, newPath);
 }
 
 /** Sets the access and modification times of `path`. */
 export async function utimes(
-  roots: WriteRoots,
+  scope: WriteScope,
   path: string,
   atime: Date,
   mtime: Date,
 ): Promise<void> {
-  await judge(roots, path);
+  await judge(scope, path);
   await fsUtimes(path, atime, mtime);
 }
 
 /** Creates `path` for writing, failing with EEXIST when the name is taken (O_EXCL). */
-export async function openExclusive(roots: WriteRoots, path: string): Promise<FileHandle> {
-  await judge(roots, path);
+export async function openExclusive(scope: WriteScope, path: string): Promise<FileHandle> {
+  await judge(scope, path);
   return fsOpen(path, 'wx');
 }
 

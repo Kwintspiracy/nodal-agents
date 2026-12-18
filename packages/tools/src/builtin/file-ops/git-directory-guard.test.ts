@@ -63,10 +63,13 @@ import {
   isGitDirectoryName,
   resolveWritePath,
   SHARED_WORKSPACE_LABEL,
+  writeScopeOf,
+  type WriteScope,
 } from './workspace';
 import * as guarded from './guarded-fs';
 
 const GIT = 'git_directory_write_refused';
+const OUTSIDE = 'path_traversal_blocked';
 const WIN = process.platform === 'win32';
 
 let WS: string;
@@ -122,6 +125,11 @@ function ctx(): ToolContext {
     assignedSkillSlugs: ['demo'],
     fileWritableSkillSlugs: ['demo'],
   };
+}
+
+/** The write scope of `ctx()`: the one way a test gets one, as the tools do. */
+async function scope(): Promise<WriteScope> {
+  return writeScopeOf(ctx());
 }
 
 beforeEach(async () => {
@@ -655,7 +663,7 @@ describe('a tool that writes without declaring its write targets is stopped @cap
       riskLevel: 'write',
       ...(declares ? { resolveWriteTargets: async () => [join(WS, 'out.txt')] } : {}),
       execute: async () => {
-        await guarded.writeFile([WS], join(WS, 'out.txt'), 'WRITTEN');
+        await guarded.writeFile(await scope(), join(WS, 'out.txt'), 'WRITTEN');
         return { ok: true };
       },
     };
@@ -701,7 +709,7 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
     // and a grandparent (the .git is two levels down).
     for (const folder of ['repo', 'wt', 'grand']) {
       await expect(
-        guarded.rename([WS], join(WS, folder), join(WS, `${folder}-moved`)),
+        guarded.rename(await scope(), join(WS, folder), join(WS, `${folder}-moved`)),
       ).rejects.toMatchObject({ code: GIT });
     }
     expect(await tree(WS)).toEqual(before);
@@ -712,50 +720,62 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
   const PRIMITIVES: Array<{ name: string; call: () => Promise<unknown> }> = [
     {
       name: 'writeFile',
-      call: () => guarded.writeFile([WS], join(WS, 'repo', '.git', 'config'), 'NEW'),
+      call: async () => guarded.writeFile(await scope(), join(WS, 'repo', '.git', 'config'), 'NEW'),
     },
     {
       name: 'writeFile (new file)',
-      call: () => guarded.writeFile([WS], join(WS, 'repo', '.git', 'new'), 'NEW'),
+      call: async () => guarded.writeFile(await scope(), join(WS, 'repo', '.git', 'new'), 'NEW'),
     },
     {
       name: 'mkdir',
-      call: () => guarded.mkdir([WS], join(WS, 'fresh', '.git'), { recursive: true }),
+      call: async () =>
+        guarded.mkdir(await scope(), join(WS, 'fresh', '.git'), { recursive: true }),
     },
-    { name: 'unlink', call: () => guarded.unlink([WS], join(WS, 'repo', '.git', 'config')) },
-    { name: 'rmdir', call: () => guarded.rmdir([WS], join(WS, 'repo', '.git', 'hooks')) },
+    {
+      name: 'unlink',
+      call: async () => guarded.unlink(await scope(), join(WS, 'repo', '.git', 'config')),
+    },
+    {
+      name: 'rmdir',
+      call: async () => guarded.rmdir(await scope(), join(WS, 'repo', '.git', 'hooks')),
+    },
     {
       name: 'rename (into .git)',
-      call: () => guarded.rename([WS], join(WS, 'src.txt'), join(WS, 'repo', '.git', 'config')),
+      call: async () =>
+        guarded.rename(await scope(), join(WS, 'src.txt'), join(WS, 'repo', '.git', 'config')),
     },
     {
       name: 'rename (out of .git)',
-      call: () => guarded.rename([WS], join(WS, 'repo', '.git', 'config'), join(WS, 'out')),
+      call: async () =>
+        guarded.rename(await scope(), join(WS, 'repo', '.git', 'config'), join(WS, 'out')),
     },
     {
       name: 'copyFile (into .git)',
-      call: () => guarded.copyFile([WS], join(WS, 'src.txt'), join(WS, 'repo', '.git', 'copied')),
+      call: async () =>
+        guarded.copyFile(await scope(), join(WS, 'src.txt'), join(WS, 'repo', '.git', 'copied')),
     },
     {
       name: 'link (a second name in .git)',
-      call: () => guarded.link([WS], join(WS, 'src.txt'), join(WS, 'repo', '.git', 'linked')),
+      call: async () =>
+        guarded.link(await scope(), join(WS, 'src.txt'), join(WS, 'repo', '.git', 'linked')),
     },
     {
       name: 'link (a second name OF a file in .git)',
-      call: () => guarded.link([WS], join(WS, 'repo', '.git', 'config'), join(WS, 'config-link')),
+      call: async () =>
+        guarded.link(await scope(), join(WS, 'repo', '.git', 'config'), join(WS, 'config-link')),
     },
     {
       name: 'utimes',
-      call: () =>
-        guarded.utimes([WS], join(WS, 'repo', '.git', 'config'), new Date(0), new Date(0)),
+      call: async () =>
+        guarded.utimes(await scope(), join(WS, 'repo', '.git', 'config'), new Date(0), new Date(0)),
     },
     {
       name: 'openExclusive',
-      call: () => guarded.openExclusive([WS], join(WS, 'repo', '.git', 'x')),
+      call: async () => guarded.openExclusive(await scope(), join(WS, 'repo', '.git', 'x')),
     },
     {
       name: 'through a junction',
-      call: () => guarded.writeFile([WS], join(WS, 'j', 'config'), 'NEW'),
+      call: async () => guarded.writeFile(await scope(), join(WS, 'j', 'config'), 'NEW'),
     },
   ];
   for (const prim of PRIMITIVES) {
@@ -769,7 +789,7 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
   it('a folder without a .git moves', async () => {
     await mkdir(join(WS, 'plain', 'deep'), { recursive: true });
     await writeFile(join(WS, 'plain', 'deep', 'a.txt'), 'A');
-    await guarded.rename([WS], join(WS, 'plain'), join(WS, 'plain-moved'));
+    await guarded.rename(await scope(), join(WS, 'plain'), join(WS, 'plain-moved'));
     expect(await readFile(join(WS, 'plain-moved', 'deep', 'a.txt'), 'utf8')).toBe('A');
   });
 
@@ -965,6 +985,30 @@ describe('a folder git reads as its own is git data, whatever its name @cap:trav
     }
   });
 
+  it('the refusal names the folder git recognises, and why', async () => {
+    await bareRepo(join(WS, 'named.git'));
+    await expect(resolveWritePath(ctx(), 'named.git/config')).rejects.toMatchObject({
+      code: GIT,
+      message: expect.stringContaining(
+        `${join(WS, 'named.git')} is a folder git reads as a repository: it holds a valid HEAD, objects and refs`,
+      ),
+    });
+    await mkdir(join(WS, 'almost', 'objects'), { recursive: true });
+    await mkdir(join(WS, 'almost', 'refs'), { recursive: true });
+    await expect(resolveWritePath(ctx(), 'almost/HEAD')).rejects.toMatchObject({
+      code: GIT,
+      message: expect.stringContaining(
+        `writing HEAD would make ${join(WS, 'almost')} a folder git reads as a repository: it already holds objects and refs`,
+      ),
+    });
+    await mkdir(join(WS, 'wt2'));
+    await writeFile(join(WS, 'wt2', 'HEAD'), 'ref: refs/heads/x\n');
+    await writeFile(join(WS, 'wt2', 'commondir'), '..\n');
+    await expect(resolveWritePath(ctx(), 'wt2/index')).rejects.toMatchObject({
+      message: expect.stringContaining('it holds a valid HEAD and a commondir'),
+    });
+  });
+
   it('a bare repository whose HEAD is a detached object id: refused', async () => {
     await bareRepo(join(WS, 'detached'), `${'a'.repeat(40)}\n`);
     await expectRefused(() => fileWrite('detached/config'), GIT);
@@ -998,21 +1042,23 @@ describe('a folder git reads as its own is git data, whatever its name @cap:trav
 
   it('every guarded write refuses a path in a bare repository', async () => {
     await bareRepo(join(WS, 'bare'));
-    await expect(guarded.writeFile([WS], join(WS, 'bare', 'config'), 'X')).rejects.toMatchObject({
+    await expect(
+      guarded.writeFile(await scope(), join(WS, 'bare', 'config'), 'X'),
+    ).rejects.toMatchObject({
       code: GIT,
     });
-    await expect(guarded.mkdir([WS], join(WS, 'bare', 'hooks'))).rejects.toMatchObject({
+    await expect(guarded.mkdir(await scope(), join(WS, 'bare', 'hooks'))).rejects.toMatchObject({
       code: GIT,
     });
     await expect(
-      guarded.rename([WS], join(WS, 'bare'), join(WS, 'bare-moved')),
+      guarded.rename(await scope(), join(WS, 'bare'), join(WS, 'bare-moved')),
     ).rejects.toMatchObject({ code: GIT });
     // A folder that HOLDS a bare repository moves the repository with it.
     await mkdir(join(WS, 'holder'));
     await bareRepo(join(WS, 'holder', 'inner'));
     const holder = await tree(WS);
     await expect(
-      guarded.rename([WS], join(WS, 'holder'), join(WS, 'holder-moved')),
+      guarded.rename(await scope(), join(WS, 'holder'), join(WS, 'holder-moved')),
     ).rejects.toMatchObject({ code: GIT });
     expect(await tree(WS)).toEqual(holder);
   });
@@ -1032,7 +1078,10 @@ describe('a folder git reads as its own is git data, whatever its name @cap:trav
       'notes-head/config',
       'assets/notes.md',
       'assets/objects/cube.obj',
+      'assets/refs/heads/x',
+      'assets/commondir',
       'lonely/notes.md',
+      'lonely/objects/a.txt',
       'x.git/readme.md',
       'plain/git~1/a.txt',
       'fresh/git~1/a.txt',
@@ -1112,13 +1161,84 @@ describe('the folders above a workspace root are the owner’s, never judged @ca
   it('the guard itself: names above the roots pass, the same name below is refused', async () => {
     const root = join(WS, 'srv', '.git', 'project');
     await mkdir(root, { recursive: true });
-    await guardWritePath([root], join(root, 'a', 'b.txt'));
-    await expect(guardWritePath([root], join(root, '.git', 'config'))).rejects.toMatchObject({
+    const under = await writeScopeOf({ workspaces: [{ label: 'ws', path: root }] });
+    await guardWritePath(under, join(root, 'a', 'b.txt'));
+    await expect(guardWritePath(under, join(root, '.git', 'config'))).rejects.toMatchObject({
       code: GIT,
     });
-    // Under NO root, the whole path is judged (a link that leaves them all).
-    await expect(guardWritePath([], join(root, 'a', 'b.txt'))).rejects.toMatchObject({
-      code: GIT,
+  });
+});
+
+// ─── The scope: what a write may change, and nothing else ───────────────────
+
+describe('a guarded write never lands outside its scope @cap:travailler-sur-des-fichiers/moteur', () => {
+  it('a scope is built from the context only: no workspace, no scope', async () => {
+    await expect(writeScopeOf({ workspaces: [] })).rejects.toMatchObject({
+      code: 'workspace_not_configured',
     });
+    await expect(writeScopeOf({})).rejects.toMatchObject({ code: 'workspace_not_configured' });
+    // A skill the agent does not hold gives no scope either.
+    await expect(writeScopeOf(ctx(), { skill: 'not-mine' })).rejects.toMatchObject({
+      code: 'skill_not_assigned',
+    });
+  });
+
+  it('a guarded write cannot be called without a scope built by writeScopeOf (checked by tsc)', () => {
+    // Never run: `pnpm typecheck` compiles this file, and an `@ts-expect-error`
+    // that no longer meets an error fails it.
+    const typeOnly = (): void => {
+      // @ts-expect-error a bare list of folders is not a WriteScope
+      void guarded.writeFile([WS], join(WS, 'a.txt'), 'X');
+      // @ts-expect-error no scope at all
+      void guarded.mkdir(join(WS, 'd'));
+      // @ts-expect-error a scope built by hand, not by writeScopeOf
+      void guarded.unlink({ roots: [WS] }, join(WS, 'a.txt'));
+    };
+    expect(typeof typeOnly).toBe('function');
+  });
+
+  it('a path under no root of the scope is refused by every guarded write, named', async () => {
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), 'nodal-gitguard-out-')));
+    try {
+      const s = await scope();
+      const target = join(elsewhere, 'a.txt');
+      await expect(guarded.writeFile(s, target, 'X')).rejects.toMatchObject({
+        code: OUTSIDE,
+        message: expect.stringContaining('outside the folders this write may change'),
+      });
+      await expect(guarded.mkdir(s, join(elsewhere, 'd'))).rejects.toMatchObject({ code: OUTSIDE });
+      await expect(guarded.copyFile(s, join(WS, 'src.txt'), target)).rejects.toMatchObject({
+        code: OUTSIDE,
+      });
+      expect(await readdir(elsewhere)).toEqual([]);
+    } finally {
+      await rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it('a link inside the workspace whose target leaves the scope: the write is refused, nothing lands there', async () => {
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), 'nodal-gitguard-out-')));
+    try {
+      // A junction under Windows (no privilege needed), a directory link elsewhere.
+      await symlink(elsewhere, join(WS, 'exit'), 'junction');
+      await expect(
+        guarded.writeFile(await scope(), join(WS, 'exit', 'a.txt'), 'X'),
+      ).rejects.toMatchObject({
+        code: OUTSIDE,
+        message: expect.stringContaining(join(WS, 'exit')),
+      });
+      expect(await readdir(elsewhere)).toEqual([]);
+    } finally {
+      await rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it('the skill scope covers the skill folder, not the workspace', async () => {
+    const s = await writeScopeOf(ctx(), { skill: 'demo' });
+    await expect(guarded.writeFile(s, join(WS, 'a.txt'), 'X')).rejects.toMatchObject({
+      code: OUTSIDE,
+    });
+    await guarded.writeFile(s, join(SKILLS, 'demo', 'note.md'), 'S');
+    expect(await readFile(join(SKILLS, 'demo', 'note.md'), 'utf8')).toBe('S');
   });
 });

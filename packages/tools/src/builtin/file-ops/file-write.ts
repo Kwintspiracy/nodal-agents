@@ -13,7 +13,7 @@ import {
 import { fileDeliverableKey } from '../../verification/office-file-key';
 import {
   resolveWritePath,
-  writeRootsOf,
+  writeScopeOf,
   workspaceRefusal,
   type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
@@ -156,7 +156,7 @@ export const fileWriteTool: ToolDefinition<typeof FileWriteInputSchema, FileWrit
       }
       const dir = dirname(path);
       if (input.create_dirs) {
-        await mkdir(await writeRootsOf(ctx), dir, { recursive: true });
+        await mkdir(await writeScopeOf(ctx), dir, { recursive: true });
       }
       // La clé du document, pour la carte (P12) — la même que celle posée
       // par l'intention, calculée par la même fonction. Un fichier de projet

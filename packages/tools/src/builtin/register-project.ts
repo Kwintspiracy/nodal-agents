@@ -32,7 +32,7 @@ import type { ToolDefinition } from '../types';
 import { textCard, failureText } from '../presenters';
 import {
   resolveWritePath,
-  writeRootsOf,
+  writeScopeOf,
   WorkspaceError,
   type WorkspaceErrorCode,
 } from './file-ops/workspace';
@@ -208,7 +208,7 @@ export const registerProjectTool: ToolDefinition<
     );
 
     try {
-      await mkdir(await writeRootsOf(ctx), abs, { recursive: true });
+      await mkdir(await writeScopeOf(ctx), abs, { recursive: true });
     } catch (err) {
       // Fail loud (invariant #4) : une ligne sans dossier serait un projet
       // fantôme, listé dans Spaces et vide sur le disque.
@@ -294,7 +294,7 @@ export const registerProjectTool: ToolDefinition<
       }
       if (!existedBefore) {
         try {
-          await rmdir(await writeRootsOf(ctx), abs);
+          await rmdir(await writeScopeOf(ctx), abs);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
           // `ENOTEMPTY` : quelque chose a été écrit dans le dossier entre-temps

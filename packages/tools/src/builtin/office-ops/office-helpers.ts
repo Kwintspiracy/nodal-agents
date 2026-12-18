@@ -21,7 +21,7 @@ import type { ToolContext } from '../../types';
 import {
   resolveAndCheckPath,
   resolveWritePath,
-  writeRootsOf,
+  writeScopeOf,
   workspaceRefusal,
   type WorkspaceErrorCode,
   WorkspaceError,
@@ -315,13 +315,13 @@ export async function writeWorkspaceBinary(
     // Atomic write: tempfile in same dir (same filesystem → rename is atomic)
     const dir = dirname(resolvedPath);
     const tmp = `${dir}/.${basename(resolvedPath)}.${randomBytes(6).toString('hex')}.tmp`;
-    const roots = await writeRootsOf(ctx);
+    const scope = await writeScopeOf(ctx);
     try {
-      await writeFile(roots, tmp, buffer);
-      await rename(roots, tmp, resolvedPath);
+      await writeFile(scope, tmp, buffer);
+      await rename(scope, tmp, resolvedPath);
     } catch (err) {
       // Best-effort cleanup of tempfile if rename failed
-      await unlink(roots, tmp).catch(() => undefined);
+      await unlink(scope, tmp).catch(() => undefined);
       throw err;
     }
     // The fingerprint of the bytes WRITTEN, like the file tools' atomic writer
