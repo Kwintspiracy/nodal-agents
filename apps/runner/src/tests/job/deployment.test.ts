@@ -207,6 +207,19 @@ describe('getDeploymentContext — the sandbox limits, read from the status the 
     ]);
   });
 
+  it('a probe that never ends: the turn still builds its context, at the deadline, with no sandbox limit', async () => {
+    const hanging = createSandbox(
+      {
+        probe: () => new Promise<SandboxStatus>(() => undefined),
+        openContainer: () => Promise.reject(new Error('not used')),
+      },
+      { log: () => undefined, deadlineMs: 100 },
+    );
+    const ctx = await deploymentOf(makeFakeDb(), undefined, hanging);
+    expect(ctx.sandboxLimits).toBeUndefined();
+    expect(await hanging.status()).toMatchObject({ code: 'SANDBOX_PROBE_TIMEOUT' });
+  });
+
   it('available with no limit, or unavailable: no sandbox limit in the context', async () => {
     for (const sandbox of [
       sandboxGiving({ state: 'available', backend: 'fake' }),

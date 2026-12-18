@@ -23,15 +23,21 @@ export type SandboxUnavailableCode =
   /** Le proxy réseau (côté hôte) n'est pas joignable depuis le conteneur. */
   | 'SANDBOX_PROXY_UNREACHABLE'
   /** Les ports de Nodal à refuser n'ont pas pu être déterminés (config absente). */
-  | 'SANDBOX_NODAL_PORTS_UNKNOWN';
+  | 'SANDBOX_NODAL_PORTS_UNKNOWN'
+  /**
+   * La sonde n'a pas fini à son échéance (`SANDBOX_PROBE_DEADLINE_MS`,
+   * status.ts) : un état rendu quand même, pour que rien n'attende une sonde
+   * figée (#1243).
+   */
+  | 'SANDBOX_PROBE_TIMEOUT';
 
 /**
- * Les FAIBLESSES qu'une sonde mesure sur cette machine (#1243) : jamais un
- * code d'indisponibilité. Déclarées dans `@nodal-agents/shared`
- * (`SANDBOX_WEAKNESS_CODES`), le seul endroit que le journal, les Réglages et
- * le bandeau lisent.
+ * Les codes de limite et les FAIBLESSES qu'une sonde mesure sur cette machine
+ * (#1243) : jamais un code d'indisponibilité. Déclarés dans
+ * `@nodal-agents/shared` (`SANDBOX_LIMITS`, table exhaustive), le seul endroit
+ * que le journal, les Réglages et le bandeau lisent.
  */
-export type { SandboxWeaknessCode } from '@nodal-agents/shared/sandbox-settings';
+export type { SandboxLimitCode, SandboxWeaknessCode } from '@nodal-agents/shared/sandbox-settings';
 
 /**
  * L'utilisateur a COUPÉ le bac à sable de l'espace (#876, Réglages → Safety →

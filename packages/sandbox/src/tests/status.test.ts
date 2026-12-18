@@ -2,8 +2,8 @@
 // fois, toujours avec un code et une raison quand il manque.
 
 import { describe, it, expect } from 'vitest';
-import { createSandbox, getSandboxStatus } from '../status';
-import type { SandboxBackend } from '../types';
+import { createSandbox, getSandboxStatus, SANDBOX_PROBE_DEADLINE_MS } from '../status';
+import type { SandboxBackend, SandboxStatus } from '../types';
 
 describe('createSandbox', () => {
   it('sans backend pour le système : indisponible, SANDBOX_NOT_IMPLEMENTED, la plateforme dans la raison', async () => {
@@ -89,6 +89,104 @@ describe('createSandbox', () => {
     const codes: string[] = [];
     await createSandbox(backend, { log: (code) => codes.push(code) }).status();
     expect(codes).toEqual(['SANDBOX_ACTIVE']);
+  });
+});
+
+describe('createSandbox — one end-to-end deadline, set where the state is made (#1243)', () => {
+  const never: SandboxBackend['openContainer'] = async () => {
+    throw new Error('not used');
+  };
+
+  it('a probe that never ends: SANDBOX_PROBE_TIMEOUT at the deadline; its late end is logged and changes nothing', async () => {
+    let finish: (s: SandboxStatus) => void = () => undefined;
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    const sandbox = createSandbox(
+      { probe: () => new Promise<SandboxStatus>((r) => (finish = r)), openContainer: never },
+      { log: (code, fields) => logged.push({ code, fields }), deadlineMs: 50, platform: 'win32' },
+    );
+    const timedOut = {
+      state: 'unavailable',
+      code: 'SANDBOX_PROBE_TIMEOUT',
+      reason: 'the sandbox probe did not finish within 0.05 s',
+    };
+    expect(await sandbox.status()).toEqual(timedOut);
+    finish({ state: 'available', backend: 'fake' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await sandbox.status()).toEqual(timedOut);
+    expect(logged).toEqual([
+      {
+        code: 'SANDBOX_UNAVAILABLE',
+        fields: { code: timedOut.code, reason: timedOut.reason, platform: 'win32' },
+      },
+      { code: 'SANDBOX_PROBE_LATE', fields: { state: 'available' } },
+    ]);
+  });
+
+  it('a probe that ends in time is not cut, and nothing is logged as late', async () => {
+    const logged: string[] = [];
+    const sandbox = createSandbox(
+      {
+        probe: () =>
+          new Promise((r) => setTimeout(() => r({ state: 'available', backend: 'fake' }), 10)),
+        openContainer: never,
+      },
+      { log: (code) => logged.push(code), deadlineMs: 2_000 },
+    );
+    expect(await sandbox.status()).toEqual({ state: 'available', backend: 'fake' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(logged).toEqual(['SANDBOX_ACTIVE']);
+  });
+
+  it('a probe that rejects: a named state, read again without probing again; never a kept rejection', async () => {
+    let probes = 0;
+    const sandbox = createSandbox(
+      {
+        probe: () => {
+          probes++;
+          return Promise.reject(new Error('boom'));
+        },
+        openContainer: never,
+      },
+      { log: () => undefined },
+    );
+    const named = {
+      state: 'unavailable',
+      code: 'SANDBOX_SELF_TEST_FAILED',
+      reason: 'the sandbox probe failed: boom',
+    };
+    await expect(sandbox.status()).resolves.toEqual(named);
+    await expect(sandbox.status()).resolves.toEqual(named);
+    expect(probes).toBe(1);
+  });
+
+  it('the default deadline is 30 s', () => {
+    expect(SANDBOX_PROBE_DEADLINE_MS).toBe(30_000);
+  });
+});
+
+describe('createSandbox — a limit code the table does not know is a weakness, and the log names it (#1243)', () => {
+  it('SANDBOX_WEAKENED carries it, with `unclassified`', async () => {
+    const limits = ['SANDBOX_SOMETHING_NEW: x', 'SANDBOX_NETWORK_LOCAL_OPEN: y'];
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    await createSandbox(
+      {
+        probe: async () => ({ state: 'available', backend: 'fake', limits }),
+        openContainer: async () => {
+          throw new Error('not used');
+        },
+      },
+      { log: (code, fields) => logged.push({ code, fields }) },
+    ).status();
+    expect(logged).toEqual([
+      { code: 'SANDBOX_ACTIVE', fields: { backend: 'fake', limits } },
+      {
+        code: 'SANDBOX_WEAKENED',
+        fields: {
+          weaknesses: ['SANDBOX_SOMETHING_NEW: x'],
+          unclassified: ['SANDBOX_SOMETHING_NEW'],
+        },
+      },
+    ]);
   });
 });
 

@@ -24,6 +24,7 @@ import {
   createSandbox,
   mxcBackend,
   noWorkspaceSandbox,
+  PROBE_MEASURES,
 } from '@nodal-agents/sandbox';
 import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
 import { bareMxcProxy, fakeMxcSdk } from '@nodal-agents/test-kit';
@@ -143,6 +144,59 @@ describe.runIf(process.platform === 'win32')(
           expect((request['filesystem'] as { readwritePaths: string[] }).readwritePaths).toContain(
             cwd,
           );
+        } finally {
+          await scope.close();
+          await proxy.close();
+          sdk.cleanup();
+        }
+      },
+      180_000,
+    );
+
+    // Relecture de #1249, passe 2 (P1) : une mesure qui LÈVE ne remonte jamais
+    // au `catch` de la sonde. Chaque mesure, remplacée par une version qui lève,
+    // rend sa limite `…_UNVERIFIED` ; le bac à sable reste disponible et la
+    // commande suivante est confinée.
+    it.each(PROBE_MEASURES.map((m, i) => [m.unverified, i] as const))(
+      'the measure behind %s throws: available with that limit, and the next command is confined',
+      async (code, i) => {
+        const sdk = fakeMxcSdk('run');
+        const proxy = await bareMxcProxy();
+        const measures = PROBE_MEASURES.map((m, j) =>
+          j === i ? { ...m, measure: () => Promise.reject(new Error('boom')) } : m,
+        );
+        const sandbox = createSandbox(
+          mxcBackend(
+            sdk.load,
+            'proxy',
+            process.execPath,
+            () => Promise.resolve(proxy),
+            sdk.sdkFrom,
+            measures,
+          ),
+          { log: () => undefined },
+        );
+        const scope = new JobProcessScope(`throws-${randomUUID()}`, sandbox);
+        try {
+          const status = await sandbox.status();
+          expect(status, JSON.stringify(status)).toMatchObject({
+            state: 'available',
+            backend: MXC_BACKEND_NAME,
+          });
+          const m = PROBE_MEASURES[i]!;
+          expect(status.state === 'available' && status.limits).toContain(
+            `${code}: the check that ${m.checks} did not run (boom)`,
+          );
+          const r = await runShellCommand({
+            target: { file: process.execPath, args: ['-e', "process.stdout.write('ran')"] },
+            cwd,
+            timeoutMs: 60_000,
+            env: buildChildEnv(process.env),
+            confinement: { writableRoots: [cwd], workspace: noWorkspaceSandbox },
+            scope,
+          });
+          expect(r.stdout).toBe('ran');
+          expect(r.confinement).toMatchObject({ kind: 'confined', backend: MXC_BACKEND_NAME });
         } finally {
           await scope.close();
           await proxy.close();

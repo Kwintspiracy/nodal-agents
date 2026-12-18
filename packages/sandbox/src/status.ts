@@ -12,7 +12,11 @@
 // transition D2 : bandeau + double confirmation du Yolo viennent avec
 // l'écran).
 
-import { isSandboxWeakness } from '@nodal-agents/shared/sandbox-settings';
+import {
+  isKnownSandboxLimit,
+  isSandboxWeakness,
+  sandboxLimitCode,
+} from '@nodal-agents/shared/sandbox-settings';
 import { mxcBackend } from './windows-mxc';
 import type { SandboxBackend, SandboxStatus } from './types';
 
@@ -35,21 +39,85 @@ const defaultLog: Log = (code, fields) => {
 };
 
 /**
+ * L'ÉCHÉANCE DE LA SONDE, de bout en bout (#1243). Chaque tour attend l'état
+ * du bac à sable pour construire son prompt (`getDeploymentContext`) et chaque
+ * commande pour choisir son régime : une sonde qui ne finit jamais figerait le
+ * processus entier. L'état est donc RENDU à l'échéance, quoi que fasse la
+ * sonde.
+ *
+ * 30 s : au-dessus de la somme des délais que la sonde MXC borne elle-même
+ * (l'épreuve d'internet 5 s, la jonction du proxy 5 s, le démarrage de
+ * l'écouteur 10 s, la connexion vers lui 1,5 s : 21,5 s), plus l'ouverture du
+ * premier conteneur (la sonde entière, mesurée à froid : 4,35 s). Une sonde
+ * qui finit sur ses propres délais n'est jamais coupée ; seule une sonde
+ * figée (le courtier, le canal de l'hôte, une fermeture qui ne rend pas)
+ * atteint l'échéance.
+ */
+export const SANDBOX_PROBE_DEADLINE_MS = 30_000;
+
+/**
  * Construit un bac à sable autour d'un backend. Exporté pour les tests (un
  * backend indisponible, un backend qui refuse de démarrer) ; le reste du
  * dépôt passe par `defaultSandbox()`.
+ *
+ * L'état est TOUJOURS un état nommé, jamais une promesse rejetée ni pendante :
+ *   - une sonde qui lève : `unavailable`, `SANDBOX_SELF_TEST_FAILED`, avec ce
+ *     qu'elle a levé ;
+ *   - une sonde qui n'a pas fini à l'échéance : `unavailable`,
+ *     `SANDBOX_PROBE_TIMEOUT`. Ce qu'elle fait ensuite (son ménage compris)
+ *     continue en fond sans retenir l'état, et sa fin tardive est journalisée
+ *     (`SANDBOX_PROBE_LATE`) : l'état du processus ne change plus, un
+ *     redémarrage de Nodal le remesure.
  */
 export function createSandbox(
   backend: SandboxBackend | null,
-  opts: { platform?: NodeJS.Platform; log?: Log } = {},
+  opts: { platform?: NodeJS.Platform; log?: Log; deadlineMs?: number } = {},
 ): Sandbox {
   const log = opts.log ?? defaultLog;
   const platform = opts.platform ?? process.platform;
+  const deadlineMs = opts.deadlineMs ?? SANDBOX_PROBE_DEADLINE_MS;
   let cached: Promise<SandboxStatus> | undefined;
+  const probed = (probe: () => Promise<SandboxStatus>): Promise<SandboxStatus> => {
+    let settled = false;
+    const outcome = probe().then(
+      (s): SandboxStatus => s,
+      (e: unknown): SandboxStatus => ({
+        state: 'unavailable',
+        code: 'SANDBOX_SELF_TEST_FAILED',
+        reason: `the sandbox probe failed: ${e instanceof Error ? e.message : String(e)}`,
+      }),
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<SandboxStatus>((resolve) => {
+      timer = setTimeout(
+        () =>
+          resolve({
+            state: 'unavailable',
+            code: 'SANDBOX_PROBE_TIMEOUT',
+            reason: `the sandbox probe did not finish within ${deadlineMs / 1000} s`,
+          }),
+        deadlineMs,
+      );
+      timer.unref?.();
+    });
+    void outcome.then((late) => {
+      clearTimeout(timer);
+      if (settled) {
+        log('SANDBOX_PROBE_LATE', {
+          state: late.state,
+          ...(late.state === 'unavailable' ? { code: late.code, reason: late.reason } : {}),
+        });
+      }
+    });
+    return Promise.race([outcome, deadline]).then((s) => {
+      settled = true;
+      return s;
+    });
+  };
   const status = (): Promise<SandboxStatus> =>
     (cached ??= (async (): Promise<SandboxStatus> => {
       const s: SandboxStatus = backend
-        ? await backend.probe()
+        ? await probed(() => backend.probe())
         : {
             state: 'unavailable',
             code: 'SANDBOX_NOT_IMPLEMENTED',
@@ -58,10 +126,20 @@ export function createSandbox(
       if (s.state === 'available') {
         log('SANDBOX_ACTIVE', { backend: s.backend, ...(s.limits ? { limits: s.limits } : {}) });
         // Une FAIBLESSE (une frontière affaiblie ou non vérifiée sur cette
-        // machine, `SANDBOX_WEAKNESS_CODES`) a sa ligne à elle : le bac à sable
-        // reste actif, et le propriétaire doit la voir (#1243).
+        // machine, `SANDBOX_LIMITS` de @nodal-agents/shared) a sa ligne à
+        // elle : le bac à sable reste actif, et le propriétaire doit la voir
+        // (#1243). Un code que la table ne connaît pas en est une, et la ligne
+        // le nomme.
         const weaknesses = (s.limits ?? []).filter(isSandboxWeakness);
-        if (weaknesses.length > 0) log('SANDBOX_WEAKENED', { weaknesses });
+        const unclassified = (s.limits ?? [])
+          .map(sandboxLimitCode)
+          .filter((code) => !isKnownSandboxLimit(code));
+        if (weaknesses.length > 0) {
+          log('SANDBOX_WEAKENED', {
+            weaknesses,
+            ...(unclassified.length > 0 ? { unclassified } : {}),
+          });
+        }
       } else {
         log('SANDBOX_UNAVAILABLE', { code: s.code, reason: s.reason, platform });
       }
@@ -75,6 +153,17 @@ let processSandbox: Sandbox | undefined;
 /** Le bac à sable de CE processus — un seul, sondé une fois. */
 export function defaultSandbox(): Sandbox {
   return (processSandbox ??= createSandbox(platformBackend(process.platform)));
+}
+
+/**
+ * Tests seulement : le bac à sable de CE processus (`undefined` = celui du
+ * système, sondé à la première demande). Le harnais d'une suite qui n'a pas
+ * le bac à sable pour sujet le règle UNE fois sur un état déjà réglé (voir
+ * apps/runner/src/tests/setup-process-sandbox.ts) ; un fichier dont c'est le
+ * sujet le remet à `undefined`.
+ */
+export function _setProcessSandboxForTests(sandbox: Sandbox | undefined): void {
+  processSandbox = sandbox;
 }
 
 /**

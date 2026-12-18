@@ -157,6 +157,69 @@ describe('runShellCommand — bac à sable indisponible @cap:executer-une-comman
   });
 });
 
+describe('runShellCommand — a probe that never ends or that throws: a NAMED state, never a pending or rejected promise (#1243) @cap:executer-une-commande/moteur', () => {
+  it('a probe that never ends: at the deadline the state is SANDBOX_PROBE_TIMEOUT, the command runs unconfined with that code, and the log says it', async () => {
+    const { codes, log } = logs();
+    const backend: SandboxBackend = {
+      probe: () => new Promise<never>(() => undefined),
+      openContainer: async () => {
+        throw new Error('never called when unavailable');
+      },
+    };
+    const scope = scopeWith('probe-hangs', createSandbox(backend, { log, deadlineMs: 100 }));
+    const r = await runShellCommand({
+      target: { file: node, args: ['-e', "process.stdout.write('ran')"] },
+      cwd: dir,
+      timeoutMs: 20_000,
+      env,
+      confinement: { writableRoots: [dir], workspace: noWorkspaceSandbox },
+      scope,
+    });
+    expect(r.stdout).toBe('ran');
+    expect(r.confinement).toEqual({ kind: 'unconfined', code: 'SANDBOX_PROBE_TIMEOUT' });
+    expect(await scope.sandbox.status()).toEqual({
+      state: 'unavailable',
+      code: 'SANDBOX_PROBE_TIMEOUT',
+      reason: 'the sandbox probe did not finish within 0.1 s',
+    });
+    expect(codes).toEqual(['SANDBOX_UNAVAILABLE']);
+  });
+
+  it('a probe that throws: the state is SANDBOX_SELF_TEST_FAILED with what it threw, every later read too; the command runs unconfined', async () => {
+    const { codes, log } = logs();
+    let probes = 0;
+    const backend: SandboxBackend = {
+      probe: () => {
+        probes++;
+        return Promise.reject(new Error('container close failed'));
+      },
+      openContainer: async () => {
+        throw new Error('never called when unavailable');
+      },
+    };
+    const scope = scopeWith('probe-throws', createSandbox(backend, { log }));
+    const r = await runShellCommand({
+      target: { file: node, args: ['-e', "process.stdout.write('ran')"] },
+      cwd: dir,
+      timeoutMs: 20_000,
+      env,
+      confinement: { writableRoots: [dir], workspace: noWorkspaceSandbox },
+      scope,
+    });
+    expect(r.stdout).toBe('ran');
+    expect(r.confinement).toEqual({ kind: 'unconfined', code: 'SANDBOX_SELF_TEST_FAILED' });
+    const named = {
+      state: 'unavailable',
+      code: 'SANDBOX_SELF_TEST_FAILED',
+      reason: 'the sandbox probe failed: container close failed',
+    };
+    await expect(scope.sandbox.status()).resolves.toEqual(named);
+    await expect(scope.sandbox.status()).resolves.toEqual(named);
+    expect(probes).toBe(1);
+    expect(codes).toEqual(['SANDBOX_UNAVAILABLE']);
+  });
+});
+
 describe('runShellCommand — bac à sable disponible qui ne démarre pas @cap:executer-une-commande/moteur', () => {
   it('la commande est REFUSÉE avec la raison du backend, et ne tourne pas sans lui', async () => {
     const opened: (readonly string[])[] = [];

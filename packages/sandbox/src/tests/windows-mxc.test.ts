@@ -24,6 +24,9 @@ import {
   EGRESS_PROBE_TARGET,
   hostIngressCheck,
   INGRESS_WAIT_MS,
+  PROBE_MEASURES,
+  runProbeMeasure,
+  type ProbeMeasureContext,
   mxcBackend,
   MXC_BACKEND_NAME,
   MXC_SDK_FROM,
@@ -165,12 +168,6 @@ describe('directEgressCheck — a direct connection to the internet is refused b
       );
     },
   );
-
-  it('a check that could not run at all: the limit SANDBOX_EGRESS_UNVERIFIED, with what failed', async () => {
-    expect(await directEgressCheck(() => Promise.reject(new Error('host channel closed')))).toBe(
-      `SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not run (host channel closed)`,
-    );
-  });
 
   it('the real command, run on this machine with no filter: the connection leaves, SANDBOX_EGRESS_OPEN', async () => {
     const limit = await directEgressCheck(runUnconfined);
@@ -394,9 +391,57 @@ describe('hostIngressCheck — can a program on this machine (a browser) reach a
     expect(await hostIngressCheck(() => Promise.resolve(saysPort(null, 'EACCES')))).toBe(
       'SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container did not measure it (the listener in the container did not start: exit 7: EACCES)',
     );
-    expect(await hostIngressCheck(() => Promise.reject(new Error('host channel closed')))).toBe(
-      'SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container did not run (host channel closed)',
-    );
+  });
+});
+
+describe('runProbeMeasure — a measure that THROWS is its `…_UNVERIFIED` limit, never an exception that turns the sandbox off (tous systèmes) @cap:executer-une-commande/moteur', () => {
+  const throwing: ProbeMeasureContext = {
+    run: () => Promise.reject(new Error('host channel closed')),
+    start: () => Promise.reject(new Error('host channel closed')),
+  };
+
+  it.each(PROBE_MEASURES.map((m) => [m.unverified, m] as const))(
+    '%s: the measure itself throws',
+    async (code, m) => {
+      expect(
+        await runProbeMeasure({ ...m, measure: () => Promise.reject(new Error('boom')) }, throwing),
+      ).toEqual([`${code}: the check that ${m.checks} did not run (boom)`]);
+    },
+  );
+
+  it('the real measures, on a host channel that throws, a malformed database address: each says what it could not do', async () => {
+    const saved = process.env['DATABASE_URL'];
+    process.env['DATABASE_URL'] = 'postgres://u:%@127.0.0.1/db';
+    try {
+      const [egress, secrets, database, ingress] = await Promise.all(
+        PROBE_MEASURES.map((m) => runProbeMeasure(m, throwing)),
+      );
+      expect(egress).toEqual([
+        'SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not run (host channel closed)',
+      ]);
+      // Every secret file that exists is read, and each read throws: unmeasured, named.
+      expect((secrets ?? []).every((l) => l.startsWith('SANDBOX_NODAL_SECRETS_UNVERIFIED: '))).toBe(
+        true,
+      );
+      expect(database).toEqual([
+        "SANDBOX_DATABASE_PASSWORD_UNVERIFIED: the check that Nodal's database is not on the password it was installed with did not run (URI malformed)",
+      ]);
+      expect(ingress).toEqual([
+        'SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container did not run (host channel closed)',
+      ]);
+    } finally {
+      if (saved === undefined) delete process.env['DATABASE_URL'];
+      else process.env['DATABASE_URL'] = saved;
+    }
+  });
+
+  it('the measures cover the four checks, in their order', () => {
+    expect(PROBE_MEASURES.map((m) => m.unverified)).toEqual([
+      'SANDBOX_EGRESS_UNVERIFIED',
+      'SANDBOX_NODAL_SECRETS_UNVERIFIED',
+      'SANDBOX_DATABASE_PASSWORD_UNVERIFIED',
+      'SANDBOX_NETWORK_SERVER_UNVERIFIED',
+    ]);
   });
 });
 

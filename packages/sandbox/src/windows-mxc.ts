@@ -47,6 +47,11 @@ import type * as MxcSdk from '@microsoft/mxc-sdk/v1';
 import type { ContainerRequest } from '@microsoft/mxc-sdk/v1';
 import { MASTER_KEY_FILE, nodalHomeEntry, nodalHomePath } from '@nodal-agents/shared/nodal-home';
 import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
+import {
+  isSandboxWeakness,
+  sandboxLimit,
+  type SandboxLimitCode,
+} from '@nodal-agents/shared/sandbox-settings';
 import { sandboxDeniedPaths, nodalDeniedEndpoints, NodalPortsUnknown } from './policy';
 import { startNodalProxy, type NodalProxy } from './proxy';
 import { ensureJobHostScript, sandboxHostDir } from './job-host';
@@ -115,13 +120,19 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
  *     n'est dite que là où l'entrée est refusée. Aucune version de Windows
  *     n'est nommée dans le code : seulement ce qui est mesuré.
  */
-const LOCAL_OPEN_LIMIT =
-  "SANDBOX_NETWORK_LOCAL_OPEN: a confined command reaches every service that listens on this machine, over any protocol: local tools (ComfyUI, Ollama), databases, and Nodal's own ports, which serve a caller without Nodal's key nothing but a device pairing request, held until the owner confirms it";
-const INTERNET_LIMIT =
-  'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: a confined command reaches the internet only over HTTP and HTTPS, through the sandbox proxy named in HTTPS_PROXY and HTTP_PROXY; a client that ignores those variables must be given the proxy explicitly (for example Windows PowerShell 5.1: -Proxy $env:HTTPS_PROXY), and any other direct connection (ssh, raw TCP, UDP) is refused';
+const LOCAL_OPEN_LIMIT = sandboxLimit(
+  'SANDBOX_NETWORK_LOCAL_OPEN',
+  "a confined command reaches every service that listens on this machine, over any protocol: local tools (ComfyUI, Ollama), databases, and Nodal's own ports, which serve a caller without Nodal's key nothing but a device pairing request, held until the owner confirms it",
+);
+const INTERNET_LIMIT = sandboxLimit(
+  'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
+  'a confined command reaches the internet only over HTTP and HTTPS, through the sandbox proxy named in HTTPS_PROXY and HTTP_PROXY; a client that ignores those variables must be given the proxy explicitly (for example Windows PowerShell 5.1: -Proxy $env:HTTPS_PROXY), and any other direct connection (ssh, raw TCP, UDP) is refused',
+);
 /** La limite du refus du dossier de données (policy.ts, `sandboxDeniedPaths`). */
-const DATA_DIR_LIMIT =
-  "SANDBOX_DATA_DIR_NEW_CHILD: Nodal's data folder is refused child by child, computed when a container opens; a child created while a container runs is refused only at the next open, and the names of the folder's children are visible (their contents are not)";
+const DATA_DIR_LIMIT = sandboxLimit(
+  'SANDBOX_DATA_DIR_NEW_CHILD',
+  "Nodal's data folder is refused child by child, computed when a container opens; a child created while a container runs is refused only at the next open, and the names of the folder's children are visible (their contents are not)",
+);
 
 /** La configuration réseau MXC d'un régime, et l'env à ajouter aux commandes. */
 interface NetworkSetup {
@@ -324,27 +335,29 @@ function thrownText(e: unknown): string {
  * Rend `null` quand le filtre a refusé ; la limite `SANDBOX_EGRESS_OPEN` quand
  * la connexion est sortie (établie, refusée par l'autre bout, ou partie sans
  * réponse) ; la limite `SANDBOX_EGRESS_UNVERIFIED` quand l'épreuve n'a rien
- * mesuré (pas de route, une machine hors ligne au démarrage comprise, ou une
- * épreuve plantée) : rien n'est supposé fermé sans l'avoir vu.
+ * mesuré (pas de route, une machine hors ligne au démarrage comprise) : rien
+ * n'est supposé fermé sans l'avoir vu. Une épreuve qui LÈVE est dite par
+ * l'enrobage commun des mesures (`runProbeMeasure`).
  */
 export async function directEgressCheck(
   run: (command: string) => Promise<ProbeRun>,
 ): Promise<string | null> {
   const { host, port } = EGRESS_PROBE_TARGET;
-  let attempt: ProbeRun;
-  try {
-    attempt = await run(connectCommand(host, port));
-  } catch (e) {
-    return `SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not run (${thrownText(e)})`;
-  }
+  const attempt = await run(connectCommand(host, port));
   if (failedWith(attempt, ['EACCES'])) return null;
   const left =
     (attempt.end.kind === 'exit' && (attempt.end.exitCode === 0 || attempt.end.exitCode === 8)) ||
     failedWith(attempt, ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT']);
   if (left) {
-    return `SANDBOX_EGRESS_OPEN: a direct connection from the container to an internet address (${host}:${port}) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy (the container's connect: ${observedOutcome(attempt)})`;
+    return sandboxLimit(
+      'SANDBOX_EGRESS_OPEN',
+      `a direct connection from the container to an internet address (${host}:${port}) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy (the container's connect: ${observedOutcome(attempt)})`,
+    );
   }
-  return `SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not measure the filter (the container's connect to ${host}:${port}: ${observedOutcome(attempt)})`;
+  return sandboxLimit(
+    'SANDBOX_EGRESS_UNVERIFIED',
+    `the check that ${EGRESS_CHECKS} did not measure the filter (the container's connect to ${host}:${port}: ${observedOutcome(attempt)})`,
+  );
 }
 
 /**
@@ -391,12 +404,18 @@ export async function secretFilesCheck(
   const limits: string[] = [];
   if (read.length > 0) {
     limits.push(
-      `SANDBOX_NODAL_SECRETS_READABLE: a command in the container read ${read.join(' and ')}, ${read.length === 1 ? 'which holds' : 'which hold'} what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
+      sandboxLimit(
+        'SANDBOX_NODAL_SECRETS_READABLE',
+        `a command in the container read ${read.join(' and ')}, ${read.length === 1 ? 'which holds' : 'which hold'} what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
+      ),
     );
   }
   if (unmeasured.length > 0) {
     limits.push(
-      `SANDBOX_NODAL_SECRETS_UNVERIFIED: the check that Nodal's secret files are unreadable from the container did not measure the refusal (${unmeasured.join('; ')})`,
+      sandboxLimit(
+        'SANDBOX_NODAL_SECRETS_UNVERIFIED',
+        `the check that ${SECRETS_CHECKS} did not measure the refusal (${unmeasured.join('; ')})`,
+      ),
     );
   }
   return limits;
@@ -435,8 +454,13 @@ export function databasePasswordCheck(databaseUrl: string | undefined): string |
   }
   if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') return null;
   if (!isLoopbackHost(u.hostname)) return null;
+  // Un mot de passe mal encodé fait LEVER ce décodage : l'enrobage commun
+  // (`runProbeMeasure`) le dit `SANDBOX_DATABASE_PASSWORD_UNVERIFIED`.
   if (decodeURIComponent(u.password) !== LEGACY_PG_PASSWORD) return null;
-  return `SANDBOX_DATABASE_PASSWORD_KNOWN: Nodal's database on this machine (${u.host}) still uses the password it was installed with; restart Nodal to change it`;
+  return sandboxLimit(
+    'SANDBOX_DATABASE_PASSWORD_KNOWN',
+    `Nodal's database on this machine (${u.host}) still uses the password it was installed with; restart Nodal to change it`,
+  );
 }
 
 /** Le délai d'une connexion de la machine vers l'écouteur de l'épreuve : une connexion locale qui passe s'établit en millisecondes. */
@@ -561,14 +585,10 @@ export async function hostIngressCheck(
   start: (command: string) => Promise<StartedProcess>,
 ): Promise<string | null> {
   const unverified = (what: string): string =>
-    `SANDBOX_NETWORK_SERVER_UNVERIFIED: the check that a program on this machine reaches a server started in the container ${what}`;
+    sandboxLimit('SANDBOX_NETWORK_SERVER_UNVERIFIED', `the check that ${INGRESS_CHECKS} ${what}`);
   const nonce = randomBytes(12).toString('hex');
-  let listener: StartedProcess;
-  try {
-    listener = await start(listenerCommand(nonce));
-  } catch (e) {
-    return unverified(`did not run (${thrownText(e)})`);
-  }
+  // Un démarrage qui lève est dit par l'enrobage commun (`runProbeMeasure`).
+  const listener = await start(listenerCommand(nonce));
   try {
     const port = await listenerPort(listener);
     if (typeof port === 'string') {
@@ -579,9 +599,84 @@ export async function hostIngressCheck(
     const seen = await connectFromHost(port, nonce);
     if (seen.kind === 'reached') return null;
     if (seen.kind === 'other') return unverified(`did not measure it (${seen.seen})`);
-    return `SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job, not from outside its container: a connection from this machine to a listener in the container got ${seen.seen}, so a browser on this computer cannot open it`;
+    return sandboxLimit(
+      'SANDBOX_NETWORK_SERVER_SAME_JOB',
+      `a server a confined command starts is reached by the later commands of the same job, not from outside its container: a connection from this machine to a listener in the container got ${seen.seen}, so a browser on this computer cannot open it`,
+    );
   } finally {
     listener.kill();
+  }
+}
+
+const EGRESS_CHECKS = 'the container cannot reach the internet directly';
+const SECRETS_CHECKS = "Nodal's secret files are unreadable from the container";
+const DATABASE_CHECKS = "Nodal's database is not on the password it was installed with";
+const INGRESS_CHECKS = 'a program on this machine reaches a server started in the container';
+
+/** Ce qu'une mesure de la sonde reçoit : le conteneur de la sonde, déjà ouvert et joignant le proxy. */
+export interface ProbeMeasureContext {
+  /** Lance une commande d'épreuve et attend sa fin. */
+  run(command: string): Promise<ProbeRun>;
+  /** Démarre une commande d'épreuve qui reste vivante (un écouteur). */
+  start(command: string): Promise<StartedProcess>;
+}
+
+/**
+ * UNE MESURE NON ESSENTIELLE de la sonde (#1243) : elle ne décide jamais si le
+ * conteneur peut travailler (cela, c'est le démarrage et le proxy), seulement
+ * une limite à dire. `unverified` est la limite qu'elle rend quand elle n'a pas
+ * pu se faire, et `checks` ce qu'elle vérifie, dans la phrase « the check
+ * that … did not run ».
+ */
+export interface ProbeMeasure {
+  readonly unverified: SandboxLimitCode;
+  readonly checks: string;
+  measure(ctx: ProbeMeasureContext): Promise<readonly string[]>;
+}
+
+const oneOrNone = (limit: string | null): readonly string[] => (limit ? [limit] : []);
+
+/** Les mesures de la sonde en régime proxy, dans l'ordre où elles tournent. */
+export const PROBE_MEASURES: readonly ProbeMeasure[] = [
+  {
+    unverified: 'SANDBOX_EGRESS_UNVERIFIED',
+    checks: EGRESS_CHECKS,
+    measure: async (c) => oneOrNone(await directEgressCheck(c.run)),
+  },
+  {
+    unverified: 'SANDBOX_NODAL_SECRETS_UNVERIFIED',
+    checks: SECRETS_CHECKS,
+    measure: (c) => secretFilesCheck(c.run, nodalSecretFiles()),
+  },
+  {
+    unverified: 'SANDBOX_DATABASE_PASSWORD_UNVERIFIED',
+    checks: DATABASE_CHECKS,
+    measure: () => Promise.resolve(oneOrNone(databasePasswordCheck(process.env['DATABASE_URL']))),
+  },
+  {
+    unverified: 'SANDBOX_NETWORK_SERVER_UNVERIFIED',
+    checks: INGRESS_CHECKS,
+    measure: async (c) => oneOrNone(await hostIngressCheck(c.start)),
+  },
+];
+
+/**
+ * L'ENROBAGE COMMUN des mesures (#1243) : une mesure qui LÈVE rend sa limite
+ * `…_UNVERIFIED` avec ce qu'elle a levé, et jamais une exception qui
+ * remonterait au `catch` de la sonde et éteindrait le bac à sable (une
+ * commande tournerait alors SANS confinement). La règle tient par
+ * construction : la sonde ne lance ses mesures que par ici.
+ */
+export async function runProbeMeasure(
+  m: ProbeMeasure,
+  ctx: ProbeMeasureContext,
+): Promise<readonly string[]> {
+  try {
+    return await m.measure(ctx);
+  } catch (e) {
+    return [
+      sandboxLimit(m.unverified, `the check that ${m.checks} did not run (${thrownText(e)})`),
+    ];
   }
 }
 
@@ -617,6 +712,12 @@ export function mxcBackend(
    * réellement envoyée et faire répondre la machine ce qu'il veut.
    */
   sdkFrom: string = MXC_SDK_FROM,
+  /**
+   * Les mesures non essentielles du régime `proxy` (`PROBE_MEASURES`). Un test
+   * en remplace une par une version qui lève, pour prouver que l'enrobage
+   * commun la rend `…_UNVERIFIED` sans éteindre le bac à sable.
+   */
+  measures: readonly ProbeMeasure[] = PROBE_MEASURES,
 ): SandboxBackend {
   let mod: Promise<MxcModule> | undefined;
   const sdk = (): Promise<MxcModule> => (mod ??= load());
@@ -732,8 +833,10 @@ export function mxcBackend(
       env[name] = process.env[name];
     }
     let container: JobContainer | null = null;
+    // Ce que les mesures rendent, rangé par la table de @nodal-agents/shared :
+    // les faiblesses de cette machine, et les limites de fonctionnement
+    // mesurées (le serveur du conteneur).
     const weaknesses: string[] = [];
-    // Les limites de fonctionnement que la sonde MESURE (le serveur du conteneur).
     const operation: string[] = [];
     try {
       container = await openContainer([], env);
@@ -756,7 +859,8 @@ export function mxcBackend(
       //       (databasePasswordCheck, sans conteneur) ;
       //   (e) un serveur lancé dans le conteneur se joint, ou non, de la
       //       machine (hostIngressCheck).
-      // (b) à (e) ne rendent jamais le bac à sable indisponible : une
+      // (b) à (e) sont les `measures`, lancées par `runProbeMeasure` : aucune
+      // ne rend le bac à sable indisponible, pas même en levant. Une
       // faiblesse, ou ce que la machine fait d'un serveur, est une limite
       // nommée, le reste du confinement tient.
       if (networkPolicy === 'proxy') {
@@ -771,20 +875,20 @@ export function mxcBackend(
             reason: `the sandbox proxy at ${url.href} is not reachable from the container on this Windows build (the container's connect: ${observedOutcome(reach)})`,
           };
         }
-        const egress = await directEgressCheck(run);
-        const secrets = await secretFilesCheck(run, nodalSecretFiles());
-        const database = databasePasswordCheck(process.env['DATABASE_URL']);
-        weaknesses.push(...(egress ? [egress] : []), ...secrets, ...(database ? [database] : []));
-        // (e) un serveur du conteneur se joint-il de la machine ? Mesuré,
-        // jamais supposé : la réponse dépend de la version de Windows.
-        const server = await hostIngressCheck((command) =>
-          box.start({
-            target: { command },
-            cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
-            env,
-          }),
-        );
-        if (server) operation.push(server);
+        const ctx: ProbeMeasureContext = {
+          run,
+          start: (command) =>
+            box.start({
+              target: { command },
+              cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
+              env,
+            }),
+        };
+        for (const m of measures) {
+          for (const limit of await runProbeMeasure(m, ctx)) {
+            (isSandboxWeakness(limit) ? weaknesses : operation).push(limit);
+          }
+        }
       }
     } catch (e) {
       if (e instanceof SandboxStartError) {
@@ -796,7 +900,15 @@ export function mxcBackend(
       }
       return { state: 'unavailable', code: 'SANDBOX_SELF_TEST_FAILED', reason: messageOf(e) };
     } finally {
-      await container?.close();
+      // Le ménage ne retient pas l'état : un conteneur dont la fermeture ne
+      // rend pas ne fige pas la sonde (son échéance, status.ts, dit le reste).
+      // Une fermeture qui échoue se journalise, jamais en silence.
+      const box = container;
+      if (box) {
+        void box.close().catch((e: unknown) => {
+          console.warn('[sandbox] SANDBOX_PROBE_CLEANUP_FAILED', { reason: messageOf(e) });
+        });
+      }
     }
     return {
       state: 'available',

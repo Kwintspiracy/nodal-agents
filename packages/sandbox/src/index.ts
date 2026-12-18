@@ -52,11 +52,19 @@ export {
   type SandboxBackend,
   type SandboxStatus,
   type SandboxUnavailableCode,
+  type SandboxLimitCode,
   type SandboxWeaknessCode,
   type StartedProcess,
   SandboxStartError,
 } from './types';
-export { type Sandbox, createSandbox, defaultSandbox, getSandboxStatus } from './status';
+export {
+  type Sandbox,
+  createSandbox,
+  defaultSandbox,
+  getSandboxStatus,
+  SANDBOX_PROBE_DEADLINE_MS,
+  _setProcessSandboxForTests,
+} from './status';
 export {
   JobProcessScope,
   type OwnedProcessOptions,
@@ -109,6 +117,8 @@ export {
   type NetworkPolicy,
   MXC_BACKEND_NAME,
   mxcBackend,
+  PROBE_MEASURES,
+  type ProbeMeasure,
 } from './windows-mxc';
 // Les programmes que Nodal lance lui-même (git) sur un dossier qu'une commande
 // confinée peut écrire : dans le bac à sable, sans réseau (#628, audit P1-2).

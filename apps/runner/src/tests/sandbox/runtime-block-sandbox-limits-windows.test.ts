@@ -12,12 +12,13 @@
 // model receives.
 //
 // The fake SDK's job host runs commands through cmd.exe: Windows only. The CI
-// runs it in the `sandbox-windows` job.
+// runs it in the `sandbox-windows` job. The case of a probe that never ends
+// needs no MXC and runs on every system.
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
 import { generateText } from 'ai';
-import { createSandbox, jobProcessScope, mxcBackend } from '@nodal-agents/sandbox';
+import { createSandbox, jobProcessScope, mxcBackend, type Sandbox } from '@nodal-agents/sandbox';
 import { bareMxcProxy, fakeMxcSdk } from '@nodal-agents/test-kit';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
@@ -168,41 +169,8 @@ async function systemPromptOn(machine: { ingressRefused: boolean }): Promise<{
       { log: () => undefined },
     );
     const status = await sandbox.status();
-    const [job] = await db
-      .insert(agentJobs)
-      .values({
-        entityId: seed.entityId,
-        agentId: seed.agentId,
-        channel: 'api',
-        task: 'say done',
-        status: 'pending',
-        messages: [],
-        chainCount: 0,
-      })
-      .returning();
-    if (!job) throw new Error('no job');
-    jobProcessScope(job.id, sandbox);
-    const systems: string[] = [];
-    const client = recordingClient(systems);
-    setActiveLlmClient(client);
-    const registry = createToolRegistry();
-    registerBuiltins(registry);
-    const result = await executeJob(
-      job.id as JobId,
-      {
-        db: db as RunnerDeps['db'],
-        llmClient: client,
-        embeddingClient: createEmbeddingClient({ provider: 'keyword' }),
-        registry,
-        authProvider: new LocalTrustProvider(),
-        close: async () => {},
-      },
-      testEnv,
-    );
-    expect(result.status).toBe('completed');
-    expect(systems.length).toBeGreaterThan(0);
     return {
-      system: systems[0]!,
+      system: await systemPromptWith(sandbox),
       limits:
         status.state === 'available' ? (status.limits ?? []).map((l) => l.split(':')[0]!) : [],
     };
@@ -211,6 +179,67 @@ async function systemPromptOn(machine: { ingressRefused: boolean }): Promise<{
     sdk.cleanup();
   }
 }
+
+/** Runs one job through `executeJob` with this sandbox as its scope's, and returns the system prompt the model received. */
+async function systemPromptWith(sandbox: Sandbox): Promise<string> {
+  const [job] = await db
+    .insert(agentJobs)
+    .values({
+      entityId: seed.entityId,
+      agentId: seed.agentId,
+      channel: 'api',
+      task: 'say done',
+      status: 'pending',
+      messages: [],
+      chainCount: 0,
+    })
+    .returning();
+  if (!job) throw new Error('no job');
+  jobProcessScope(job.id, sandbox);
+  const systems: string[] = [];
+  const client = recordingClient(systems);
+  setActiveLlmClient(client);
+  const registry = createToolRegistry();
+  registerBuiltins(registry);
+  const result = await executeJob(
+    job.id as JobId,
+    {
+      db: db as RunnerDeps['db'],
+      llmClient: client,
+      embeddingClient: createEmbeddingClient({ provider: 'keyword' }),
+      registry,
+      authProvider: new LocalTrustProvider(),
+      close: async () => {},
+    },
+    testEnv,
+  );
+  expect(result.status).toBe('completed');
+  expect(systems.length).toBeGreaterThan(0);
+  return systems[0]!;
+}
+
+// Review of #1249, pass 2 (P1): every turn awaits the sandbox status to build
+// its prompt. A probe that never ends must not hold the turn: the state is
+// made at the deadline (`createSandbox`), and the job runs. No MXC here: all
+// systems.
+describe('a probe that never ends does not hold a turn: the state is made at the deadline, and the model receives its request (#1243) @cap:executer-une-commande/moteur', () => {
+  it('the job completes, its system prompt is built, without the sandbox clause of a confining machine', async () => {
+    const hanging = createSandbox(
+      {
+        probe: () => new Promise<never>(() => undefined),
+        openContainer: () => Promise.reject(new Error('not used')),
+      },
+      { log: () => undefined, deadlineMs: 200 },
+    );
+    const system = await systemPromptWith(hanging);
+    expect(await hanging.status()).toMatchObject({
+      state: 'unavailable',
+      code: 'SANDBOX_PROBE_TIMEOUT',
+    });
+    expect(system).toContain('## Runtime');
+    expect(system).not.toContain('a server it starts');
+  }, 60_000);
+});
 
 describe.runIf(process.platform === 'win32')(
   'the Runtime block says the server limit only where the probe measured it, in the request the model receives (#1243) @cap:executer-une-commande/moteur',
