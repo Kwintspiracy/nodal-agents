@@ -46,6 +46,20 @@ describe('createFileExclusive @cap:travailler-sur-des-fichiers/moteur', () => {
     expect(await readdir(dir)).toEqual(['c.txt']);
   });
 
+  it('refuses a name already taken before writing anything: the content is never staged next to it', async () => {
+    await writeFile(join(dir, 'pris.txt'), 'à moi');
+    const staged: string[] = [];
+    const code = codeOf(() =>
+      createFileExclusive(join(dir, 'pris.txt'), 'secret', (path) => {
+        staged.push(path);
+        throw new Error('the writer was called');
+      }),
+    );
+    expect(code).toBe('EEXIST');
+    expect(staged).toEqual([]);
+    expect(await readdir(dir)).toEqual(['pris.txt']);
+  });
+
   it('refuses an existing folder with EEXIST', async () => {
     await mkdir(join(dir, 'd'));
     expect(codeOf(() => createFileExclusive(join(dir, 'd'), 'x'))).toBe('EEXIST');

@@ -91,6 +91,16 @@ export function createFileExclusive(
   data: string | Uint8Array,
   writeStaged: StagedWriter = writePlain,
 ): void {
+  // Un nom déjà pris est refusé avant toute écriture : rien n'est mis en
+  // attente à côté de lui (le contenu peut être un secret, et sa mise en
+  // attente un travail coûteux). Le lien reste la garantie : un nom pris
+  // entre ce constat et lui est refusé par lui.
+  if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
+    throw Object.assign(new Error(`EEXIST: file already exists, '${path}'`), {
+      code: 'EEXIST',
+      path,
+    });
+  }
   const staged = `${path}.${randomBytes(12).toString('hex')}.tmp`;
   try {
     const fd = writeStaged(staged, data);
