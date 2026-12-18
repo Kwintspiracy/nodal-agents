@@ -62,7 +62,7 @@ import {
 } from './private-folder';
 import { createFileExclusive } from './exclusive-create';
 import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
-import { MASTER_KEY_FILE, nodalHome, nodalHomeEntry } from './nodal-home';
+import { nodalHome, nodalHomeEntry } from './nodal-home';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -85,7 +85,7 @@ export function masterKeyFilePath(
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  return pathFor(platform).join(nodalHome(env, userHome, platform), MASTER_KEY_FILE);
+  return pathFor(platform).join(nodalHome(env, userHome, platform), 'secrets.key');
 }
 
 /** `pids/processes.json`, what the last start recorded, under the Nodal home. */
@@ -302,7 +302,12 @@ export interface StateFileWriteSeams {
 // A system tool that does not answer within its bound is its own error
 // (`STATE_FILE_TOOL_TIMEOUT`).
 
-/** The state files that carry a secret, where they live: the one list of them. */
+/**
+ * The state files that carry a secret, where they live: the one list of them.
+ * Nodal makes their folder private at its start (nodal-instances.ts), and the
+ * Windows sandbox checks that a confined command cannot read any of them
+ * (packages/sandbox, `nodalSecretFiles`).
+ */
 export function secretStateFiles(
   env: Env = process.env,
   userHome: string = homedir(),

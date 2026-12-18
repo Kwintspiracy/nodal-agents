@@ -197,15 +197,34 @@ describe('secretFilesCheck — the files that prove a caller to Nodal are unread
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('the files are the instance config and the master key, under NODALAI_HOME', () => {
-    const before = process.env['NODALAI_HOME'];
-    process.env['NODALAI_HOME'] = dir;
+  // The list is the one list of the state files that carry a secret
+  // (`secretStateFiles`, packages/shared/src/state-files.ts): the config, its
+  // last good copy (the same secrets), the master key, wherever they live.
+  const withEnv = (vars: Record<string, string | undefined>, f: () => void) => {
+    const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+    const set = (k: string, v: string | undefined) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    };
+    for (const [k, v] of Object.entries(vars)) set(k, v);
     try {
-      expect(nodalSecretFiles()).toEqual([config, key]);
+      f();
     } finally {
-      if (before === undefined) delete process.env['NODALAI_HOME'];
-      else process.env['NODALAI_HOME'] = before;
+      for (const [k, v] of Object.entries(before)) set(k, v);
     }
+  };
+
+  it('the files are the instance config, its last good copy and the master key, under NODALAI_HOME', () => {
+    withEnv({ NODALAI_HOME: dir, NODALAI_CONFIG_PATH: undefined }, () => {
+      expect(nodalSecretFiles()).toEqual([config, `${config}.last-good`, key]);
+    });
+  });
+
+  it('a config kept elsewhere (NODALAI_CONFIG_PATH) is the one listed, with its last good copy', () => {
+    const elsewhere = join(dir, 'elsewhere', 'config.json');
+    withEnv({ NODALAI_HOME: dir, NODALAI_CONFIG_PATH: elsewhere }, () => {
+      expect(nodalSecretFiles()).toEqual([elsewhere, `${elsewhere}.last-good`, key]);
+    });
   });
 
   it('the real read command, run on this machine with nothing refused: both files read, ONE limit SANDBOX_NODAL_SECRETS_READABLE names them', async () => {

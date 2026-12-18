@@ -31,13 +31,6 @@ import { posix, win32 } from 'node:path';
 /** La variable qui déplace le dossier de Nodal. */
 export const NODALAI_HOME_ENV = 'NODALAI_HOME';
 
-/**
- * La clé maîtresse des identifiants stockés, sous le dossier de Nodal. Un seul
- * nom : `@nodal-agents/secrets` l'écrit, le bac à sable vérifie qu'une commande
- * confinée ne la lit pas.
- */
-export const MASTER_KEY_FILE = 'secrets.key';
-
 /** Le nom du dossier par défaut, sous le dossier personnel de l'utilisateur. */
 const DEFAULT_DIR_NAME = '.nodalai';
 
