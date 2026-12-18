@@ -1,7 +1,14 @@
 // ports.test.ts — findFreePort returns a usable port
 
 import { describe, it, expect } from 'vitest';
-import { findFreePort, isPortBindable, DEFAULT_PORTS, formatPortRotation } from '../lib/ports.ts';
+import {
+  findFreePort,
+  isPortBindable,
+  DEFAULT_PORTS,
+  formatPortRotation,
+  listenersOnPort,
+  pidHoldingAddress,
+} from '../lib/ports.ts';
 import { createServer } from 'net';
 import { readFileSync } from 'node:fs';
 
@@ -193,6 +200,50 @@ describe.skipIf(!V6)(
         expect(port).toBeGreaterThan(held.port);
       } finally {
         await held.close();
+      }
+    });
+  },
+);
+
+// The pre-flight of `up` judges every listener of a port, with its address:
+// ours on 127.0.0.1 does not hide somebody else on ::1. Measured through
+// netstat, which only Windows answers here; elsewhere the list is empty and
+// read as "no measurement", never as "nothing is there".
+const onWindows = process.platform === 'win32';
+describe.skipIf(!onWindows || !V6)(
+  `every listener of a port, with its address${onWindows && V6 ? '' : ' [SKIPPED: netstat is read on Windows only, with an IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+  () => {
+    it('a port held on 127.0.0.1 and on ::1 shows both, each with its pid', async () => {
+      const v4 = createServer();
+      const port = await new Promise<number>((r) =>
+        v4.listen(0, '127.0.0.1', () => r((v4.address() as { port: number }).port)),
+      );
+      const v6 = createServer();
+      await new Promise<void>((r) => v6.listen({ host: '::1', port, ipv6Only: true }, () => r()));
+      try {
+        const found = await listenersOnPort(port);
+        expect(found).toEqual(
+          expect.arrayContaining([
+            { address: '127.0.0.1', pid: process.pid },
+            { address: '[::1]', pid: process.pid },
+          ]),
+        );
+        expect(await pidHoldingAddress('::1', port)).toBe(process.pid);
+      } finally {
+        await new Promise<void>((r) => v6.close(() => r()));
+        await new Promise<void>((r) => v4.close(() => r()));
+      }
+    });
+
+    it('nobody on ::1: no pid for that address, even with a listener on 127.0.0.1', async () => {
+      const v4 = createServer();
+      const port = await new Promise<number>((r) =>
+        v4.listen(0, '127.0.0.1', () => r((v4.address() as { port: number }).port)),
+      );
+      try {
+        expect(await pidHoldingAddress('::1', port)).toBeNull();
+      } finally {
+        await new Promise<void>((r) => v4.close(() => r()));
       }
     });
   },

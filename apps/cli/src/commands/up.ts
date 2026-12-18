@@ -43,6 +43,7 @@ import {
   isPortBindable,
   findFreePort,
   pidListeningOnPort,
+  listenersOnPort,
   pidHoldingAddress,
   formatPortRotation,
   type PortRotation,
@@ -387,14 +388,22 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // every pid it returned; the boot that killed another install's postmaster
   // printed thirteen lines claiming :25450 for processes listening elsewhere or
   // on nothing at all (issue #97).
-  const listeners: Array<{ name: string; port: number; pid: number }> = [];
+  //
+  // EVERY listener of the port, with its address, not only the first one:
+  // Nodal holds both loopback addresses of the ports a browser reaches
+  // (lib/loopback.ts), so a port can be ours on 127.0.0.1 and somebody else's
+  // on ::1, and the second one is the one that matters.
+  const listeners: Array<{ name: string; port: number; pid: number; address: string }> = [];
   for (const [name, port] of [
     ['web', config.ports.web],
     ['runner', config.ports.runner],
     ['postgres', config.ports.postgres],
   ] as const) {
-    const pid = await pidListeningOnPort(port);
-    if (pid !== null) listeners.push({ name, port, pid });
+    for (const { address, pid } of await listenersOnPort(port)) {
+      if (listeners.some((l) => l.port === port && l.pid === pid && l.address === address))
+        continue;
+      listeners.push({ name, port, pid, address });
+    }
   }
 
   /**
@@ -409,20 +418,25 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   const isOurPostmasterPid = (pid: number): boolean => ownedPgPids.has(pid);
 
   const orphans: Array<{ name: string; port: number | null; pid: number }> = [];
-  const strangers: Array<{ name: string; port: number; pid: number }> = [];
-  for (const { name, port, pid } of listeners) {
+  const strangers: Array<{ name: string; port: number; pid: number; address: string }> = [];
+  for (const { name, port, pid, address } of listeners) {
     // Postgres is not in our pid file (pg_ctl owns the postmaster), so the
     // ownership test above cannot speak for it — the DATA DIR does. Holding
     // our configured port proves nothing: another install can sit there, and
     // killing it is exactly the incident of 2026-09-14.
     const ours = name === 'postgres' ? isOurPostmasterPid(pid) : ourPids.has(pid);
-    if (ours) orphans.push({ name, port, pid });
-    else strangers.push({ name, port, pid });
+    // One process is one orphan, whatever number of addresses it holds: the
+    // runner holds its own port and the other loopback address of the web's.
+    if (ours && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
+    else if (!ours) strangers.push({ name, port, pid, address });
   }
 
   if (strangers.length > 0) {
     const lines = strangers
-      .map((s) => `  - :${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`)
+      .map(
+        (s) =>
+          `  - ${s.address}:${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`,
+      )
       .join('\n');
     throw new Error(
       `Port conflict with a process that is not ours:\n${lines}\n\n` +
