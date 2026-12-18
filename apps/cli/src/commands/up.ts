@@ -23,7 +23,6 @@ import {
   stopOrphanPostgres,
   livePostmasterPid,
   postgresProcessesForDataDir,
-  LEGACY_PG_PASSWORD,
 } from '../lib/postgres.ts';
 import {
   probeEmbeddedPostgres,
@@ -764,17 +763,28 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   // ── 2. Start embedded Postgres ────────────────────────────────────────────
 
-  // SECRET-003 (audit 2026-08-07). The embedded cluster used to be reachable on
-  // a predictable port with `nodalai`/`nodalai` — the same on every install — so
-  // any local process could read the whole database (transcripts, memory,
-  // connector tokens) without touching the file ACLs that protect secrets.key.
+  // The install's database password (SECRET-003, audit 2026-08-07), and the
+  // ORDER of the two writes that carry it — config.json, then the cluster:
   //
-  // A cluster created before this field exists still carries the old password:
-  // initdb sets it once, so the fix has to go through ALTER USER on a running
-  // server. `pgPassword` is what we start WITH; `pendingRotation` is what we
-  // move to once it is up.
-  const pgPassword = config.postgresPassword ?? LEGACY_PG_PASSWORD;
-  const pendingRotation = config.postgresPassword ? null : randomBytes(24).toString('base64url');
+  //   1. config.json gets the password if it has none. Written FIRST, before
+  //      the cluster is created or its role touched, so that no database ever
+  //      holds a password config.json does not know.
+  //   2. `startEmbeddedPostgres` creates a new cluster WITH it (initdb), or,
+  //      on an existing cluster, makes the role answer to it: a role still on
+  //      the shipped password — an install created before this, or a start cut
+  //      between 1 and 2 — is moved by ALTER ROLE and read back. A role that
+  //      cannot be moved, or that refuses both, stops the start with a named
+  //      error (EMBEDDED_POSTGRES_PASSWORD_*) and the cluster stopped.
+  //
+  // A cut after 1 leaves a password on disk the role may not have yet, and the
+  // next start finishes the move. There is no state where the role has a
+  // password config.json does not hold, so nothing is ever reverted.
+  let pgPassword = config.postgresPassword;
+  if (pgPassword === undefined) {
+    pgPassword = randomBytes(24).toString('base64url');
+    config = { ...config, postgresPassword: pgPassword };
+    writeConfig(config);
+  }
 
   const pgSpinner = ora('Starting embedded Postgres…').start();
   let pg: Awaited<ReturnType<typeof startEmbeddedPostgres>>;
@@ -789,6 +799,9 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   } catch (err) {
     pgSpinner.fail('Failed to start Postgres');
     throw err;
+  }
+  if (pg.passwordReplaced) {
+    console.log(chalk.gray("  Replaced the database's original password with this install's own."));
   }
 
   // ── 2b. Shutdown handlers — registered HERE, not at the end ───────────────
@@ -839,32 +852,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-  let effectivePgPassword = pgPassword;
-  if (pendingRotation) {
-    // ORDER MATTERS: persist first, then ALTER, then revert on failure. The
-    // reverse order leaves a window where the role has changed and nothing on
-    // disk knows the new value — an install that cannot open its own database.
-    // This way the worst case is a config naming a password the role does not
-    // have yet, which the next boot simply retries.
-    writeConfig({ ...config, postgresPassword: pendingRotation });
-    const rotated = await pg.rotatePassword(pendingRotation);
-    if (rotated) {
-      effectivePgPassword = pendingRotation;
-    } else {
-      writeConfig({ ...config, postgresPassword: undefined });
-      // Not fatal: the install keeps working on the legacy password and retries
-      // next boot. Loud rather than silent (invariant #4) — a database still
-      // reachable with a well-known password is something the owner should know.
-      console.warn(
-        chalk.yellow(
-          '  Could not rotate the local Postgres password — still using the shipped default.\n' +
-            '  Any other process on this machine can read the database. Retried on next start.',
-        ),
-      );
-    }
-  }
-
-  const databaseUrl = buildDatabaseUrl(config.ports.postgres, effectivePgPassword);
+  const databaseUrl = buildDatabaseUrl(config.ports.postgres, pgPassword);
 
   // ── 3. Apply Drizzle migrations ───────────────────────────────────────────
 

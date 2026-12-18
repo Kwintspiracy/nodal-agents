@@ -77,11 +77,12 @@ export const NodalConfigSchema = z.object({
    * the database directly — reading transcripts, memory and connector tokens —
    * without going near the file ACLs that protect secrets.key.
    *
-   * Optional for back-compat: an install created before this field exists has a
-   * cluster whose role still carries the old password. `up` rotates it on the
-   * next boot (see rotatePostgresPassword in apps/cli/src/lib/postgres.ts) and
-   * persists the new value here; until that succeeds, LEGACY_PG_PASSWORD is
-   * what works.
+   * Optional for back-compat only: a config.json written by `init`, or by an
+   * install made before this field existed, has none. `up` writes one here
+   * BEFORE it creates the cluster or touches its role, so a new cluster is born
+   * with it; a role still on the old password is moved to it on that start,
+   * and a start that cannot do so stops (`ensureRolePassword` in
+   * apps/cli/src/lib/postgres.ts).
    */
   postgresPassword: z.string().min(16).optional(),
   bind: z.enum(['loopback', 'lan']).default('loopback'),

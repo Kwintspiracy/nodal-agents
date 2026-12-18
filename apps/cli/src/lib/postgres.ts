@@ -501,11 +501,11 @@ export interface PostgresHandle {
   /** True when pgvector extension was successfully loaded; false when we fell back to keyword-only memory. */
   vectorAvailable: boolean;
   /**
-   * Move the role to a new password on this running cluster (SECRET-003).
-   * Returns true on success. See the implementation for the required ordering:
-   * the caller persists the new value BEFORE calling, and reverts on false.
+   * True when this start found the role on the shipped password and moved it
+   * to the one it was given (`ensureRolePassword`). The caller says so; this
+   * module stays quiet.
    */
-  rotatePassword: (newPassword: string) => Promise<boolean>;
+  passwordReplaced: boolean;
   stop: () => Promise<void>;
   /**
    * Let the cluster outlive THIS process (`up --detach`, #835). The cluster is
@@ -536,10 +536,13 @@ export interface PostgresHandle {
  * now reports what actually happened.
  */
 /**
- * The password every install used before SECRET-003 (audit 2026-08-07): the role
- * and the password were both the literal `nodalai`, identical everywhere, on a
- * predictable port. Kept as the fallback for clusters initialised before the
- * per-install password existed — `rotatePostgresPassword` replaces it on boot.
+ * The password the role was created with on installs made before the
+ * per-install password existed (SECRET-003, audit 2026-08-07), and, until
+ * 2026-12-18, the one every NEW cluster was created with before `up` replaced
+ * it. No cluster is created with it any more: `up` writes the install's own
+ * password to config.json before the cluster exists. It is still known here
+ * for one reason only: `ensureRolePassword` recognises a role that carries it
+ * and moves that role to the install's password, or stops the start.
  */
 export const LEGACY_PG_PASSWORD = 'nodalai';
 
@@ -569,6 +572,132 @@ export function buildPgUrl(port: number, password: string): string {
  */
 function quotePgLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** Why a start refused to go on: the role's password is not the install's. */
+export type PostgresPasswordFailure =
+  /** The role accepts neither the install's password nor the shipped one. */
+  | 'EMBEDDED_POSTGRES_PASSWORD_REFUSED'
+  /** The role is on the shipped password and could not be moved off it. */
+  | 'EMBEDDED_POSTGRES_PASSWORD_NOT_SET'
+  /** The login that answers the question failed for another reason. */
+  | 'EMBEDDED_POSTGRES_PASSWORD_UNCHECKED';
+
+export class EmbeddedPostgresPasswordError extends Error {
+  readonly code: PostgresPasswordFailure;
+  constructor(code: PostgresPasswordFailure, detail: string, cause?: unknown) {
+    super(`${code}: ${detail}`, cause === undefined ? undefined : { cause });
+    this.name = 'EmbeddedPostgresPasswordError';
+    this.code = code;
+  }
+}
+
+/** A session on the running cluster, as the install's role, with one password. */
+export interface RoleSession {
+  connect: () => Promise<void>;
+  query: (sql: string) => Promise<unknown>;
+  end: () => Promise<void>;
+}
+
+/** The driver's message, with its SQLSTATE when it carries one. */
+function describeDbError(err: unknown): string {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const message = err instanceof Error && err.message ? err.message : String(err);
+  return typeof code === 'string' ? `${message} (SQLSTATE ${code})` : message;
+}
+
+/**
+ * Make the role answer to `password` — the install's, from config.json — or
+ * refuse to go on. Runs on every start, right after the server answers and
+ * before anything else uses it.
+ *
+ * A role can be in three states, and only three, because `up` writes the
+ * install's password to config.json BEFORE it creates the cluster or moves the
+ * role (apps/cli/src/commands/up.ts):
+ *   · on the install's password ............... nothing to do;
+ *   · on the shipped one (`LEGACY_PG_PASSWORD`)  a cluster created before the
+ *     per-install password, or a start cut between writing config.json and
+ *     ALTER ROLE: the role is moved, then the move is READ BACK by a new login;
+ *   · on neither ............................... EMBEDDED_POSTGRES_PASSWORD_REFUSED.
+ * A move that fails is EMBEDDED_POSTGRES_PASSWORD_NOT_SET, with the server's
+ * reason. Either error stops the start: no caller goes on with the shipped
+ * password (invariant #4). The CALLER stops the cluster (`startEmbeddedPostgres`).
+ *
+ * `sessionAs` opens a session with a given password; injected so the decision
+ * can be proven without a cluster.
+ */
+export async function ensureRolePassword(
+  sessionAs: (password: string) => RoleSession,
+  password: string,
+): Promise<'kept' | 'replaced'> {
+  const asInstall = sessionAs(password);
+  try {
+    await asInstall.connect();
+    return 'kept';
+  } catch (err) {
+    if (!isPostgresAuthFailure(err)) {
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_UNCHECKED',
+        `could not log in to the database to check its password: ${describeDbError(err)}`,
+        err,
+      );
+    }
+  } finally {
+    await asInstall.end().catch(() => {});
+  }
+
+  const asShipped = sessionAs(LEGACY_PG_PASSWORD);
+  try {
+    try {
+      await asShipped.connect();
+    } catch (err) {
+      if (isPostgresAuthFailure(err)) {
+        const code = (err as { code?: string }).code;
+        throw new EmbeddedPostgresPasswordError(
+          'EMBEDDED_POSTGRES_PASSWORD_REFUSED',
+          `Postgres refused the connection: authentication failed (SQLSTATE ${code}). The ` +
+            'role accepts neither the password in config.json nor the one the database was ' +
+            'first created with. The cluster was stopped.',
+          err,
+        );
+      }
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_UNCHECKED',
+        `could not log in to the database to check its password: ${describeDbError(err)}`,
+        err,
+      );
+    }
+    try {
+      await asShipped.query(`ALTER ROLE ${PG_USER} WITH PASSWORD ${quotePgLiteral(password)}`);
+    } catch (err) {
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+        'the database still has the password it was created with, and it could not be ' +
+          `replaced by the one in config.json: ${describeDbError(err)}. The cluster was ` +
+          'stopped; nothing was started.',
+        err,
+      );
+    }
+  } finally {
+    await asShipped.end().catch(() => {});
+  }
+
+  // Read back, never inferred: ALTER ROLE returning is not the role accepting
+  // the new password.
+  const readBack = sessionAs(password);
+  try {
+    await readBack.connect();
+  } catch (err) {
+    throw new EmbeddedPostgresPasswordError(
+      'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+      'ALTER ROLE returned, but the role still refuses the password in config.json: ' +
+        `${describeDbError(err)}. The cluster was stopped; nothing was started.`,
+      err,
+    );
+  } finally {
+    await readBack.end().catch(() => {});
+  }
+  return 'replaced';
 }
 
 export async function stopOrphanPostgres(
@@ -704,8 +833,9 @@ const READY_TIMEOUT_MS = 180_000;
  * postmaster nobody had a handle on.
  *
  * SQLSTATE class 28 is `invalid_authorization_specification` — 28000, and 28P01
- * for a bad password. Those never become true by waiting. Nothing else is
- * treated as fatal: a class this poll does not recognise stays a retry, because
+ * for a bad password. Those never become true by waiting, so the wait ends on
+ * the first one: the server answered, and `ensureRolePassword` judges the
+ * password. Nothing else ends the wait early: a class this poll does not recognise stays a retry, because
  * the cost of retrying a real startup error is one deadline, and the cost of
  * giving up on a cluster that WAS coming up is a failed boot.
  */
@@ -829,16 +959,14 @@ export async function startAndWaitUntilReady(
       return;
     } catch (err) {
       await probe.end().catch(() => {});
-      // FAIL LOUD, IMMEDIATELY (invariant #4). Waiting cannot fix a password.
-      if (isPostgresAuthFailure(err)) {
-        await stopQuietly(pg, watchers);
-        const code = (err as { code?: string }).code;
-        throw new Error(
-          `Postgres refused the connection: authentication failed (SQLSTATE ${code}). ` +
-            'The cluster started and was stopped again. The password the CLI holds does not ' +
-            'match the one this data directory was initialised with.',
-        );
-      }
+      // A password refusal is an ANSWER: the server is up and ran the
+      // authentication, which is all this wait is about. Whether the role
+      // takes this password is the next question, and `ensureRolePassword`
+      // asks it right after — it moves a role still on the shipped password,
+      // and otherwise fails at once and stops the cluster (invariant #4).
+      // Returning here keeps the property of #114: a refusal is never
+      // retried until the deadline.
+      if (isPostgresAuthFailure(err)) return;
     }
     if (resolvedItself) {
       // The package saw its line, so the cluster is up even if this probe is
@@ -883,7 +1011,10 @@ function tailLogDirectory(logDirectory: string, lines = 40): string[] {
 export async function startEmbeddedPostgres(
   dataDir: string = PG_DATA_DIR,
   port: number = 25432,
-  password: string = LEGACY_PG_PASSWORD,
+  // No default: a cluster is created with this password, and on every start
+  // the role is made to answer to it (`ensureRolePassword`). The caller holds
+  // it — `up` reads it from config.json, where it was written BEFORE initdb.
+  password: string,
   // Derived from the data directory, one subdirectory per cluster: the file
   // name is a day and a day name is TRUNCATED when it comes round, so two
   // clusters sharing one directory would blank each other's crash history
@@ -920,9 +1051,9 @@ export async function startEmbeddedPostgres(
   const pg = new EmbeddedPostgres({
     databaseDir: dataDir,
     user: PG_USER,
-    // On FIRST boot this is what initdb sets the role's password to. On later
-    // boots the cluster already exists and this value is only used to build
-    // connection strings — which is why rotation has to go through ALTER USER.
+    // On FIRST boot this is what initdb sets the role's password to: the
+    // cluster is born with it. On later boots the cluster already exists, and
+    // `ensureRolePassword` below makes the role answer to it.
     password,
     port,
     persistent: true,
@@ -1028,6 +1159,34 @@ export async function startEmbeddedPostgres(
     );
   }
 
+  // The role answers to `password`, or the start stops here — before the
+  // database is created, before pgvector, before any caller gets a URL. A
+  // session with another password goes through a second package instance:
+  // `getPgClient` takes the password from the instance's options, and only
+  // packages/db may import a driver (dep-cruiser `only-db-imports-pg`). That
+  // instance is never started; `persistent: true` because the package deletes
+  // the data directory on `stop()` otherwise.
+  const sessionAs = (pw: string): RoleSession =>
+    new EmbeddedPostgres({
+      databaseDir: dataDir,
+      user: PG_USER,
+      password: pw,
+      port,
+      persistent: true,
+      onLog: () => {},
+      onError: () => {},
+    }).getPgClient('postgres');
+  let passwordReplaced: boolean;
+  try {
+    passwordReplaced = (await ensureRolePassword(sessionAs, password)) === 'replaced';
+  } catch (err) {
+    await stopQuietly(pg, {
+      logs: () => capturedLogs,
+      gracefulStop: () => stopThisCluster(dataDir),
+    });
+    throw err;
+  }
+
   // Create the database if it doesn't exist
   try {
     await pg.createDatabase(PG_DATABASE);
@@ -1056,35 +1215,7 @@ export async function startEmbeddedPostgres(
   return {
     url,
     vectorAvailable,
-    /**
-     * Move the role to `newPassword` on this running cluster (SECRET-003).
-     *
-     * A cluster initialised before the per-install password exists still carries
-     * the shipped default: initdb sets the password once, so the only way
-     * forward is ALTER USER against the live server.
-     *
-     * ORDER MATTERS, and it is the CALLER's job: persist `newPassword` to
-     * config.json BEFORE calling this, and revert if it returns false. The
-     * reverse order leaves a window where the role has changed and nothing on
-     * disk knows the new value — an install that cannot open its own database.
-     * This way the worst case is a config naming a password the role does not
-     * have yet, which the next boot simply retries.
-     *
-     * Uses embedded-postgres' own client rather than importing `pg` directly:
-     * only packages/db may depend on a driver (dep-cruiser `only-db-imports-pg`).
-     */
-    rotatePassword: async (newPassword: string): Promise<boolean> => {
-      const client = pg.getPgClient(PG_DATABASE);
-      try {
-        await client.connect();
-        await client.query(`ALTER USER ${PG_USER} WITH PASSWORD ${quotePgLiteral(newPassword)}`);
-        return true;
-      } catch {
-        return false;
-      } finally {
-        await client.end().catch(() => {});
-      }
-    },
+    passwordReplaced,
     stop: async () => {
       // GRACIEUX D'ABORD. `embedded-postgres@18.3.0-beta.17` arrête un cluster
       // sous Windows par `taskkill /pid … /f /t` (dist/index.js, `stop()`) :
