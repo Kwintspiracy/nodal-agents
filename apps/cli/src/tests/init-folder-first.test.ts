@@ -118,6 +118,27 @@ describe('init checks the Nodal folder first, on every path @cap:installer-et-de
     expect(readFileSync(configFile(), 'utf-8')).toBe(EXISTING);
   });
 
+  // Before the config is READ, not only before the first question: an
+  // unreadable config.json in a refused folder gives the folder's refusal,
+  // never the reader's error (a check placed between the reading and the
+  // questions would let the reader speak first).
+  it.each([
+    ['interactive', {}],
+    ['--non-interactive', { nonInteractive: true }],
+  ] as const)(
+    '%s on an unreadable config in a folder that cannot be private: the folder refusal, not the reader',
+    async (_mode, options) => {
+      const unreadable = '{ this is not json';
+      writeFileSync(configFile(), unreadable);
+      privacy.refusal = 'its owner is another account';
+      const { out, err } = await run(options);
+      expectTheFolderRefusal(err);
+      expect((err as Error).message).not.toContain('config.json');
+      expect(out).toContain(LINE());
+      expect(readFileSync(configFile(), 'utf-8')).toBe(unreadable);
+    },
+  );
+
   it('interactive on a new install: refused before the first question, nothing written', async () => {
     privacy.refusal = 'its owner is another account';
     const { err } = await run({});
