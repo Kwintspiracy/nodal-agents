@@ -356,6 +356,11 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  * literal port (`localhost:11434`) is a third-party default (a local model
  * server), not one of the install's ports, and is not aimed at.
  *
+ * Same rule for the install's database: a client of the embedded database
+ * built without an address gets the package's default, `localhost`, and the
+ * role's password goes to whatever answers on `::1` of that port, an address
+ * Nodal does not hold for the database (INSTALL_PORT_ADDRESSES).
+ *
  * The addresses a BROWSER is given (launch links, the address printed for a
  * person, the dashboard's public address) are built from the name on
  * purpose: changing them changes the OAuth redirect addresses registered at
@@ -364,10 +369,27 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  * variable holding the name.
  */
 export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
-  return scanForPattern(
-    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
-    { pattern: /(?:\/\/|@)localhost:\$\{/, rule: 'own-server-by-name' },
-  );
+  const scan: ScanOptions = {
+    ...opts,
+    extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'],
+  };
+  const rule = 'own-server-by-name';
+  const seen = new Set<string>();
+  return [
+    /(?:\/\/|@)localhost:\$\{/,
+    // A client of the embedded database built without an address: the
+    // embedded-postgres package fills in `localhost` (`getPgClient(database)`,
+    // and its `createDatabase` / `dropDatabase`, which call it so). The address
+    // is the second argument. Not caught: a call whose arguments span lines.
+    /\.getPgClient\(\s*(?:[^,()]|\([^()]*\))*\)|\.(?:create|drop)Database\(/,
+  ]
+    .flatMap((pattern) => scanForPattern(scan, { pattern, rule }))
+    .filter((v) => {
+      const key = `${v.file}:${v.line}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 /**

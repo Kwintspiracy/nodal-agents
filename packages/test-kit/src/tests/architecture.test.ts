@@ -488,14 +488,27 @@ describe('scanForOwnServerByName (#1225: a server of the install is called on it
       'literal.ts': "const u = 'http://localhost:11434/v1';\n",
       'address.ts': 'const u = `postgresql://user:${pw}@127.0.0.1:${port}/db`;\n',
       'mail.ts': "const who = 'root@localhost';\n",
+      // A client of the embedded database built without an address: the
+      // package fills in `localhost`. Its createDatabase / dropDatabase do too.
+      'pgclient.ts': "const c = pg.getPgClient('postgres');\n",
+      'pgclient-none.ts': 'const c = pg.getPgClient();\n',
+      'pgcreate.ts': 'await pg.createDatabase(name);\n',
+      'pgclient-host.ts': 'const c = pg.getPgClient(db, host);\n',
+      'pgclient-nested.ts': 'const c = pg.getPgClient(nameOf(a), PG_HOST);\n',
     };
     for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
   });
   afterAll(() => rmSync(tree, { recursive: true, force: true }));
 
-  it('reports the name in the host position, after `//` or after credentials', () => {
+  it('reports the name in the host position, after `//` or after credentials, and a database client given no address', () => {
     const v = scanForOwnServerByName({ srcDir: tree });
-    expect(v.map((x) => x.file.split(/[\\/]/).pop()).sort()).toEqual(['http.ts', 'pg.ts']);
+    expect(v.map((x) => x.file.split(/[\\/]/).pop()).sort()).toEqual([
+      'http.ts',
+      'pg.ts',
+      'pgclient-none.ts',
+      'pgclient.ts',
+      'pgcreate.ts',
+    ]);
     expect(v.every((x) => x.rule === 'own-server-by-name')).toBe(true);
   });
 });

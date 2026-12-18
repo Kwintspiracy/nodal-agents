@@ -47,9 +47,13 @@ interface EmbeddedPostgresLike {
   initialise(): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
-  createDatabase(name: string): Promise<void>;
-  /** Un client `pg` vers ce cluster ; n'exige pas que CETTE instance l'ait démarré. */
-  getPgClient(database?: string): PgClientLike;
+  /**
+   * Un client `pg` vers ce cluster ; n'exige pas que CETTE instance l'ait
+   * démarré. Toujours appelé avec `PG_HOST` : l'hôte par défaut du paquet est
+   * `localhost`, qui peut se résoudre en `::1` d'abord (et son
+   * `createDatabase` s'y connecte, d'où son absence ici).
+   */
+  getPgClient(database: string, host: string): PgClientLike;
 }
 interface PgClientLike {
   connect(): Promise<void>;
@@ -71,6 +75,12 @@ type EmbeddedPostgresCtor = new (opts: {
 const PG_USER = 'nodalai';
 const PG_PASSWORD = 'test';
 const PG_DATABASE = 'nodalai_test';
+/**
+ * L'adresse où le CLI joint sa base (INSTALL_PORT_ADDRESSES de
+ * @nodal-agents/shared, que test-kit ne peut pas importer : shared dépend de
+ * test-kit pour ses tests). Celle des URL ci-dessous, et de chaque client.
+ */
+const PG_HOST = '127.0.0.1';
 
 /**
  * Résout `embedded-postgres` comme apps/cli le voit. Lève avec le chemin
@@ -236,7 +246,7 @@ async function openDatabaseOn(shared: SharedPostgres): Promise<RealPostgres> {
   });
   const name = `nodalai_t_${process.pid}_${randomBytes(4).toString('hex')}`;
   const admin = async (sql: string): Promise<void> => {
-    const client = cluster.getPgClient(PG_DATABASE);
+    const client = cluster.getPgClient(PG_DATABASE, PG_HOST);
     await client.connect();
     try {
       await client.query(sql);
@@ -321,7 +331,13 @@ async function startRealPostgresLocked(): Promise<RealPostgres> {
       step = 'start';
       await pg.start();
       step = 'createDatabase';
-      await pg.createDatabase(PG_DATABASE);
+      const admin = pg.getPgClient('postgres', PG_HOST);
+      await admin.connect();
+      try {
+        await admin.query(`CREATE DATABASE "${PG_DATABASE}"`);
+      } finally {
+        await admin.end();
+      }
       // Inscrit AVANT d'être rendu : entre ce point et le `stop()` de
       // l'appelant, un Ctrl+C doit trouver ce cluster dans le registre.
       const entry = registerTestCluster({ dataDir, port, pgCtl });

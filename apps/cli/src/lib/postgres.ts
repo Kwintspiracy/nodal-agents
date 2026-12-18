@@ -2,6 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
 import {
@@ -556,6 +557,23 @@ export const PG_DATABASE = 'nodalai';
  * a hand-edited config.json could contain `@` or `:` and silently produce a URL
  * pointing at the wrong host.
  */
+/**
+ * A client of the install's database, on the address the database listens on
+ * (INSTALL_PORT_ADDRESSES), the same as `buildPgUrl`. Never the embedded-postgres
+ * package's default host, `localhost`: it may resolve to `::1` first, an
+ * address Nodal does not hold for the database, and whatever listens there
+ * would be handed the role's password. Every client the CLI opens on its
+ * database goes through here (the package's `createDatabase` included, which
+ * would connect to `localhost`); test-kit's `scanForOwnServerByName` refuses a
+ * client built without an address.
+ */
+export function installDbClient<C>(
+  pg: { getPgClient: (database?: string, host?: string) => C },
+  database: string,
+): C {
+  return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.listens);
+}
+
 export function buildPgUrl(port: number, password: string): string {
   return `postgresql://${PG_USER}:${encodeURIComponent(password)}@127.0.0.1:${port}/${PG_DATABASE}`;
 }
@@ -793,7 +811,10 @@ export async function startAndWaitUntilReady(
   pg: {
     start: () => Promise<void>;
     stop?: () => Promise<void>;
-    getPgClient: (database?: string) => { connect: () => Promise<void>; end: () => Promise<void> };
+    getPgClient: (
+      database?: string,
+      host?: string,
+    ) => { connect: () => Promise<void>; end: () => Promise<void> };
   },
   watchers: StartWatchers = {},
 ): Promise<void> {
@@ -822,7 +843,7 @@ export async function startAndWaitUntilReady(
       throw new Error(`Postgres gave up during startup: ${gaveUp}`);
     }
     // `postgres` always exists after initdb; `nodalai` may not yet.
-    const probe = pg.getPgClient('postgres');
+    const probe = installDbClient(pg, 'postgres');
     try {
       await probe.connect();
       await probe.end();
@@ -1028,11 +1049,16 @@ export async function startEmbeddedPostgres(
     );
   }
 
-  // Create the database if it doesn't exist
+  // Create the database if it doesn't exist. Not the package's
+  // `createDatabase`: it connects to `localhost` (installDbClient).
+  const admin = installDbClient(pg, 'postgres');
   try {
-    await pg.createDatabase(PG_DATABASE);
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${admin.escapeIdentifier(PG_DATABASE)}`);
   } catch {
     // Database already exists — ignore
+  } finally {
+    await admin.end().catch(() => {});
   }
 
   const url = buildPgUrl(port, password);
@@ -1040,7 +1066,7 @@ export async function startEmbeddedPostgres(
   // Try to enable pgvector; if unavailable, warn and continue
   let vectorAvailable = false;
   try {
-    const client = pg.getPgClient(PG_DATABASE);
+    const client = installDbClient(pg, PG_DATABASE);
     await client.connect();
     await client.query('CREATE EXTENSION IF NOT EXISTS vector');
     await client.end();
@@ -1074,7 +1100,7 @@ export async function startEmbeddedPostgres(
      * only packages/db may depend on a driver (dep-cruiser `only-db-imports-pg`).
      */
     rotatePassword: async (newPassword: string): Promise<boolean> => {
-      const client = pg.getPgClient(PG_DATABASE);
+      const client = installDbClient(pg, PG_DATABASE);
       try {
         await client.connect();
         await client.query(`ALTER USER ${PG_USER} WITH PASSWORD ${quotePgLiteral(newPassword)}`);
