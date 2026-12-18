@@ -32,6 +32,9 @@ export type LauncherEvent =
   | 'child-exited'
   | 'shutdown'
   | 'refused-kill'
+  // The other loopback address of the browser ports (lib/loopback.ts): absent
+  // on this machine, or held by another program (the start is refused).
+  | 'loopback'
   // The page renderer's start-time install (#1082): installed, ready, off, failed, busy.
   | 'page-renderer';
 

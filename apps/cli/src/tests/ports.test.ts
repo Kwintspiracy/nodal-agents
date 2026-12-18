@@ -148,6 +148,56 @@ describe('isPortBindable', () => {
   });
 });
 
+// A port is free only when it is free on BOTH loopback addresses: Nodal holds
+// the two (packages/shared/src/loopback-twin.ts), so a port whose ::1 another
+// program holds is not one `up` may rotate onto, nor start on.
+const V6 = await new Promise<boolean>((resolve) => {
+  const s = createServer();
+  s.once('error', () => resolve(false));
+  s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => resolve(true)));
+});
+
+describe.skipIf(!V6)(
+  `a port held on ::1 only is not free${V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+  () => {
+    async function holdV6Only(): Promise<{ port: number; close: () => Promise<void> }> {
+      // A port free on 127.0.0.1 AND ::1, then taken on ::1 only.
+      for (;;) {
+        const probe = createServer();
+        const port = await new Promise<number>((r) =>
+          probe.listen(0, '127.0.0.1', () => r((probe.address() as { port: number }).port)),
+        );
+        await new Promise<void>((r) => probe.close(() => r()));
+        const s = createServer();
+        const ok = await new Promise<boolean>((r) => {
+          s.once('error', () => r(false));
+          s.listen({ host: '::1', port, ipv6Only: true }, () => r(true));
+        });
+        if (ok) return { port, close: () => new Promise<void>((r) => s.close(() => r())) };
+      }
+    }
+
+    it('isPortBindable is false when another program listens on [::1] only', async () => {
+      const held = await holdV6Only();
+      try {
+        await expect(isPortBindable(held.port)).resolves.toBe(false);
+      } finally {
+        await held.close();
+      }
+    });
+
+    it('findFreePort skips a port held on [::1] only', async () => {
+      const held = await holdV6Only();
+      try {
+        const port = await findFreePort(held.port);
+        expect(port).toBeGreaterThan(held.port);
+      } finally {
+        await held.close();
+      }
+    });
+  },
+);
+
 describe('DEFAULT_PORTS', () => {
   it('has the expected default values', () => {
     expect(DEFAULT_PORTS.web).toBe(3000);

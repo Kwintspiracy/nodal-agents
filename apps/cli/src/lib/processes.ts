@@ -1034,7 +1034,16 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
     // tailwind imports. Keeping Turbopack for dev and webpack for prod build
     // is the canonical Next 16 setup.
     const subcommand = opts.dev ? 'dev' : 'start';
-    args = [subcommand];
+    // The address to listen on, given the way these two take it. `next dev`
+    // and `next start` ignore HOSTNAME (only the standalone server above reads
+    // it) and otherwise listen on every address of both families, whatever
+    // `bind` says. With -H they listen where the published package does, and
+    // the runner's loopback twin holds the other loopback address.
+    const hostname = env['HOSTNAME'];
+    if (hostname === undefined || hostname === '') {
+      throw new Error('spawnWeb: HOSTNAME is not set; the dashboard would listen everywhere.');
+    }
+    args = [subcommand, '-H', hostname];
     cwd = webDir;
     modeLabel = subcommand;
   }
@@ -1069,6 +1078,45 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
   }
 
   return child;
+}
+
+/** A service exited while `up` was still waiting for it to be healthy. */
+export class ServiceExitedError extends Error {
+  constructor(
+    readonly service: 'runner' | 'web',
+    readonly exitCode: number | null,
+  ) {
+    super(`${service} exited during the start (exit code ${exitCode ?? 'none'})`);
+    this.name = 'ServiceExitedError';
+  }
+}
+
+/**
+ * Rejects as soon as `child` exits, while the start is not over. `startOver()`
+ * ends the watch: an exit after that is the running stack's business (the
+ * foreground `up` races on it), not a failed start, and nothing rejects.
+ */
+export function exitedDuringStart(
+  child: PromiseLike<{ exitCode?: number | null }>,
+  service: 'runner' | 'web',
+): { promise: Promise<never>; startOver: () => void } {
+  let starting = true;
+  const promise = new Promise<never>((_resolve, reject) => {
+    child.then(
+      (r) => {
+        if (starting) reject(new ServiceExitedError(service, r.exitCode ?? null));
+      },
+      () => {
+        if (starting) reject(new ServiceExitedError(service, null));
+      },
+    );
+  });
+  return {
+    promise,
+    startOver: () => {
+      starting = false;
+    },
+  };
 }
 
 /**

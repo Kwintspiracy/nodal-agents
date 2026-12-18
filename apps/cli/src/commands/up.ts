@@ -43,9 +43,11 @@ import {
   isPortBindable,
   findFreePort,
   pidListeningOnPort,
+  pidHoldingAddress,
   formatPortRotation,
   type PortRotation,
 } from '../lib/ports.ts';
+import { loopbackVerdict, readLoopbackTwins } from '../lib/loopback.ts';
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
 import {
@@ -70,6 +72,8 @@ import {
   walkDescendants,
   isPidAlive,
   waitForPidDead,
+  exitedDuringStart,
+  ServiceExitedError,
   type SpawnResult,
 } from '../lib/processes.ts';
 import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
@@ -724,6 +728,28 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // not bindable, rotate to a free one nearby and persist so the next boot
   // uses the working port directly.
 
+  // ── 1.6a The other loopback address of the browser ports ─────────────────
+  // Nodal holds both loopback addresses of the ports a browser reaches by
+  // `localhost` (lib/loopback.ts): the runner holds the other one with a twin.
+  // Read HERE, after the orphans of an earlier run are gone and before any
+  // port moves: another program on that address refuses the start (moving the
+  // port would leave it where the browser's saved addresses still lead), and
+  // an absent IPv6 loopback is said, once.
+  const twinVerdict = loopbackVerdict(
+    await readLoopbackTwins(config, { holderOf: pidHoldingAddress }),
+    CONFIG_FILE,
+  );
+  if (twinVerdict.refusal !== null) {
+    logLauncherEvent('loopback', 'refused: the other loopback address is held');
+    throw new Error(twinVerdict.refusal);
+  }
+  if (twinVerdict.notice !== null) {
+    console.log(chalk.gray(`  ${twinVerdict.notice}`));
+    logLauncherEvent('loopback', 'ipv6 loopback absent');
+  }
+
+  // A port is unavailable when either loopback address refuses it
+  // (`isPortBindable`): a reserved ::1 moves the port like a reserved 127.0.0.1.
   const portChanges: PortRotation[] = [];
   for (const name of ['web', 'runner', 'postgres'] as const) {
     const configured = config.ports[name];
@@ -1049,14 +1075,26 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // after everything else is done.
   ticker.unref?.();
 
+  // A service that exits while we wait is said at once, not after the budget:
+  // the runner ends its boot when it cannot hold a loopback twin.
+  const exitWatches = [
+    exitedDuringStart(runnerProcess, 'runner'),
+    exitedDuringStart(webProcess, 'web'),
+  ];
+  const stopWatching = (): void => {
+    for (const w of exitWatches) w.startOver();
+  };
   try {
-    await Promise.all([
-      probes.waitForRunner(runnerHealthMs).then(() => {
-        pending.delete('runner');
-      }),
-      probes.waitForWeb(webHealthMs).then(() => {
-        pending.delete('web');
-      }),
+    await Promise.race([
+      Promise.all([
+        probes.waitForRunner(runnerHealthMs).then(() => {
+          pending.delete('runner');
+        }),
+        probes.waitForWeb(webHealthMs).then(() => {
+          pending.delete('web');
+        }),
+      ]),
+      ...exitWatches.map((w) => w.promise),
     ]);
     // /api/health alone is NOT proof the dashboard renders — see
     // assertWebRenders' doc (0.7.8 ritual: every page 500'd on a missing
@@ -1065,8 +1103,12 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // compile of `/` can take minutes on a cold cache (see assertWebRenders).
     pending.add('web page render');
     healthSpinner.text = describeWait();
-    await probes.assertWebRenders(webHealthMs);
+    await Promise.race([
+      probes.assertWebRenders(webHealthMs),
+      ...exitWatches.map((w) => w.promise),
+    ]);
     pending.delete('web page render');
+    stopWatching();
     clearInterval(ticker);
     healthSpinner.succeed(chalk.green('All services healthy'));
 
@@ -1075,11 +1117,18 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // shutdown handler can walk them (see recordServiceTree).
     reportUnidentified(await recordServiceTree({ runner: runnerPid, web: webPid }));
   } catch (err) {
+    stopWatching();
     clearInterval(ticker);
-    healthSpinner.fail(
-      `Health check timed out — still waiting for ${[...pending].join(' + ')} after ` +
-        `${Math.round((Date.now() - startedAt) / 1000)}s`,
-    );
+    if (err instanceof ServiceExitedError) {
+      healthSpinner.fail(err.message);
+      pending.clear();
+      pending.add(err.service);
+    } else {
+      healthSpinner.fail(
+        `Health check timed out — still waiting for ${[...pending].join(' + ')} after ` +
+          `${Math.round((Date.now() - startedAt) / 1000)}s`,
+      );
+    }
     // The answer is almost always in the failing service's own log, and until
     // now the user was never told it existed. On 2026-08-20 the log said
     // "TypeError: Cannot read properties of undefined (reading 'validationLevel')"
@@ -1096,6 +1145,19 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
     await pg.stop();
     clearPids();
+    if (err instanceof ServiceExitedError) {
+      // The runner ends its boot when another program took a loopback twin
+      // between the check above and its start: asked again, named the same way.
+      const again = loopbackVerdict(
+        await readLoopbackTwins(config, { holderOf: pidHoldingAddress }),
+        CONFIG_FILE,
+      );
+      if (again.refusal !== null) {
+        logLauncherEvent('loopback', 'refused: the other loopback address is held');
+        throw new Error(again.refusal);
+      }
+      throw err;
+    }
     // The first run on a fresh machine is slow (Postgres binary fetched at
     // runtime, a large module graph loaded off a cold disk cache). A retry runs
     // warm — binary cached, modules loaded — and usually comes up fast.
@@ -1275,6 +1337,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     webProcess.then(() => 'web' as const).catch(() => 'web' as const),
   ]);
   logLauncherEvent('child-exited', `service=${exited}`);
+  // Said, with what the service wrote last: a runner that lost a loopback twin
+  // ends itself, and its log says which address.
+  console.error(chalk.red(`\n  The ${exited} stopped.`));
+  printLogTail(exited, 10);
 
   watchdog.stop();
   await shutdown(`${exited} exited`);

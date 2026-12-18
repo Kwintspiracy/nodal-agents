@@ -6,6 +6,7 @@ import { bindAddress, installServerUrl } from '@nodal-agents/shared/own-server';
 import { CONFIG_DIR, type Config } from './config.ts';
 import { readInstalledVersion } from './version.ts';
 import { LEGACY_PG_PASSWORD, buildPgUrl } from './postgres.ts';
+import { loopbackTwinsEnv } from './loopback.ts';
 
 /**
  * COMMENT RELANCER CE CLI, pour CETTE install (#485).
@@ -83,6 +84,10 @@ export function buildEnvForRunner(config: Config, databaseUrl: string): ChildEnv
     PORT: String(config.ports.runner),
     BIND: bind,
     APP_URL: `http://localhost:${config.ports.runner}`,
+    // The other loopback address of every port a browser reaches by
+    // `localhost` (the dashboard's and this runner's): the runner holds it and
+    // relays it to its server (lib/loopback.ts, apps/runner/src/lib/loopback-twins.ts).
+    LOOPBACK_TWINS: loopbackTwinsEnv(config),
     // Le port du tableau de bord, pour que le bac à sable refuse l'accès du
     // web de Nodal à une commande confinée (#628, D2 — nodalDeniedEndpoints).
     // Le runner ne sert pas le web ; il a juste besoin de connaître son port.
@@ -217,7 +222,7 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     PORT: String(config.ports.web),
     // BIND mirrors the runner's binding so /settings → Network can render the
     // "restart required" banner when the configured value drifts from runtime.
-    // The web itself doesn't bind on this — Next.js listens on 0.0.0.0 anyway.
+    // The web listens on HOSTNAME below, the same address.
     BIND: bind,
     NODE_ENV: 'production',
     // AUTH_SECRET is required by better-auth in local-auth mode; harmless in
@@ -245,7 +250,8 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // HOSTNAME to an arbitrary identifier (e.g. a runner ID), which Next
     // would interpret as the hostname to bind on — usually resolving via
     // /etc/hosts to 127.0.0.1 only, breaking port forwarding and the
-    // `localhost:3000` healthcheck. Pin to the loopback/lan choice.
+    // `localhost:3000` healthcheck. Pin to the loopback/lan choice. `next dev`
+    // and `next start` ignore it: `spawnWeb` hands them the same value as -H.
     HOSTNAME: bind,
   };
 

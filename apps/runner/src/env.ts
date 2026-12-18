@@ -3,6 +3,7 @@
 // Import `env` from this file to get a fully-typed, validated env object.
 
 import { ownServerHost } from '@nodal-agents/shared/own-server';
+import { parseLoopbackTwins } from '@nodal-agents/shared/loopback-twin';
 import { z } from 'zod';
 
 const envSchema = z.object({
@@ -63,6 +64,21 @@ const envSchema = z.object({
   // The public address the admission accepts this runner under (its Host and
   // Origin rules). Never what the runner calls itself on.
   APP_URL: z.string().default('http://localhost:3001'),
+  // The loopback twins this runner holds (lib/loopback-twins.ts): the other
+  // loopback address of every port a browser reaches by `localhost`, as its
+  // launcher computed them (apps/cli/src/lib/loopback.ts). Absent: none, the
+  // runner was not started by `up`. Present and unreadable: the boot fails.
+  LOOPBACK_TWINS: z
+    .string()
+    .transform((raw, ctx) => {
+      try {
+        return parseLoopbackTwins(raw);
+      } catch (err) {
+        ctx.addIssue({ code: 'custom', message: (err as Error).message });
+        return z.NEVER;
+      }
+    })
+    .optional(),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
   // Learning-loop — Tier-1 "reflection" pass (Phase B). After a substantial

@@ -1,6 +1,37 @@
 // ports.ts — find available ports for services
 
-import { createServer } from 'net';
+import { LOOPBACK_V4, LOOPBACK_V6, probeLoopbackAddress } from '@nodal-agents/shared/loopback-twin';
+
+/** One listening socket as `netstat` shows it: its local address and its pid. */
+export interface PortListener {
+  /** As netstat writes it: `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`. */
+  readonly address: string;
+  readonly pid: number;
+}
+
+/**
+ * Every socket listening on `port`, with its address and pid, in netstat's
+ * order (IPv4 first). Windows-only, through `netstat -ano`; elsewhere it answers
+ * an empty list, which every caller reads as "no measurement".
+ */
+export async function listenersOnPort(port: number): Promise<PortListener[]> {
+  const { execa } = await import('execa');
+  const found: PortListener[] = [];
+  try {
+    const { stdout } = await execa('netstat', ['-ano'], { reject: false });
+    for (const line of stdout.split(/\r?\n/)) {
+      // "  TCP    0.0.0.0:3000           0.0.0.0:0              LISTENING       14568"
+      // "  TCP    [::1]:3000             [::]:0                 LISTENING       14568"
+      const m = line.match(/\s+TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)/);
+      if (m && m[1] && m[2] && m[3] && Number.parseInt(m[2], 10) === port) {
+        found.push({ address: m[1], pid: Number.parseInt(m[3], 10) });
+      }
+    }
+  } catch {
+    /* ignore — best-effort */
+  }
+  return found;
+}
 
 /**
  * The PID listening on `port`, or null when nothing holds it.
@@ -12,26 +43,30 @@ import { createServer } from 'net';
  *
  * Moved here from `up.ts` when the already-running pre-flight needed the same
  * reading: two spellings of one measurement is how the two of them would drift.
+ * It is now the first line of `listenersOnPort`, for the same reason.
  */
 export async function pidListeningOnPort(port: number): Promise<number | null> {
-  const { execa } = await import('execa');
-  try {
-    const { stdout } = await execa('netstat', ['-ano'], { reject: false });
-    for (const line of stdout.split(/\r?\n/)) {
-      // "  TCP    0.0.0.0:3000           0.0.0.0:0              LISTENING       14568"
-      const m = line.match(/\s+TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/);
-      if (m && m[1] && m[2] && Number.parseInt(m[1], 10) === port) {
-        return Number.parseInt(m[2], 10);
-      }
-    }
-  } catch {
-    /* ignore — best-effort */
-  }
-  return null;
+  return (await listenersOnPort(port))[0]?.pid ?? null;
 }
 
 /**
- * Test whether a port can currently be bound on 127.0.0.1.
+ * The pid that keeps `address` busy on `port`: a socket on that address, or on
+ * the wildcard of its family. Null when nothing was measured.
+ */
+export async function pidHoldingAddress(address: string, port: number): Promise<number | null> {
+  const v6 = address.includes(':');
+  const names = v6 ? [`[${address}]`, '[::]'] : [address, '0.0.0.0'];
+  const hit = (await listenersOnPort(port)).find((l) => names.includes(l.address));
+  return hit?.pid ?? null;
+}
+
+/**
+ * Test whether a port is free for one of Nodal's loopback servers: free on
+ * 127.0.0.1 AND on ::1, Nodal holding both addresses of the ports it serves
+ * (packages/shared/src/loopback-twin.ts). A port another program holds on ::1
+ * only is not free: a browser that reaches `localhost` there would get that
+ * program. An absent ::1 (IPv6 turned off) does not count against the port:
+ * nobody can listen there.
  *
  * On Windows, a port can be unbindable not because something is listening
  * but because the OS has reserved it (Hyper-V / WinNAT excluded ranges).
@@ -39,51 +74,25 @@ export async function pidListeningOnPort(port: number): Promise<number | null> {
  * this helper catches: it returns false in both "in use" and "reserved"
  * scenarios, so the caller can rotate to a different port.
  */
-export function isPortBindable(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const server = createServer();
-    server.once('error', () => resolve(false));
-    try {
-      server.listen(port, '127.0.0.1', () => {
-        server.close(() => resolve(true));
-      });
-    } catch {
-      // listen() can throw synchronously on out-of-range ports (RangeError)
-      // before any 'error' event is emitted. Treat that as "not bindable".
-      resolve(false);
-    }
-  });
+export async function isPortBindable(port: number): Promise<boolean> {
+  if ((await probeLoopbackAddress(LOOPBACK_V4, port)).state !== 'free') return false;
+  const v6 = (await probeLoopbackAddress(LOOPBACK_V6, port)).state;
+  return v6 === 'free' || v6 === 'absent';
 }
 
 /**
- * Find a free port starting from the given preferred port.
+ * Find a free port starting from the given preferred port: free in the sense
+ * of `isPortBindable`, on both loopback addresses.
  * Tries preferred, then preferred+1, preferred+2, etc., up to maxAttempts.
  */
-export function findFreePort(preferred: number, maxAttempts = 20): Promise<number> {
-  return new Promise((resolve, reject) => {
-    let attempt = 0;
-    const tryPort = (port: number): void => {
-      if (attempt >= maxAttempts) {
-        reject(
-          new Error(
-            `Could not find a free port after ${maxAttempts} attempts starting at ${preferred}`,
-          ),
-        );
-        return;
-      }
-      attempt++;
-      const server = createServer();
-      server.listen(port, '127.0.0.1', () => {
-        const addr = server.address();
-        const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-        server.close(() => resolve(actualPort));
-      });
-      server.on('error', () => {
-        tryPort(port + 1);
-      });
-    };
-    tryPort(preferred);
-  });
+export async function findFreePort(preferred: number, maxAttempts = 20): Promise<number> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const port = preferred + attempt;
+    if (await isPortBindable(port)) return port;
+  }
+  throw new Error(
+    `Could not find a free port after ${maxAttempts} attempts starting at ${preferred}`,
+  );
 }
 
 export const DEFAULT_PORTS = {

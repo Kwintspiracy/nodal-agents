@@ -90,6 +90,25 @@ describe('buildEnvForRunner', () => {
 
 // ── buildEnvForWeb ────────────────────────────────────────────────────────────
 
+describe('the loopback twins the runner holds @cap:installer-et-demarrer/moteur', () => {
+  // Every port a browser reaches by `localhost` is held on both loopback
+  // addresses: the dashboard's and the runner's, in every bind mode, by a twin
+  // on ::1 that relays to 127.0.0.1. Never a wildcard: the LAN mode's exposure
+  // stays what it was (0.0.0.0, IPv4).
+  for (const bind of ['loopback', 'lan'] as const) {
+    it(`${bind}: both browser ports, on ::1, relayed to 127.0.0.1`, () => {
+      const env = buildEnvForRunner(
+        { ...BASE_CONFIG, bind, ports: { web: 4100, runner: 4101, postgres: 4102 } },
+        DB_URL,
+      );
+      expect(JSON.parse(env['LOOPBACK_TWINS'] ?? 'null')).toEqual([
+        { port: 4100, listen: '::1', target: '127.0.0.1' },
+        { port: 4101, listen: '::1', target: '127.0.0.1' },
+      ]);
+    });
+  }
+});
+
 describe('buildEnvForWeb', () => {
   it('sets AUTH_MODE=local-trust for loopback', () => {
     const env = buildEnvForWeb(BASE_CONFIG, DB_URL);
