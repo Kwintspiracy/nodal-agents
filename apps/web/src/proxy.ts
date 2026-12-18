@@ -13,12 +13,15 @@
  *  2. Admission, in every auth mode: the one decision both servers share
  *     (`admitRequest`, packages/auth/src/lib/request-origin.ts). The Host
  *     names this machine; a request sent on behalf of a page (it carries an
- *     `Origin`) comes from a page this dashboard serves itself, or carries the
- *     install's secret; in the mode with no password, EVERY request proves who
- *     sends it: the browser by the dashboard cookie, a program (the CLI's
- *     probes, the e2e helpers) by the install's secret in an explicit header;
- *     a body has the media type its route takes. The cookie is never what
- *     lets a page in: the Origin rule does not count it.
+ *     `Origin`) comes from a page this dashboard serves itself, which means
+ *     its Origin is exactly the origin the request was addressed to (the
+ *     `Host`, with the scheme NEXT_PUBLIC_APP_URL declares for that address,
+ *     plain http otherwise), or carries the install's secret; in the mode
+ *     with no password, EVERY request proves who sends it: the browser by the
+ *     dashboard cookie, a program (the CLI's probes, the e2e helpers) by the
+ *     install's secret in an explicit header; a body has the media type its
+ *     route takes. The cookie is never what lets a page in: the Origin rule
+ *     does not count it.
  *  3. A browser without that proof gets the page that says how to get the
  *     link again (lib/launch-page.ts), on every path: never a blank error.
  *  4. In local-auth / bearer-token modes, whose proof is the sign-in: send a

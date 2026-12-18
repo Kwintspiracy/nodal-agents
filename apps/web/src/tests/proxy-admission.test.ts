@@ -17,7 +17,7 @@
 // the dashboard cookie), unless it says otherwise: what a browser WITHOUT it
 // gets is proxy-launch.test.ts.
 
-import { describe, it, expect, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, beforeEach } from 'vitest';
 import { dashboardCookieName, mintDashboardCookie } from '@nodal-agents/auth';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -156,6 +156,54 @@ describe('the dashboard proxy runs on every path @cap:se-connecter/moteur', () =
     expect(await decide(request('GET', '/logo-128.png'))).toBe('next');
     expect(await decide(request('GET', '/_next/static/chunks/main.js'))).toBe('next');
     expect(await decide(request('GET', '/agents'))).toBe('next');
+  });
+});
+
+describe('the own page is the origin the request was addressed to, scheme included @cap:se-connecter/moteur', () => {
+  // An install behind TLS declares its public address in APP_URL. Its own
+  // pages are at that exact origin; the http spelling of the same name is
+  // another origin, so another page.
+  const PUBLIC = 'https://app.example';
+  const previous = process.env['NEXT_PUBLIC_APP_URL'];
+  beforeEach(() => {
+    process.env['NEXT_PUBLIC_APP_URL'] = PUBLIC;
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env['NEXT_PUBLIC_APP_URL'];
+    else process.env['NEXT_PUBLIC_APP_URL'] = previous;
+  });
+
+  const action = (origin: string): NextRequest =>
+    request('POST', '/agents', {
+      host: 'app.example',
+      origin,
+      action: true,
+      type: 'text/plain;charset=UTF-8',
+      body: '[]',
+    });
+  const handler = (origin: string): NextRequest =>
+    request('POST', '/api/chat/stream', {
+      host: 'app.example',
+      origin,
+      type: 'application/json',
+      body: '{}',
+    });
+
+  it('a server action from the https page is served, from the http spelling refused', async () => {
+    expect(await decide(action(PUBLIC))).toBe('next');
+    expect(await decide(action('http://app.example'))).toBe('403 origin_not_allowed');
+  });
+
+  it('a route handler from the https page is served, from the http spelling refused', async () => {
+    expect(await decide(handler(PUBLIC))).toBe('next');
+    expect(await decide(handler('http://app.example'))).toBe('403 origin_not_allowed');
+  });
+
+  it('the dashboard reached on loopback keeps its plain-http own page, never the https spelling', async () => {
+    const onLoopback = (origin: string): NextRequest =>
+      request('POST', '/agents', { origin, action: true, type: 'text/plain', body: '[]' });
+    expect(await decide(onLoopback(OWN))).toBe('next');
+    expect(await decide(onLoopback('https://localhost:3000'))).toBe('403 origin_not_allowed');
   });
 });
 

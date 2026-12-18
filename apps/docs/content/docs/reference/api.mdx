@@ -62,9 +62,15 @@ in this order:
   `Origin` header. It is served only with a credential in an explicit header:
   the `WORKER_SECRET` bearer, the `BEARER_TOKEN` in `bearer-token` mode, or a
   paired device's key on the device routes. The dashboard also serves its own
-  pages (an `Origin` equal to the request's `Host`). A cookie never counts
-  here: the browser attaches it by itself. The runner serves no page, so any
-  other request carrying an `Origin` gets `403 origin_not_allowed`.
+  pages: an `Origin` exactly equal to the origin the request was addressed to,
+  scheme included (the request's `Host`, with the scheme of `APP_URL` when the
+  `Host` is `APP_URL`'s address, plain `http` otherwise). A proxy in front of
+  the dashboard must therefore pass the `Host` through, and its public address
+  must be the one `APP_URL` declares; otherwise the requests of its pages are
+  refused (`403`). A cookie never counts here: the browser attaches it by
+  itself. The runner serves no page, so any other request carrying an `Origin`
+  gets `403 origin_not_allowed`. A script, `curl` or a server-side call sends
+  no `Origin`: this rule does not apply to it, the next one does.
 - **Caller.** The proof described above. Otherwise `401 proof_required` or
   `401 proof_invalid`.
 - **Body type.** A request with a body declares a type its route takes:
