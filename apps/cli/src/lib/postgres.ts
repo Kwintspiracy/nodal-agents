@@ -3,16 +3,17 @@
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { renameWithRetry } from '@nodal-agents/shared/rename-with-retry';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
 import {
@@ -807,20 +808,31 @@ export async function resolvePgCtl(): Promise<string | null> {
  */
 /**
  * Where initdb works before its result becomes the data directory:
- * `<data dir>.creating-<random>`, next to it (same volume, so the rename is
- * one step).
+ * `<data dir>.creating-<12 lowercase hex>`, next to it (same volume, so the
+ * rename is one step).
  */
 const CREATING = '.creating-';
+const creatingName = (dataDir: string): string =>
+  `${dataDir}${CREATING}${randomBytes(6).toString('hex')}`;
+/** The exact names `creatingName` gives, for the data directory named `base`. */
+const isCreatingName = (base: string, name: string): boolean =>
+  name.length === base.length + CREATING.length + 12 &&
+  name.startsWith(base + CREATING) &&
+  /^[0-9a-f]{12}$/.test(name.slice(base.length + CREATING.length));
 
 /**
- * Remove what creations cut short left: the `<data dir>.creating-*` folders.
- * They are Nodal's by construction: only `createCluster` makes them, and no
- * server ever runs in one (a server starts in the data directory, after the
- * rename). So removing one can never remove a database anybody used.
+ * Remove what creations cut short left: the folders `createCluster` makes,
+ * and only those. A name of exactly that form (`creatingName`), and a real
+ * folder: not a file, not a link or a junction (never followed). Anything
+ * else next to the data directory is somebody's and is left alone, whatever
+ * its name starts with. No server ever runs in such a folder (a server starts
+ * in the data directory, after the rename), so removing one never removes a
+ * database anybody used. Called by `up` under its start lock: no creation is
+ * in progress in this folder while it runs.
  */
-function removeUnfinishedCreations(dataDir: string): void {
+export function removeUnfinishedCreations(dataDir: string): void {
   const parent = dirname(dataDir);
-  const prefix = basename(dataDir) + CREATING;
+  const base = basename(dataDir);
   let names: string[];
   try {
     names = readdirSync(parent);
@@ -828,8 +840,10 @@ function removeUnfinishedCreations(dataDir: string): void {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw err;
   }
-  for (const name of names.filter((n) => n.startsWith(prefix))) {
+  for (const name of names.filter((n) => isCreatingName(base, n))) {
     const leftover = join(parent, name);
+    const kind = lstatSync(leftover, { throwIfNoEntry: false });
+    if (kind === undefined || !kind.isDirectory() || kind.isSymbolicLink()) continue;
     try {
       rmSync(leftover, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
     } catch (err) {
@@ -879,13 +893,15 @@ async function createCluster(
   options: ConstructorParameters<EmbeddedPostgresCtor>[0],
   dataDir: string,
 ): Promise<void> {
-  const staging = `${dataDir}${CREATING}${randomBytes(6).toString('hex')}`;
+  const staging = creatingName(dataDir);
   // Nothing is cleaned up here when initdb fails: a creation that is killed
   // runs no cleanup either, and the next start removes what either left
   // (removeUnfinishedCreations). One path for both.
   await new EmbeddedPostgres({ ...options, databaseDir: staging }).initialise();
   try {
-    renameSync(staging, dataDir);
+    // A scanner or an indexer holding the new folder for a moment (Windows)
+    // is waited out, within a bound; past it, the error is said below.
+    renameWithRetry(staging, dataDir);
   } catch (err) {
     throw new Error(
       `EMBEDDED_POSTGRES_CREATION_NOT_PLACED: the new database was created in ${staging} ` +
