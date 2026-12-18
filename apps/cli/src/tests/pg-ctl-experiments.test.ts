@@ -47,8 +47,13 @@ import {
 } from '../lib/embedded-postgres-module.ts';
 import { startEmbeddedPostgres, stopOrphanPostgres } from '../lib/postgres.ts';
 import { runWindowsPowerShell } from '../lib/windows-powershell.ts';
+import { consolesUnder, read } from './console-probe.ts';
 
 const PG_PROBE = process.env['NODAL_PG_PROBE'] === '1';
+// The experiments to run, when a job names some (`NODAL_PG_PROBE_ONLY=a3,d`):
+// the ones already measured are not run again for nothing.
+const ONLY = (process.env['NODAL_PG_PROBE_ONLY'] ?? '').split(',').filter((x) => x !== '');
+const want = (id: string): boolean => PG_PROBE && (ONLY.length === 0 || ONLY.includes(id));
 const WIN = process.platform === 'win32';
 const ROOT = !WIN && typeof process.getuid === 'function' && process.getuid() === 0;
 const cliDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -182,7 +187,7 @@ const FOLDERS: Array<[string, string]> = WIN
       ['single quote', "a'b"],
     ];
 
-describe.runIf(PG_PROBE && !ROOT)(
+describe.runIf(want('a') && !ROOT)(
   'EXPERIMENT a: which folders pg_ctl carries through its own command line @cap:installer-et-demarrer/moteur',
   () => {
     it('a data folder, then an installation folder, holding characters the shell reads', async () => {
@@ -292,7 +297,7 @@ function witnesses(root: string): string[] {
   return found;
 }
 
-describe.runIf(PG_PROBE && !ROOT)(
+describe.runIf(want('a2') && !ROOT)(
   'EXPERIMENT a2: pg_ctl with nothing of the person on its shell line @cap:installer-et-demarrer/moteur',
   () => {
     it('the data folder through PGDATA, the log as a constant name in the working folder', async () => {
@@ -343,7 +348,7 @@ describe.runIf(PG_PROBE && !ROOT)(
 
 // ── b ──────────────────────────────────────────────────────────────────────
 
-describe.runIf(PG_PROBE && ROOT)(
+describe.runIf(want('b') && ROOT)(
   'EXPERIMENT b: Linux run as root, today and through pg_ctl @cap:installer-et-demarrer/moteur',
   () => {
     it('what the package does today, what pg_ctl does, and pg_ctl under the account the package creates', async () => {
@@ -641,7 +646,7 @@ async function foreground(form: Form, event: Event, b: Bins): Promise<string> {
   );
 }
 
-describe.runIf(PG_PROBE && !ROOT)(
+describe.runIf(want('c') && !ROOT)(
   'EXPERIMENT c: the foreground, today and through pg_ctl @cap:installer-et-demarrer/moteur',
   () => {
     const CASES: Array<[Form, Event]> = [
@@ -727,7 +732,7 @@ async function earlyFailure(failure: Failure, form: 'today' | 'pg_ctl', b: Bins)
   return `${failure} / ${form}: ${line}`;
 }
 
-describe.runIf(PG_PROBE && !ROOT)(
+describe.runIf(want('d') && !ROOT)(
   'EXPERIMENT d: early failures, today and through pg_ctl @cap:installer-et-demarrer/moteur',
   () => {
     for (const failure of ['port taken', 'wrong setting', 'other version'] as const) {
@@ -739,5 +744,248 @@ describe.runIf(PG_PROBE && !ROOT)(
         }, 300_000);
       }
     }
+  },
+);
+
+// ── a3 ─────────────────────────────────────────────────────────────────────
+//
+// The start form where NOTHING of the person reaches pg_ctl's shell line, the
+// installation folder included:
+//   · `cwd` = the installation's `bin` folder, given to spawn;
+//   · `-p ./postgres` (`.\\postgres` on Windows), a constant. pg_ctl.c: `case 'p'`
+//     sets `exec_path = pg_strdup(optarg)` (l.2319), and do_start looks the
+//     postgres binary up next to pg_ctl only when `exec_path == NULL` (l.951-952);
+//   · no `-l`: the line is then `exec "%s" %s%s < "%s" 2>&1` (l.494-495; Windows
+//     l.560-561) and the postmaster writes where pg_ctl's own output goes. That
+//     output is a FILE the launcher opens itself on the log, never a pipe;
+//   · the data folder through PGDATA, without -D (a2).
+// The installation is copied AFTER creation into folders named like the a2
+// cases; a folder the shell would run must leave no witness.
+//
+// The launcher is a plain script run by node: it opens the log, starts pg_ctl
+// with that file as its output, waits for it, writes what it saw, and exits.
+// On Windows it is run two ways: with a console of its own (hidden, as `up`
+// in a terminal, autostart's headless conhost or a service of #1274 would
+// have) and with none (DETACHED_PROCESS, as the detached `up` has today).
+// libuv sets CREATE_NO_WINDOW only when no stdio entry is an inherited
+// descriptor (src/win/process.c, `UV_INHERIT_FD`), and a file IS one: what
+// the console-less case does with that is measured, not assumed.
+
+const LAUNCHER = `
+const { openSync, closeSync, writeFileSync } = require('node:fs');
+const { spawn } = require('node:child_process');
+const o = JSON.parse(process.argv[2]);
+const say = (x) => writeFileSync(o.status, JSON.stringify(x));
+try {
+  const fd = openSync(o.log, 'a');
+  const t0 = Date.now();
+  const c = spawn(o.pgCtl, o.args, {
+    cwd: o.cwd,
+    env: { ...process.env, ...o.env },
+    stdio: ['ignore', fd, fd],
+    windowsHide: true,
+  });
+  closeSync(fd);
+  c.on('error', (e) => { say({ error: e.message }); process.exit(2); });
+  c.on('exit', (code) => { say({ code, ms: Date.now() - t0, pgCtlPid: c.pid }); process.exit(0); });
+} catch (e) {
+  say({ error: e.message });
+  process.exit(3);
+}
+`;
+
+type LauncherKind = 'console' | 'no console';
+
+interface A3Start {
+  pgCtl: { code?: number; ms?: number; pgCtlPid?: number; error?: string } | null;
+  launcherReturnedMs: number | null;
+  launcherPid: number;
+  desktop: string;
+}
+
+/** Starts the cluster in `data` through the a3 form, from a launcher of the kind given. */
+async function startA3(
+  bin: string,
+  data: string,
+  log: string,
+  postOpts: string,
+  kind: LauncherKind,
+): Promise<A3Start> {
+  const base = scratch();
+  const script = join(base, 'launcher.cjs');
+  const status = join(base, 'status.json');
+  writeFileSync(script, LAUNCHER);
+  const exe = WIN ? '.exe' : '';
+  const o = {
+    pgCtl: join(bin, `pg_ctl${exe}`),
+    cwd: bin,
+    args: ['start', '-p', WIN ? '.\\postgres' : './postgres', '-o', postOpts, '-w', '-t', '60'],
+    env: { PGDATA: data },
+    log,
+    status,
+  };
+  const before = WIN ? await read() : null;
+  const t0 = Date.now();
+  const child = spawn(process.execPath, [script, JSON.stringify(o)], {
+    stdio: kind === 'console' ? ['ignore', 'pipe', 'pipe'] : 'ignore',
+    detached: kind === 'no console',
+    windowsHide: true,
+  });
+  if (kind === 'no console') child.unref();
+  const launcherPid = child.pid ?? -1;
+  // The launcher has returned when it has exited AND, for the one whose
+  // output is a pipe, that pipe has closed: nothing it started holds it.
+  const returned = new Promise<number>((resolve) => {
+    if (kind === 'console') child.on('close', () => resolve(Date.now() - t0));
+    else child.on('exit', () => resolve(Date.now() - t0));
+  });
+  const launcherReturnedMs = await Promise.race([returned, sleep(150_000).then(() => null)]);
+  if (kind === 'no console') {
+    // A detached child's exit is not always reported to its parent: the
+    // status file is what says it has finished.
+    const end = Date.now() + 150_000;
+    while (!existsSync(status) && Date.now() < end) await sleep(200);
+  }
+  const pgCtl = existsSync(status)
+    ? (JSON.parse(readFileSync(status, 'utf8')) as A3Start['pgCtl'])
+    : null;
+  let desktop = '';
+  if (WIN && before !== null) {
+    const seen = consolesUnder(before, await read(), launcherPid);
+    desktop =
+      `consoles ${JSON.stringify(seen.consoles)}, new windows ${JSON.stringify(seen.newWindows)}, ` +
+      `tree ${JSON.stringify(seen.tree)}`;
+  }
+  return { pgCtl, launcherReturnedMs, launcherPid, desktop };
+}
+
+async function stopA3(bin: string, data: string): Promise<string> {
+  const exe = WIN ? '.exe' : '';
+  const r = await execa(join(bin, `pg_ctl${exe}`), ['stop', '-m', 'fast', '-w', '-t', '30'], {
+    cwd: bin,
+    env: { ...process.env, PGDATA: data },
+    reject: false,
+  });
+  return `stop ${String(r.exitCode)}`;
+}
+
+function describeStart(s: A3Start): string {
+  return (
+    `pg_ctl ${JSON.stringify(s.pgCtl)}, launcher returned ${s.launcherReturnedMs === null ? 'NOT within 150 s' : `in ${s.launcherReturnedMs} ms`}` +
+    (s.desktop !== '' ? `; ${s.desktop}` : '')
+  );
+}
+
+describe.runIf(want('a3') && !ROOT)(
+  'EXPERIMENT a3: nothing of the person on the shell line, the installation included @cap:installer-et-demarrer/moteur',
+  () => {
+    it('the installation copied after creation into folders the shell reads', async () => {
+      const b = await binaries();
+      const nativeDir = dirname(dirname(b.pgCtl));
+      const results: string[] = [];
+      for (const [name, folder] of SHELL_FOLDERS) {
+        const base = scratch();
+        const odd = join(base, `q ${folder}`);
+        mkdirSync(odd, { recursive: true });
+        for (const placement of [
+          'installation folder',
+          'installation, data and log folders',
+        ] as const) {
+          const holder = placement === 'installation folder' ? join(base, 'plain') : odd;
+          const data = join(holder, 'data');
+          const logs = join(holder, 'logs');
+          mkdirSync(logs, { recursive: true });
+          // Created by the binaries where the package put them, as today.
+          const failed = await initCluster(b.initdb, data);
+          if (failed !== null) {
+            const line = `a3, ${name}, ${placement}: ${failed}; witnesses ${JSON.stringify(witnesses(base))}`;
+            results.push(line);
+            say(line);
+            continue;
+          }
+          // Then the installation is copied AFTER creation into the odd folder.
+          const installation = join(odd, 'pg');
+          if (!existsSync(installation)) cpSync(nativeDir, installation, { recursive: true });
+          const bin = join(installation, 'bin');
+          clusters.push({ pgCtl: join(bin, WIN ? 'pg_ctl.exe' : 'pg_ctl'), data });
+          const port = await pickFreePort();
+          const log = join(logs, 'postgres.log');
+          const started = await startA3(bin, data, log, `-p ${port}`, 'console');
+          const ok = started.pgCtl?.code === 0;
+          const read2 = ok ? await connectAndRead(data, port, 'trust') : 'no';
+          const stop = ok ? await stopA3(bin, data) : 'not started';
+          const text = tail(log, 20_000);
+          const line =
+            `a3, ${name}, ${placement}: ${describeStart(started)}, ${stop}, ` +
+            `carried ${String(samePath(read2, data))} (${JSON.stringify(read2)}), ` +
+            `log ready ${String(/ready to accept connections/.test(text))}, ` +
+            `pg_ctl saw it ready ${String(/server started/.test(text))}, ` +
+            `witnesses ${JSON.stringify(witnesses(base))}`;
+          results.push(line);
+          say(ok ? line : `${line}; log ${JSON.stringify(tail(log, 800))}`);
+        }
+      }
+      // A measurement, one line per case above.
+      expect(results).toHaveLength(SHELL_FOLDERS.length * 2);
+    }, 1_500_000);
+
+    for (const failure of ['wrong setting', 'port taken'] as const) {
+      it(`an early failure, ${failure}: what reaches the log, and when the launcher returns`, async () => {
+        const b = await binaries();
+        const base = scratch();
+        const data = join(base, 'data');
+        const logs = join(base, 'logs');
+        mkdirSync(logs, { recursive: true });
+        const failed = await initCluster(b.initdb, data);
+        if (failed !== null) throw new Error(failed);
+        const bin = dirname(b.pgCtl);
+        clusters.push({ pgCtl: b.pgCtl, data });
+        const port = await pickFreePort();
+        const holder = createServer();
+        if (failure === 'port taken') {
+          await new Promise<void>((resolve) => holder.listen(port, resolve));
+        } else {
+          appendFileSync(join(data, 'postgresql.conf'), '\nnodal_probe_unknown_setting = on\n');
+        }
+        const log = join(logs, 'postgres.log');
+        let line: string;
+        try {
+          const started = await startA3(bin, data, log, `-p ${port}`, 'console');
+          if (started.pgCtl?.code === 0) await stopA3(bin, data);
+          line = `a3, ${failure}: ${describeStart(started)}; the log holds ${JSON.stringify(tail(log, 2500))}`;
+        } finally {
+          holder.close();
+        }
+        say(line);
+        expect(line).toContain(failure);
+      }, 300_000);
+    }
+
+    it.runIf(WIN)(
+      'a launcher with no console of its own (DETACHED_PROCESS)',
+      async () => {
+        const b = await binaries();
+        const base = scratch();
+        const data = join(base, 'data');
+        const logs = join(base, 'logs');
+        mkdirSync(logs, { recursive: true });
+        const failed = await initCluster(b.initdb, data);
+        if (failed !== null) throw new Error(failed);
+        const bin = dirname(b.pgCtl);
+        clusters.push({ pgCtl: b.pgCtl, data });
+        const port = await pickFreePort();
+        const log = join(logs, 'postgres.log');
+        const started = await startA3(bin, data, log, `-p ${port}`, 'no console');
+        const ok = started.pgCtl?.code === 0;
+        const read2 = ok ? await connectAndRead(data, port, 'trust') : 'no';
+        const stop = ok ? await stopA3(bin, data) : 'not started';
+        const line =
+          `a3, no console: ${describeStart(started)}, ${stop}, carried ${String(samePath(read2, data))}, ` +
+          `log ready ${String(/ready to accept connections/.test(tail(log, 20_000)))}`;
+        say(line);
+        expect(line).toContain('no console');
+      },
+      300_000,
+    );
   },
 );
