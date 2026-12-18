@@ -12,6 +12,7 @@ import { execa } from 'execa';
 import chalk from 'chalk';
 import { CONFIG_DIR } from '../lib/config.ts';
 import { currentCliLaunchArgv } from '../lib/env.ts';
+import { checkNodalFolder } from '../lib/start-lock.ts';
 import {
   installAutostart,
   readAutostartStatus,
@@ -66,6 +67,12 @@ export async function runService(
   action: 'install' | 'uninstall' | 'status',
   opts: { json?: boolean },
 ): Promise<void> {
+  // `install` registers a start of Nodal (on Windows, through a script written
+  // in the Nodal folder): the folder is checked first, as `up` checks it, before
+  // anything is written or registered (lib/start-lock.ts). `uninstall` and
+  // `status` are not: they must still remove, or read, what a start would
+  // refuse.
+  if (action === 'install') checkNodalFolder(process.env);
   const fx = effects();
   const status =
     action === 'install'
