@@ -128,28 +128,28 @@ async function stopCluster(install: Install): Promise<boolean> {
   return waitForPidDead(pid, 30_000);
 }
 
-// Ports given by the system (bound on 0, then released), never one of the
-// local install's, never one this file has already handed out — the way the
-// test kit's own clusters choose theirs.
+// Ports drawn by the test kit (`pickFreePort`, `test-ports.ts`): out of the
+// system's ephemeral ranges, so no passing outgoing connection of any program
+// can hold one; never one another test process holds, nor one this file has
+// already been given; never one of the local install's.
 //
-// Released before use, so another process can take one in between (review of
-// #1251, pass 2). It is answered on its own signal, and on nothing else — no
-// general retry that would hide a real failure:
+// Released before use, so a program LISTENING in the test range can still take
+// one in between (review of #1251, pass 2). It is answered on its own signal,
+// and on nothing else — no general retry that would hide a real failure:
 //   - `up` refuses a port by name ("Port conflict with a process that is not
 //     ours", naming the port) AND that port is still held once what the test
 //     launched is stopped (`heldByStranger`): `runUps` moves the install to
-//     another port and runs again. A refused port found free fails the test;
+//     another port and runs again. A refused port found free fails the test:
+//     a listener that left before the harness looked is not told apart from a
+//     wrong refusal, and the draw is what makes it not happen (pass 5);
 //   - a cluster this file starts itself fails to start and its port is held by
 //     a stranger (`heldByStranger` again): `startOnFreePort` starts it on
 //     another one.
 // Both at most three attempts, each move said on the test's output. What is
 // left is `up`'s own window between its probe and Postgres binding: the
 // product's, not the test's.
-const handedOut: number[] = [];
-async function freePort(): Promise<number> {
-  const port = await pickFreePort([...installedPorts(), ...handedOut]);
-  handedOut.push(port);
-  return port;
+function freePort(): Promise<number> {
+  return pickFreePort(installedPorts());
 }
 
 /** config.json's ports, or null while there is no readable one. */
