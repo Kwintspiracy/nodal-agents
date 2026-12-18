@@ -18,6 +18,7 @@ import {
   scanForMcpToolPrefixCopies,
   scanForNodalHomeCopies,
   scanForStateFileBypass,
+  scanForStateFilePathUsers,
   scanForOwnServerByName,
   scanForGitSpawnOutsideLauncher,
 } from '@nodal-agents/test-kit';
@@ -76,18 +77,122 @@ describe('architecture invariants', () => {
     assertNoViolations('chemin ~/.nodalai recopié', violations);
   });
 
-  it('hosts the ONE reader and writer of the state files — no direct write in apps/ or packages/ @cap:installer-et-demarrer/moteur', () => {
+  it('hosts the ONE reader and writer of the state files — in apps/, packages/ and scripts/ @cap:installer-et-demarrer/moteur', () => {
     // Repo-wide, like the two rules above: the config had two writers (CLI and
     // dashboard), both truncating it in place, and the bench wrote a third.
+    //
+    // WHAT IS NOT READ, as categories (each said here and in the PR):
+    //   - test files (`tests/`, `__tests__/`): they build homes to test the product;
+    //   - the release smokes (`scripts/smoke-*.mjs`): they write a whole, fresh
+    //     config into an EMPTY home before the packed product first runs. They
+    //     are the product's test harness, run in CI against the pack;
+    //   - inside a file allowed to know a path (STATE_FILE_PATH_USERS below), a
+    //     path copied into another variable is not followed: each of those
+    //     files was read for it, and a new one makes this test red.
     const repo = join(srcDir, '..', '..', '..');
-    const violations = ['apps', 'packages'].flatMap((root) =>
-      scanForStateFileBypass({
-        srcDir: join(repo, root),
-        skipDirs: ['tests', '__tests__'],
-        skipFiles: ['packages/shared/src/state-files.ts'],
-      }),
+    const norm = (f: string): string => f.split('\\').join('/');
+    const scan = { skipDirs: ['tests', '__tests__'] };
+
+    // Each line that NAMES a state file, and why it may.
+    const NAMED: readonly { file: string; line: string; why: string }[] = [
+      {
+        file: 'packages/shared/src/nodal-home.ts',
+        line: "'config.json': 'NODALAI_CONFIG_PATH',",
+        why: 'the one variable that moves one file of the home: a name, no path built',
+      },
+      {
+        file: 'packages/shared/src/nodal-instances.ts',
+        line: "'config.json': AbsolutePath,",
+        why: 'a key of the registry of instances, not a path',
+      },
+      {
+        file: 'packages/sandbox/src/policy.ts',
+        line: "const config = JSON.parse(readFileSync(join(configDir, 'config.json'), 'utf8')) as {",
+        why: "ComfyUI's own config.json, in ComfyUI's folder: not a Nodal file",
+      },
+      {
+        file: 'packages/test-kit/src/real-postgres.ts',
+        line: "configPath: string = join(homedir(), '.nodalai', 'config.json'),",
+        why: 'test helper, read only: the ports a real-Postgres test must avoid (test-kit cannot depend on shared)',
+      },
+      // Developer scripts under PLAIN Node (`.mjs`): they cannot load
+      // nodal-config-file.ts, whose imports carry no extension. Readers only;
+      // `configHoteDepuis` (scripts/lib/live-stack.mjs) tells an absent file
+      // from an unusable one and stops on the second.
+      {
+        file: 'scripts/bench-studio.mjs',
+        line: "const HOST_CONFIG = nodalHomeEntry('config.json');",
+        why: 'reads the ports of the stack it must not take',
+      },
+      {
+        file: 'scripts/boot-stack.mjs',
+        line: "const { workerSecret } = JSON.parse(readFileSync(nodalHomeEntry('config.json'), 'utf8'));",
+        why: 'reads the secret to call the stack it booted',
+      },
+      {
+        file: 'scripts/release-check.mjs',
+        line: "const FICHIER_LU = nodalHomeEntry('config.json');",
+        why: 'reads the ports of a stack that a build would kill',
+      },
+    ];
+    // Each file that may KNOW a state file's path: it reads and writes the file
+    // only through the module (or names the path in a message).
+    const STATE_FILE_PATH_USERS: readonly string[] = [
+      'apps/cli/src/commands/init.ts',
+      'apps/cli/src/commands/mcp.ts',
+      'apps/cli/src/commands/open.ts',
+      'apps/cli/src/commands/up.ts',
+      'apps/cli/src/lib/already-running.ts',
+      'apps/cli/src/lib/config.ts',
+      'apps/cli/src/lib/processes.ts',
+      'apps/runner/src/measure/job-announcement-cli.ts',
+      'apps/runner/src/measure/spoken-reasoning-cli.ts',
+      'apps/web/src/lib/actions.ts',
+      'apps/web/src/lib/cli-config.ts',
+      'packages/bench/src/campaign/instance.ts',
+      'packages/bench/src/sections/delegation.ts',
+      'packages/bench/src/workflows/stack.ts',
+      'packages/db/src/queries/master-key-guard.ts',
+      'packages/secrets/src/index.ts',
+      // The one variable that moves config.json (a name, no path built).
+      'packages/shared/src/nodal-home.ts',
+    ];
+
+    const skipFiles = [
+      'packages/shared/src/state-files.ts',
+      'packages/test-kit/src/architecture.ts',
+    ];
+    const isSmoke = (f: string): boolean => /\/scripts\/smoke-[^/]+\.mjs$/.test(norm(f));
+    const found = ['apps', 'packages', 'scripts']
+      .flatMap((root) => scanForStateFileBypass({ ...scan, srcDir: join(repo, root), skipFiles }))
+      .filter((v) => !isSmoke(v.file));
+    const allowed = (v: { file: string; text: string; rule: string }): boolean =>
+      v.rule === 'state-file-name' &&
+      NAMED.some((n) => norm(v.file).endsWith(n.file) && v.text === n.line.slice(0, 120));
+    assertNoViolations(
+      'fichier d’état nommé ou écrit hors de state-files.ts',
+      found.filter((v) => !allowed(v)),
     );
-    assertNoViolations('fichier d’état écrit hors de state-files.ts', violations);
+    expect(
+      NAMED.filter(
+        (n) => !found.some((v) => norm(v.file).endsWith(n.file) && v.text === n.line.slice(0, 120)),
+      ),
+      'an allowed line that no longer exists: remove it, or it would cover a new one',
+    ).toEqual([]);
+
+    const users = ['apps', 'packages', 'scripts']
+      .flatMap((root) =>
+        scanForStateFilePathUsers({ ...scan, srcDir: join(repo, root), skipFiles }),
+      )
+      .map((v) => norm(v.file));
+    expect(
+      users.filter((f) => !STATE_FILE_PATH_USERS.some((u) => f.endsWith(u))),
+      'a file that knows a state file’s path: it must read and write it through state-files.ts; once read for that, list it',
+    ).toEqual([]);
+    expect(
+      STATE_FILE_PATH_USERS.filter((u) => !users.some((f) => f.endsWith(u))),
+      'a listed file that no longer knows the path: remove it from the list',
+    ).toEqual([]);
   });
 
   it('hosts the ONE launcher of git — no git started for Nodal itself anywhere else in apps/ or packages/', () => {

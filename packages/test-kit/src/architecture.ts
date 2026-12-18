@@ -349,31 +349,62 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  * truncated it in place, and a crash in between left an empty file that the
  * next start took for a first run (B38-02, B49-14).
  *
- * Two fingerprints, read in `.ts` and `.tsx`:
- *   - a state file's PATH built outside the module: the config's name handed to
- *     `nodalHomeEntry` or `nodalHomePath`, and the names `secrets.key` and `processes.json`
- *     as quoted literals. The module exports the paths (`nodalConfigPath`,
- *     `masterKeyFilePath`, `processesFilePath`);
- *   - a `node:fs` write, rename, copy or removal aimed straight at one of those
- *     paths (`CONFIG_FILE`, `NODALAI_CONFIG_PATH`, `PROCESSES_FILE`, or a call
- *     to a path function).
- * Not caught: a path copied into another variable before the write, and a
- * name assembled at run time. Comments are not read as paths: the names
- * appear there in backticks, which neither fingerprint matches.
+ * Three fingerprints, read in `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` (scripts
+ * included: the caller passes the roots):
+ *   - `state-file-name`: a state file's NAME as a quoted literal (`'config.json'`,
+ *     `"secrets.key"`, `'processes.json'`), wherever it is used: building a path,
+ *     handing it to `nodalHomeEntry`, a computed join. The module exports the
+ *     paths (`nodalConfigPath`, `masterKeyFilePath`, `processesFilePath`), so
+ *     naming the file is how a second reader or writer starts. The caller lists
+ *     each allowed LINE with its reason;
+ *   - `state-file-path`: a mention of a state file's path as the module and the
+ *     CLI give it (`nodalConfigPath`, `masterKeyFilePath`, `masterKeyPath`,
+ *     `processesFilePath`, `CONFIG_FILE`, `PROCESSES_FILE`,
+ *     `NODALAI_CONFIG_PATH`). The caller lists each FILE allowed to know a path
+ *     (it reads and writes through the module): a new one is seen;
+ *   - `state-file-direct-write`: a `node:fs` or `node:fs/promises` write,
+ *     rename, copy, chmod or removal aimed straight at one of those paths,
+ *     called bare or as a method (`fs.writeFileSync(`, `fsp.rename(`).
+ *
+ * THE LIMIT, as a category: inside a file allowed to know a path, a path
+ * copied into another variable before an `fs` call is not followed. Those
+ * files are few, listed, and each was read for it; the list is what a new one
+ * has to get past. Comments are not read: the names appear there in
+ * backticks, which no fingerprint matches.
  */
-export const STATE_FILE_PATH_PATTERN =
-  /nodalHome(?:Entry|Path)\(\s*['"]config\.json['"]|['"](?:secrets\.key|processes\.json)['"]/;
+export const STATE_FILE_NAME_PATTERN = /(['"])(?:config\.json|secrets\.key|processes\.json)\1/;
+export const STATE_FILE_PATH_IDENTIFIER_PATTERN =
+  /\b(?:nodalConfigPath|masterKeyFilePath|masterKeyPath|processesFilePath|CONFIG_FILE|PROCESSES_FILE|NODALAI_CONFIG_PATH)\b/;
 export const STATE_FILE_DIRECT_WRITE_PATTERN =
-  /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|copyFileSync|copyFile|cpSync|createWriteStream|truncateSync|truncate|rmSync|rm|unlinkSync|unlink|openSync|open)\(\s*(?:CONFIG_FILE|NODALAI_CONFIG_PATH|PROCESSES_FILE|(?:nodalConfigPath|masterKeyFilePath|masterKeyPath|processesFilePath)\()/;
+  /\b(?:\w+\.)?(?:writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|copyFileSync|copyFile|cpSync|cp|createWriteStream|truncateSync|truncate|rmSync|rm|unlinkSync|unlink|openSync|open|chmodSync|chmod|linkSync|link|symlinkSync|symlink)\(\s*(?:CONFIG_FILE|NODALAI_CONFIG_PATH|PROCESSES_FILE|(?:nodalConfigPath|masterKeyFilePath|masterKeyPath|processesFilePath)\()/;
+
+const SCRIPT_AND_TS_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.cjs'] as const;
 
 export function scanForStateFileBypass(opts: ScanOptions): Violation[] {
+  const o = { ...opts, extensions: opts.extensions ?? SCRIPT_AND_TS_EXTENSIONS };
   return [
-    ...scanForPattern(opts, { pattern: STATE_FILE_PATH_PATTERN, rule: 'state-file-path-copy' }),
-    ...scanForPattern(opts, {
+    ...scanForPattern(o, { pattern: STATE_FILE_NAME_PATTERN, rule: 'state-file-name' }),
+    ...scanForPattern(o, {
       pattern: STATE_FILE_DIRECT_WRITE_PATTERN,
       rule: 'state-file-direct-write',
     }),
   ];
+}
+
+/** The files that mention a state file's path (one violation per file, its first line). */
+export function scanForStateFilePathUsers(opts: ScanOptions): Violation[] {
+  const o = { ...opts, extensions: opts.extensions ?? SCRIPT_AND_TS_EXTENSIONS };
+  const seen = new Set<string>();
+  return scanForPattern(o, {
+    pattern: STATE_FILE_PATH_IDENTIFIER_PATTERN,
+    rule: 'state-file-path',
+  }).filter((v) => {
+    // A comment that names the variable is not a use of the path.
+    if (/^(?:\/\/|\/\*|\*)/.test(v.text)) return false;
+    if (seen.has(v.file)) return false;
+    seen.add(v.file);
+    return true;
+  });
 }
 
 /**
