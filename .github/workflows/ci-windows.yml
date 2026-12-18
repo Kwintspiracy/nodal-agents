@@ -263,7 +263,7 @@ jobs:
         env:
           NODAL_CONSOLE_PROBE: '1'
           NODAL_PG_PROBE: '1'
-          NODAL_PG_PROBE_ONLY: a3
+          NODAL_PG_PROBE_ONLY: w
         working-directory: apps/cli
         run: pnpm exec vitest run src/tests/console-window-windows.test.ts src/tests/postgres-start-windows.test.ts src/tests/pg-ctl-experiments.test.ts
 
@@ -296,7 +296,7 @@ jobs:
         timeout-minutes: 60
         env:
           NODAL_PG_PROBE: '1'
-          NODAL_PG_PROBE_ONLY: a3
+          NODAL_PG_PROBE_ONLY: w
         working-directory: apps/cli
         run: pnpm exec vitest run src/tests/pg-ctl-experiments.test.ts
 
@@ -320,6 +320,6 @@ jobs:
         timeout-minutes: 30
         env:
           NODAL_PG_PROBE: '1'
-          NODAL_PG_PROBE_ONLY: a3
+          NODAL_PG_PROBE_ONLY: w
         working-directory: apps/cli
         run: pnpm exec vitest run src/tests/pg-ctl-experiments.test.ts

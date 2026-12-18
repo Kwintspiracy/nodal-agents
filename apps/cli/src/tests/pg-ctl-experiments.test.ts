@@ -36,7 +36,7 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -525,7 +525,7 @@ if ('${event}' -eq 'ctrl-c') {
 
 interface Form {
   name: string;
-  mode: 'today' | 'pg_ctl' | 'pg_ctl_a3';
+  mode: 'today' | 'pg_ctl' | 'pg_ctl_a3' | 'pg_ctl_w';
   signals: string;
 }
 const TODAY: Form = { name: 'today', mode: 'today', signals: '' };
@@ -791,15 +791,15 @@ const { spawn } = require('node:child_process');
 const o = JSON.parse(process.argv[2]);
 const say = (x) => writeFileSync(o.status, JSON.stringify(x));
 try {
-  const fd = openSync(o.log, 'a');
+  const fd = o.output === 'file' ? openSync(o.log, 'a') : null;
   const t0 = Date.now();
   const c = spawn(o.pgCtl, o.args, {
     cwd: o.cwd,
     env: { ...process.env, ...o.env },
-    stdio: ['ignore', fd, fd],
+    stdio: fd === null ? 'ignore' : ['ignore', fd, fd],
     windowsHide: true,
   });
-  closeSync(fd);
+  if (fd !== null) closeSync(fd);
   c.on('error', (e) => { say({ error: e.message }); process.exit(2); });
   c.on('exit', (code) => { say({ code, ms: Date.now() - t0, pgCtlPid: c.pid }); process.exit(0); });
 } catch (e) {
@@ -809,6 +809,18 @@ try {
 `;
 
 type LauncherKind = 'console' | 'no console';
+
+/**
+ * The two start forms measured:
+ *   · `a3`: see above;
+ *   · `w`: pg_ctl's output is NOT inherited (stdio ignore), so libuv gives it
+ *     a hidden console of its own; the log reaches pg_ctl as `-l postgres.log`,
+ *     a constant relative name in the log folder given as `cwd`; no `-p`:
+ *     pg_ctl finds postgres next to itself (find_other_exec, `"%s" -V` through
+ *     popen, exec.c l.330-332), the same lookup the postmaster itself makes at
+ *     every start under EXEC_BACKEND (postmaster.c l.1470-1475).
+ */
+type StartForm = 'a3' | 'w';
 
 interface A3Start {
   pgCtl: { code?: number; ms?: number; pgCtlPid?: number; error?: string } | null;
@@ -824,20 +836,42 @@ async function startA3(
   log: string,
   postOpts: string,
   kind: LauncherKind,
+  form: StartForm = 'a3',
 ): Promise<A3Start> {
   const base = scratch();
   const script = join(base, 'launcher.cjs');
   const status = join(base, 'status.json');
   writeFileSync(script, LAUNCHER);
   const exe = WIN ? '.exe' : '';
-  const o = {
-    pgCtl: join(bin, `pg_ctl${exe}`),
-    cwd: bin,
-    args: ['start', '-p', WIN ? '.\\postgres' : './postgres', '-o', postOpts, '-w', '-t', '60'],
-    env: { PGDATA: data },
-    log,
-    status,
-  };
+  const o =
+    form === 'a3'
+      ? {
+          pgCtl: join(bin, `pg_ctl${exe}`),
+          cwd: bin,
+          args: [
+            'start',
+            '-p',
+            WIN ? '.\\postgres' : './postgres',
+            '-o',
+            postOpts,
+            '-w',
+            '-t',
+            '60',
+          ],
+          env: { PGDATA: data },
+          output: 'file',
+          log,
+          status,
+        }
+      : {
+          pgCtl: join(bin, `pg_ctl${exe}`),
+          cwd: dirname(log),
+          args: ['start', '-l', basename(log), '-o', postOpts, '-w', '-t', '60'],
+          env: { PGDATA: data },
+          output: 'ignore',
+          log,
+          status,
+        };
   const before = WIN ? await read() : null;
   const t0 = Date.now();
   const child = spawn(process.execPath, [script, JSON.stringify(o)], {
@@ -865,10 +899,18 @@ async function startA3(
     : null;
   let desktop = '';
   if (WIN && before !== null) {
-    const seen = consolesUnder(before, await read(), launcherPid);
+    // Two roots: the launcher, and pg_ctl. pg_ctl has exited by now, so the
+    // tree from the launcher stops at it; what pg_ctl started (cmd, postgres,
+    // a console created for pg_ctl) hangs from pg_ctl's own pid.
+    const after = await read();
+    const seen = consolesUnder(before, after, launcherPid);
+    const fromPgCtl =
+      pgCtl?.pgCtlPid !== undefined ? consolesUnder(before, after, pgCtl.pgCtlPid) : null;
     desktop =
-      `consoles ${JSON.stringify(seen.consoles)}, new windows ${JSON.stringify(seen.newWindows)}, ` +
-      `tree ${JSON.stringify(seen.tree)}`;
+      `consoles from the launcher ${JSON.stringify(seen.consoles)}, ` +
+      `consoles from pg_ctl ${JSON.stringify(fromPgCtl?.consoles ?? 'pg_ctl pid unknown')}, ` +
+      `new windows ${JSON.stringify(seen.newWindows)}, ` +
+      `tree from pg_ctl ${JSON.stringify(fromPgCtl?.tree ?? [])}`;
   }
   return { pgCtl, launcherReturnedMs, launcherPid, desktop };
 }
@@ -890,142 +932,193 @@ function describeStart(s: A3Start): string {
   );
 }
 
-describe.runIf(want('a3') && !ROOT)(
-  'EXPERIMENT a3: nothing of the person on the shell line, the installation included @cap:installer-et-demarrer/moteur',
-  () => {
-    it('the installation copied after creation into folders the shell reads', async () => {
-      const b = await binaries();
-      const nativeDir = dirname(dirname(b.pgCtl));
-      const results: string[] = [];
-      for (const [name, folder] of SHELL_FOLDERS) {
-        const base = scratch();
-        const odd = join(base, `q ${folder}`);
-        mkdirSync(odd, { recursive: true });
-        for (const placement of [
-          'installation folder',
-          'installation, data and log folders',
-        ] as const) {
-          const holder = placement === 'installation folder' ? join(base, 'plain') : odd;
-          const data = join(holder, 'data');
-          const logs = join(holder, 'logs');
-          mkdirSync(logs, { recursive: true });
-          // Created by the binaries where the package put them, as today.
-          const failed = await initCluster(b.initdb, data);
-          if (failed !== null) {
-            const line = `a3, ${name}, ${placement}: ${failed}; witnesses ${JSON.stringify(witnesses(base))}`;
+for (const sf of ['a3', 'w'] as const) {
+  describe.runIf(want(sf) && !ROOT && (sf === 'a3' || WIN))(
+    `EXPERIMENT ${sf}: the start form ${sf}, the installation included @cap:installer-et-demarrer/moteur`,
+    () => {
+      it('the installation copied after creation into folders the shell reads', async () => {
+        const b = await binaries();
+        const nativeDir = dirname(dirname(b.pgCtl));
+        const results: string[] = [];
+        for (const [name, folder] of SHELL_FOLDERS) {
+          const base = scratch();
+          const odd = join(base, `q ${folder}`);
+          mkdirSync(odd, { recursive: true });
+          for (const placement of [
+            'installation folder',
+            'installation, data and log folders',
+          ] as const) {
+            const holder = placement === 'installation folder' ? join(base, 'plain') : odd;
+            const data = join(holder, 'data');
+            const logs = join(holder, 'logs');
+            mkdirSync(logs, { recursive: true });
+            // Created by the binaries where the package put them, as today.
+            const failed = await initCluster(b.initdb, data);
+            if (failed !== null) {
+              const line = `${sf}, ${name}, ${placement}: ${failed}; witnesses ${JSON.stringify(witnesses(base))}`;
+              results.push(neutral(line, folder));
+              say(neutral(line, folder));
+              continue;
+            }
+            // Then the installation is copied AFTER creation into the odd folder.
+            const installation = join(odd, 'pg');
+            if (!existsSync(installation)) cpSync(nativeDir, installation, { recursive: true });
+            const bin = join(installation, 'bin');
+            clusters.push({ pgCtl: join(bin, WIN ? 'pg_ctl.exe' : 'pg_ctl'), data });
+            const port = await pickFreePort();
+            const log = join(logs, 'postgres.log');
+            const started = await startA3(bin, data, log, `-p ${port}`, 'console', sf);
+            const ok = started.pgCtl?.code === 0;
+            const read2 = ok ? await connectAndRead(data, port, 'trust') : 'no';
+            const stop = ok ? await stopA3(bin, data) : 'not started';
+            const text = tail(log, 20_000);
+            const line =
+              `${sf}, ${name}, ${placement}: ${describeStart(started)}, ${stop}, ` +
+              `carried ${String(samePath(read2, data))} (${JSON.stringify(read2)}), ` +
+              `log ready ${String(/ready to accept connections/.test(text))}, ` +
+              `pg_ctl saw it ready ${String(/server started/.test(text))}, ` +
+              `witnesses ${JSON.stringify(witnesses(base))}`;
             results.push(neutral(line, folder));
-            say(neutral(line, folder));
-            continue;
+            say(neutral(ok ? line : `${line}; log ${JSON.stringify(tail(log, 800))}`, folder));
           }
-          // Then the installation is copied AFTER creation into the odd folder.
-          const installation = join(odd, 'pg');
-          if (!existsSync(installation)) cpSync(nativeDir, installation, { recursive: true });
+        }
+        // A measurement, one line per case above.
+        expect(results).toHaveLength(SHELL_FOLDERS.length * 2);
+      }, 1_500_000);
+
+      for (const failure of ['wrong setting', 'port taken'] as const) {
+        it(`an early failure, ${failure}: what reaches the log, and when the launcher returns`, async () => {
+          const b = await binaries();
+          const base = scratch();
+          const data = join(base, 'data');
+          const logs = join(base, 'logs');
+          mkdirSync(logs, { recursive: true });
+          const failed = await initCluster(b.initdb, data);
+          if (failed !== null) throw new Error(failed);
+          const bin = dirname(b.pgCtl);
+          clusters.push({ pgCtl: b.pgCtl, data });
+          const port = await pickFreePort();
+          const holder = createServer();
+          if (failure === 'port taken') {
+            await new Promise<void>((resolve) => holder.listen(port, resolve));
+          } else {
+            appendFileSync(join(data, 'postgresql.conf'), '\nnodal_probe_unknown_setting = on\n');
+          }
+          const log = join(logs, 'postgres.log');
+          let line: string;
+          try {
+            const started = await startA3(bin, data, log, `-p ${port}`, 'console', sf);
+            if (started.pgCtl?.code === 0) await stopA3(bin, data);
+            line = `${sf}, ${failure}: ${describeStart(started)}; the log holds ${JSON.stringify(tail(log, 2500))}`;
+          } finally {
+            holder.close();
+          }
+          say(line);
+          expect(line).toContain(failure);
+        }, 300_000);
+      }
+
+      // The terminal events, with pg_ctl started in the a3 form from a launcher
+      // in a terminal: with no handler at all (a `--detach` start leaves the
+      // cluster behind in that terminal's console), and with every handler of
+      // condition (i). On Windows pg_ctl shares the launcher's console here
+      // (see the head of a3): what the console's events then do to the
+      // postmaster is the measurement.
+      const mode = sf === 'a3' ? 'pg_ctl_a3' : 'pg_ctl_w';
+      const A3_NONE: Form = { name: `pg_ctl ${sf} form, no handler`, mode, signals: '' };
+      const A3_ALL: Form = {
+        name: `pg_ctl ${sf} form, handlers SIGINT, SIGTERM, SIGHUP, SIGBREAK`,
+        mode,
+        signals: 'SIGINT,SIGTERM,SIGHUP,SIGBREAK',
+      };
+      const TERMINAL: Array<[Form, Event]> = [
+        [A3_NONE, 'ctrl-c'],
+        [A3_NONE, 'close'],
+        [A3_ALL, 'ctrl-c'],
+        [A3_ALL, 'close'],
+      ];
+      for (const [form, event] of TERMINAL) {
+        it(`${form.name} / ${event}`, async () => {
+          const line = await foreground(form, event, await binaries());
+          say(`${sf} terminal: ${line}`);
+          expect(line).toContain(event);
+        }, 600_000);
+      }
+
+      it.runIf(WIN)(
+        'the installation in a folder named with ! while cmd has delayed expansion on',
+        async () => {
+          const b = await binaries();
+          const nativeDir = dirname(dirname(b.pgCtl));
+          const base = scratch();
+          const folder = 'a!PATH!b';
+          const installation = join(base, `q ${folder}`, 'pg');
+          cpSync(nativeDir, installation, { recursive: true });
           const bin = join(installation, 'bin');
-          clusters.push({ pgCtl: join(bin, WIN ? 'pg_ctl.exe' : 'pg_ctl'), data });
+          const data = join(base, 'data');
+          const logs = join(base, 'logs');
+          mkdirSync(logs, { recursive: true });
+          const failed = await initCluster(b.initdb, data);
+          if (failed !== null) throw new Error(failed);
+          clusters.push({ pgCtl: join(bin, 'pg_ctl.exe'), data });
+          // The registry value cmd reads at every start (`cmd /?`: "/V:ON ...
+          // can also be enabled by the DelayedExpansion registry value"), set for
+          // this runner's account and removed afterwards.
+          const key = 'HKCU\\Software\\Microsoft\\Command Processor';
+          const set = await execa(
+            'reg',
+            ['add', key, '/v', 'DelayedExpansion', '/t', 'REG_DWORD', '/d', '1', '/f'],
+            {
+              reject: false,
+            },
+          );
+          let line: string;
+          try {
+            const port = await pickFreePort();
+            const log = join(logs, 'postgres.log');
+            const started = await startA3(bin, data, log, `-p ${port}`, 'console', sf);
+            const ok = started.pgCtl?.code === 0;
+            const stop = ok ? await stopA3(bin, data) : 'not started';
+            line = neutral(
+              `${sf}, delayed expansion on (reg add exit ${String(set.exitCode)}), installation folder: ` +
+                `${describeStart(started)}, ${stop}; log ${JSON.stringify(tail(log, 1200))}`,
+              folder,
+            );
+          } finally {
+            await execa('reg', ['delete', key, '/v', 'DelayedExpansion', '/f'], { reject: false });
+          }
+          say(line);
+          expect(line).toContain('delayed expansion');
+        },
+        300_000,
+      );
+
+      it.runIf(WIN)(
+        'a launcher with no console of its own (DETACHED_PROCESS)',
+        async () => {
+          const b = await binaries();
+          const base = scratch();
+          const data = join(base, 'data');
+          const logs = join(base, 'logs');
+          mkdirSync(logs, { recursive: true });
+          const failed = await initCluster(b.initdb, data);
+          if (failed !== null) throw new Error(failed);
+          const bin = dirname(b.pgCtl);
+          clusters.push({ pgCtl: b.pgCtl, data });
           const port = await pickFreePort();
           const log = join(logs, 'postgres.log');
-          const started = await startA3(bin, data, log, `-p ${port}`, 'console');
+          const started = await startA3(bin, data, log, `-p ${port}`, 'no console', sf);
           const ok = started.pgCtl?.code === 0;
           const read2 = ok ? await connectAndRead(data, port, 'trust') : 'no';
           const stop = ok ? await stopA3(bin, data) : 'not started';
-          const text = tail(log, 20_000);
           const line =
-            `a3, ${name}, ${placement}: ${describeStart(started)}, ${stop}, ` +
-            `carried ${String(samePath(read2, data))} (${JSON.stringify(read2)}), ` +
-            `log ready ${String(/ready to accept connections/.test(text))}, ` +
-            `pg_ctl saw it ready ${String(/server started/.test(text))}, ` +
-            `witnesses ${JSON.stringify(witnesses(base))}`;
-          results.push(neutral(line, folder));
-          say(neutral(ok ? line : `${line}; log ${JSON.stringify(tail(log, 800))}`, folder));
-        }
-      }
-      // A measurement, one line per case above.
-      expect(results).toHaveLength(SHELL_FOLDERS.length * 2);
-    }, 1_500_000);
-
-    for (const failure of ['wrong setting', 'port taken'] as const) {
-      it(`an early failure, ${failure}: what reaches the log, and when the launcher returns`, async () => {
-        const b = await binaries();
-        const base = scratch();
-        const data = join(base, 'data');
-        const logs = join(base, 'logs');
-        mkdirSync(logs, { recursive: true });
-        const failed = await initCluster(b.initdb, data);
-        if (failed !== null) throw new Error(failed);
-        const bin = dirname(b.pgCtl);
-        clusters.push({ pgCtl: b.pgCtl, data });
-        const port = await pickFreePort();
-        const holder = createServer();
-        if (failure === 'port taken') {
-          await new Promise<void>((resolve) => holder.listen(port, resolve));
-        } else {
-          appendFileSync(join(data, 'postgresql.conf'), '\nnodal_probe_unknown_setting = on\n');
-        }
-        const log = join(logs, 'postgres.log');
-        let line: string;
-        try {
-          const started = await startA3(bin, data, log, `-p ${port}`, 'console');
-          if (started.pgCtl?.code === 0) await stopA3(bin, data);
-          line = `a3, ${failure}: ${describeStart(started)}; the log holds ${JSON.stringify(tail(log, 2500))}`;
-        } finally {
-          holder.close();
-        }
-        say(line);
-        expect(line).toContain(failure);
-      }, 300_000);
-    }
-
-    // The terminal events, with pg_ctl started in the a3 form from a launcher
-    // in a terminal: with no handler at all (a `--detach` start leaves the
-    // cluster behind in that terminal's console), and with every handler of
-    // condition (i). On Windows pg_ctl shares the launcher's console here
-    // (see the head of a3): what the console's events then do to the
-    // postmaster is the measurement.
-    const A3_NONE: Form = { name: 'pg_ctl a3 form, no handler', mode: 'pg_ctl_a3', signals: '' };
-    const A3_ALL: Form = {
-      name: 'pg_ctl a3 form, handlers SIGINT, SIGTERM, SIGHUP, SIGBREAK',
-      mode: 'pg_ctl_a3',
-      signals: 'SIGINT,SIGTERM,SIGHUP,SIGBREAK',
-    };
-    const TERMINAL: Array<[Form, Event]> = [
-      [A3_NONE, 'ctrl-c'],
-      [A3_NONE, 'close'],
-      [A3_ALL, 'ctrl-c'],
-      [A3_ALL, 'close'],
-    ];
-    for (const [form, event] of TERMINAL) {
-      it(`${form.name} / ${event}`, async () => {
-        const line = await foreground(form, event, await binaries());
-        say(`a3 terminal: ${line}`);
-        expect(line).toContain(event);
-      }, 600_000);
-    }
-
-    it.runIf(WIN)(
-      'a launcher with no console of its own (DETACHED_PROCESS)',
-      async () => {
-        const b = await binaries();
-        const base = scratch();
-        const data = join(base, 'data');
-        const logs = join(base, 'logs');
-        mkdirSync(logs, { recursive: true });
-        const failed = await initCluster(b.initdb, data);
-        if (failed !== null) throw new Error(failed);
-        const bin = dirname(b.pgCtl);
-        clusters.push({ pgCtl: b.pgCtl, data });
-        const port = await pickFreePort();
-        const log = join(logs, 'postgres.log');
-        const started = await startA3(bin, data, log, `-p ${port}`, 'no console');
-        const ok = started.pgCtl?.code === 0;
-        const read2 = ok ? await connectAndRead(data, port, 'trust') : 'no';
-        const stop = ok ? await stopA3(bin, data) : 'not started';
-        const line =
-          `a3, no console: ${describeStart(started)}, ${stop}, carried ${String(samePath(read2, data))}, ` +
-          `log ready ${String(/ready to accept connections/.test(tail(log, 20_000)))}`;
-        say(line);
-        expect(line).toContain('no console');
-      },
-      300_000,
-    );
-  },
-);
+            `${sf}, no console: ${describeStart(started)}, ${stop}, carried ${String(samePath(read2, data))}, ` +
+            `log ready ${String(/ready to accept connections/.test(tail(log, 20_000)))}`;
+          say(line);
+          expect(line).toContain('no console', sf);
+        },
+        300_000,
+      );
+    },
+  );
+}
