@@ -29,15 +29,20 @@ allow, the workspace's shared folder, and a temporary folder of its own. A
 write anywhere else is refused, and the result lists it under
 `sandbox.refusedWrites`.
 
-**Reads.** A command reads your files as you can, except Nodal's data
-folder (its keys, its settings, its database files), which it cannot read.
+**Reads.** A command reads your files as you can. Nodal's data folder (its
+keys, its settings, its database files) is refused to it where this computer
+holds the refusal: Nodal checks it when it starts, and where it does not hold,
+or could not be checked, Settings and the dashboard's banner say so (see
+[When it is available](#when-it-is-available)).
 
 **Network.**
 
 - The internet is reached over HTTP and HTTPS only, through a proxy Nodal
   runs on this computer. Nodal names it to every command in `HTTP_PROXY` and
   `HTTPS_PROXY`, which curl, git, npm, pip and Node read. A direct connection
-  to the internet is refused.
+  to the internet is refused where this computer holds the refusal: Nodal
+  checks it when it starts too, and says where it does not hold or could not
+  be checked.
 - This computer stays open to the command, directly, over any protocol: a
   local tool (ComfyUI, Ollama), a development server, a database.
 - A server a command starts is reached by the later commands of the same run.
@@ -49,8 +54,9 @@ folder (its keys, its settings, its database files), which it cannot read.
 A confined command talks to everything that listens on this computer, Nodal's
 own ports included. That is what lets an agent use your local tools; it is
 also what a command could misuse. What protects Nodal itself is not a network
-wall but proof, kept in Nodal's data folder, which no confined command can
-read:
+wall but proof, kept in Nodal's data folder, which a confined command cannot
+read where this computer holds the refusal (see
+[When it is available](#when-it-is-available)):
 
 - **The runner** asks for the install's key on every route but two: the
   gestures a device makes to ask for its own key before it has one. Anyone who
@@ -87,11 +93,19 @@ what the sandbox relies on.
   could not be checked (the computer was offline when Nodal started, for
   example), the sandbox stays **on**: everything else it confines still holds.
   The weakness is listed by name among the known limits in Settings, in the
-  runner's log, and in the dashboard's banner. Restart Nodal to check again.
+  runner's log, and in the dashboard's banner; the line of the Sandbox screen
+  it contradicts shows what applies instead (`Nothing` under Cannot read,
+  `Direct internet` under Network) or `Not checked`, with what was found. Restart
+  Nodal to check again. A check that fails to run is a weakness that says so,
+  never a reason to turn the sandbox off.
 - **Whether a program on this computer can open a server started in a
   container.** Nodal starts a server in a container and connects to it from
   outside. Whatever the answer, the sandbox stays on; the answer is shown
   among the known limits, and the agent is told it.
+- **That the check itself ends.** If it has not finished 30 seconds after it
+  started, the sandbox is **unavailable** for this start
+  (`SANDBOX_PROBE_TIMEOUT`), so that nothing waits for it: commands run
+  without confinement, and say so. Restart Nodal to check again.
 
 ## What it does not stop
 
@@ -127,13 +141,14 @@ network ones:
 The weaknesses the check can find on a computer, each shown by name when it
 is found:
 
-| Limit                              | What it means                                                                                  |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `SANDBOX_EGRESS_OPEN`              | Commands can reach the internet directly, without Nodal's proxy.                               |
-| `SANDBOX_EGRESS_UNVERIFIED`        | Nodal could not check that commands are kept off the internet (an offline start, for example). |
-| `SANDBOX_NODAL_SECRETS_READABLE`   | Commands can read Nodal's key files, and could act as Nodal.                                   |
-| `SANDBOX_NODAL_SECRETS_UNVERIFIED` | Nodal could not check that commands cannot read its key files.                                 |
-| `SANDBOX_DATABASE_PASSWORD_KNOWN`  | Nodal's database still uses the password it was installed with. Restart Nodal to change it.    |
+| Limit                                  | What it means                                                                                  |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `SANDBOX_EGRESS_OPEN`                  | Commands can reach the internet directly, without Nodal's proxy.                               |
+| `SANDBOX_EGRESS_UNVERIFIED`            | Nodal could not check that commands are kept off the internet (an offline start, for example). |
+| `SANDBOX_NODAL_SECRETS_READABLE`       | Commands can read Nodal's key files, and could act as Nodal.                                   |
+| `SANDBOX_NODAL_SECRETS_UNVERIFIED`     | Nodal could not check that commands cannot read its key files.                                 |
+| `SANDBOX_DATABASE_PASSWORD_KNOWN`      | Nodal's database still uses the password it was installed with. Restart Nodal to change it.    |
+| `SANDBOX_DATABASE_PASSWORD_UNVERIFIED` | Nodal could not check whether its database still uses the password it was installed with.      |
 
 ## Related
 
