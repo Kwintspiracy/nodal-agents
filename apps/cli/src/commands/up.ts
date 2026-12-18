@@ -787,10 +787,17 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   }
 
   // Each port read on the addresses the install's table says it must be free
-  // on: another program there is refused, the same way on every system, the
-  // rest moves (`planInstallPorts`, lib/ports.ts). A program on an address it
-  // does not require is said, on every system, before any refusal: a start
-  // next to a program on an address `localhost` can lead to is not silent.
+  // on: another program there is refused, with the same text on every system,
+  // the rest moves (`planInstallPorts`, lib/ports.ts). A program on the
+  // wildcard of an address's family: on Windows the sweep reads it in netstat
+  // and refuses it; elsewhere only the plan's bind of the address can see it,
+  // and whether a wildcard listener stops that bind depends on the system (it
+  // stopped Postgres's on Linux, not on macOS, measured on #1258; the plan's
+  // own bind is not measured). Where it does not, the server then holds the
+  // specific address itself, next to the wildcard. A program on an
+  // address it does not require is said, on every system, before any refusal:
+  // a start next to a program on an address `localhost` can lead to is not
+  // silent.
   const { foreign, moves: portChanges, seen } = await planInstallPorts(config.ports, ghostPorts);
   answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>
     console.log(chalk.yellow(text)),
