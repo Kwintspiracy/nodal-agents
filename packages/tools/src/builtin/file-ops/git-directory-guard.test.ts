@@ -45,7 +45,7 @@ import { docxCreateTool } from '../office-ops/docx';
 import { registerProjectTool, RegisterProjectInputSchema } from '../register-project';
 import { skillFileWriteTool, SkillFileWriteInputSchema } from '../skill-ops/skill-files';
 import { isGitDirectoryName, resolveWritePath, SHARED_WORKSPACE_LABEL } from './workspace';
-import { rename as guardedRename } from './guarded-fs';
+import * as guarded from './guarded-fs';
 
 const GIT = 'git_directory_write_refused';
 const WIN = process.platform === 'win32';
@@ -403,6 +403,10 @@ describe('file tools refuse to write in a .git directory @cap:travailler-sur-des
       // A volume can be set to make no 8.3 names: cmd then answers the long one.
       if (short.toLowerCase() === '.git') t.skip('this volume makes no 8.3 names');
       expect(isGitDirectoryName(short)).toBe(false);
+      // Refused at resolution already, before any approval card or intention.
+      await expect(resolveWritePath(ctx(), `repo8/${short}/config`)).rejects.toMatchObject({
+        code: GIT,
+      });
       await expectRefused(
         () =>
           fileWriteTool.execute(
@@ -509,16 +513,62 @@ describe('moving a folder that holds a .git is a write in that .git @cap:travail
     // and a grandparent (the .git is two levels down).
     for (const folder of ['repo', 'wt', 'grand']) {
       await expect(
-        guardedRename(join(WS, folder), join(WS, `${folder}-moved`)),
+        guarded.rename(join(WS, folder), join(WS, `${folder}-moved`)),
       ).rejects.toMatchObject({ code: GIT });
     }
     expect(await tree(WS)).toEqual(before);
   });
 
+  // Every write primitive of the package, called straight on a path in .git:
+  // the guard is in the primitive itself, whatever resolved the path.
+  const PRIMITIVES: Array<{ name: string; call: () => Promise<unknown> }> = [
+    { name: 'writeFile', call: () => guarded.writeFile(join(WS, 'repo', '.git', 'config'), 'NEW') },
+    {
+      name: 'writeFile (new file)',
+      call: () => guarded.writeFile(join(WS, 'repo', '.git', 'new'), 'NEW'),
+    },
+    { name: 'mkdir', call: () => guarded.mkdir(join(WS, 'fresh', '.git'), { recursive: true }) },
+    { name: 'unlink', call: () => guarded.unlink(join(WS, 'repo', '.git', 'config')) },
+    { name: 'rmdir', call: () => guarded.rmdir(join(WS, 'repo', '.git', 'hooks')) },
+    {
+      name: 'rename (into .git)',
+      call: () => guarded.rename(join(WS, 'src.txt'), join(WS, 'repo', '.git', 'config')),
+    },
+    {
+      name: 'rename (out of .git)',
+      call: () => guarded.rename(join(WS, 'repo', '.git', 'config'), join(WS, 'out')),
+    },
+    {
+      name: 'copyFile (into .git)',
+      call: () => guarded.copyFile(join(WS, 'src.txt'), join(WS, 'repo', '.git', 'copied')),
+    },
+    {
+      name: 'link (a second name in .git)',
+      call: () => guarded.link(join(WS, 'src.txt'), join(WS, 'repo', '.git', 'linked')),
+    },
+    {
+      name: 'link (a second name OF a file in .git)',
+      call: () => guarded.link(join(WS, 'repo', '.git', 'config'), join(WS, 'config-link')),
+    },
+    {
+      name: 'utimes',
+      call: () => guarded.utimes(join(WS, 'repo', '.git', 'config'), new Date(0), new Date(0)),
+    },
+    { name: 'openExclusive', call: () => guarded.openExclusive(join(WS, 'repo', '.git', 'x')) },
+    { name: 'through a junction', call: () => guarded.writeFile(join(WS, 'j', 'config'), 'NEW') },
+  ];
+  for (const prim of PRIMITIVES) {
+    it(`guarded-fs ${prim.name} refuses a path in .git, and changes nothing`, async () => {
+      const before = await tree(WS);
+      await expect(prim.call()).rejects.toMatchObject({ code: GIT });
+      expect(await tree(WS)).toEqual(before);
+    });
+  }
+
   it('a folder without a .git moves', async () => {
     await mkdir(join(WS, 'plain', 'deep'), { recursive: true });
     await writeFile(join(WS, 'plain', 'deep', 'a.txt'), 'A');
-    await guardedRename(join(WS, 'plain'), join(WS, 'plain-moved'));
+    await guarded.rename(join(WS, 'plain'), join(WS, 'plain-moved'));
     expect(await readFile(join(WS, 'plain-moved', 'deep', 'a.txt'), 'utf8')).toBe('A');
   });
 
