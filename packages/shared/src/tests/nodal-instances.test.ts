@@ -234,6 +234,37 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
     expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate).toEqual([]);
   });
 
+  // One reading per folder and process (private-folder.ts, `knownPrivate`):
+  // `up` opens its folder at its first step and again through each config
+  // write, and each reading is a PowerShell call on Windows. A later opening
+  // in the same process reads nothing; the next process reads again.
+  it('opened once per process: a later opening reads nothing, the next process reads again', () => {
+    const dir = join(user, 'home');
+    openNodalHome({ NODALAI_HOME: dir }, user);
+    // Widened after the opening, in the same process: not read again, so not seen.
+    widen(dir, 0o755);
+    expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate).toEqual([]);
+    if (process.platform !== 'win32') expect(statSync(dir).mode & 0o777).toBe(0o755);
+    // A new process (what this reset stands for) reads it, and makes it private.
+    _forgetPrivateFoldersForTests();
+    expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate.map((c) => c.path)).toEqual([
+      dir,
+    ]);
+  });
+
+  it('a folder removed and created again under the same path is read again, in the same process', () => {
+    const dir = join(user, 'home');
+    openNodalHome({ NODALAI_HOME: dir }, user);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir);
+    widen(dir, 0o755);
+    expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate.map((c) => c.path)).toEqual([
+      dir,
+    ]);
+    if (process.platform === 'win32') expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+    else expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
   it('a secret file already there with a wider list of its own is made private too', () => {
     const dir = join(user, 'home');
     openNodalHome({ NODALAI_HOME: dir }, user);

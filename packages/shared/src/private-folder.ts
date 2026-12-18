@@ -481,13 +481,45 @@ function writeAndRead(
 }
 
 /**
- * Folders found private, owner included, by this process: a later secret
- * write there does not read them again. Kept for the life of the process and
- * keyed by path: a folder replaced, or its permissions widened, after the
- * check is not seen until the next start (the limit is named in the head of
- * this file and in issue #1217's description).
+ * Folders found or made private, owner included, by this process, with the
+ * files read with them: a later opening of the Nodal folder, or a secret
+ * write there, does not read them again. ONE reading per folder and process,
+ * whoever asks (`up` opens its folder at its first step, then again through
+ * every config write; each opening cost a PowerShell call on Windows).
+ *
+ * Kept for the life of the process, and only while the folder is the same
+ * one: its identity on disk (device and file number) is compared, so a folder
+ * removed and created again under the same path is read again. Permissions
+ * widened on the same folder after the check are not seen until the next
+ * start (the limit is named in the head of this file and in #1217's
+ * description).
  */
-const knownPrivate = new Set<string>();
+interface KnownPrivate {
+  readonly identity: string;
+  readonly files: ReadonlySet<string>;
+}
+const knownPrivate = new Map<string, KnownPrivate>();
+
+/** The folder's identity on disk, or null when nothing is there. */
+function identityOf(dir: string): string | null {
+  const st = statSync(dir, { bigint: true, throwIfNoEntry: false });
+  return st === undefined ? null : `${st.dev}:${st.ino}`;
+}
+
+/** Whether this process already found `dir` private, with all of `files`. */
+function alreadyPrivate(dir: string, files: readonly string[]): boolean {
+  const known = knownPrivate.get(dir);
+  if (known === undefined || identityOf(dir) !== known.identity) return false;
+  return files.every((f) => known.files.has(f));
+}
+
+function rememberPrivate(dir: string, files: readonly string[]): void {
+  const identity = identityOf(dir);
+  if (identity === null) return;
+  const known = knownPrivate.get(dir);
+  const kept = known !== undefined && known.identity === identity ? [...known.files] : [];
+  knownPrivate.set(dir, { identity, files: new Set([...kept, ...files]) });
+}
 
 /**
  * Throw `PrivateFolderError` unless `dir`, and those of `files` that are
@@ -497,14 +529,12 @@ const knownPrivate = new Set<string>();
  */
 export function assertPrivateFolder(dir: string, files: readonly string[] = []): void {
   const key = resolve(dir);
-  if (files.length === 0 && knownPrivate.has(key)) return;
-  const reading = read(
-    key,
-    files.map((f) => resolve(f)),
-  );
+  const named = files.map((f) => resolve(f));
+  if (alreadyPrivate(key, named)) return;
+  const reading = read(key, named);
   const fault = 'unreadable' in reading ? reading.unreadable : faultOf(key, reading);
   if (fault !== null) throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, fault);
-  knownPrivate.add(key);
+  rememberPrivate(key, named);
 }
 
 /**
@@ -523,6 +553,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
   mkdirSync(key, { recursive: true, mode: 0o700 });
+  if (alreadyPrivate(key, named)) return [];
   const before = read(key, named);
   if ('unreadable' in before)
     throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, before.unreadable);
@@ -535,7 +566,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     );
   }
   if (plan.change.length === 0) {
-    knownPrivate.add(key);
+    rememberPrivate(key, named);
     return [];
   }
   let after: Reading;
@@ -557,7 +588,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
       `${fault} (after Nodal set its permissions)`,
     );
   }
-  knownPrivate.add(key);
+  rememberPrivate(key, named);
   return plan.change.map((path) => {
     const was = path === key ? before.folder : before.files.get(path);
     const now = path === key ? after.folder : after.files.get(path);
