@@ -62,6 +62,7 @@ import {
   MODEL_IMAGE_MEDIA_TYPES,
   SHARED_WORKSPACE_LABEL,
   formatBytes,
+  isGitDirectoryName,
   recordPlatformWrites,
   sniffImageMediaType,
   windowsDeviceName,
@@ -304,15 +305,19 @@ function displayName(file: InboundFile): string {
 const MAX_NAME_BYTES = 150;
 
 /**
- * Un nom que Windows prend pour un périphérique (`CON`, `nul.txt`, `con .txt`,
- * `COM1.pdf`…) reçoit un `_` devant. La règle est celle des outils fichiers
- * (`windowsDeviceName`), appliquée sur TOUS les systèmes : un fichier du
- * dossier partagé doit rester lisible par un runner Windows, et sous Windows
- * une écriture vers `con .txt` part dans la console — aucun octet sur le
- * disque (revue de #902).
+ * Un nom qu'un système ou git réserve reçoit un `_` devant, sur TOUS les
+ * systèmes, avec les règles mêmes des outils fichiers :
+ *   - un périphérique Windows (`CON`, `nul.txt`, `con .txt`, `COM1.pdf`…,
+ *     `windowsDeviceName`) : un fichier du dossier partagé doit rester lisible
+ *     par un runner Windows, et sous Windows une écriture vers `con .txt` part
+ *     dans la console — aucun octet sur le disque (revue de #902) ;
+ *   - le dossier de git (`.git` à toute casse, `.git.`, et les autres formes
+ *     de `isGitDirectoryName`) : le nom vient de l'expéditeur, et les outils
+ *     fichiers n'écrivent jamais dans les données de git (#1252, revue Codex
+ *     passe 1).
  */
-function notADevice(name: string): string {
-  return windowsDeviceName(name) === null ? name : `_${name}`;
+function notAReservedName(name: string): string {
+  return windowsDeviceName(name) === null && !isGitDirectoryName(name) ? name : `_${name}`;
 }
 
 /** L'extension d'un type, pour un nom qui n'en a pas. */
@@ -366,14 +371,14 @@ function cleanSegment(raw: string): string {
 function safePathSegment(raw: string): string {
   const cleaned = cutToBytes(cleanSegment(raw), MAX_NAME_BYTES);
   if (cleaned === '' || /^\.+$/.test(cleaned)) return '_';
-  return notADevice(cleaned);
+  return notAReservedName(cleaned);
 }
 
 /**
  * Le nom sous lequel un fichier reçu est écrit : le nom d'origine, valable
  * sous Windows, macOS et Linux. Seul le dernier segment compte (un nom ne
  * remonte jamais l'arborescence) ; les caractères interdits deviennent `_` ; un
- * nom réservé par Windows est préfixé ; un nom trop long est coupé en gardant
+ * nom réservé par Windows ou par git est préfixé ; un nom trop long est coupé en gardant
  * son extension ; un nom sans extension reçoit celle de son type quand on la
  * connaît ; un nom vide prend celui de son type (`image.jpg`, `file`).
  */
@@ -391,7 +396,7 @@ export function safeFileName(raw: string | null, mediaType: string | null): stri
     const stem = ext === '' ? name : name.slice(0, dot);
     name = `${cutToBytes(stem, MAX_NAME_BYTES - utf8Length(ext)).replace(/[. ]+$/, '')}${ext}`;
   }
-  return notADevice(name);
+  return notAReservedName(name);
 }
 
 /**

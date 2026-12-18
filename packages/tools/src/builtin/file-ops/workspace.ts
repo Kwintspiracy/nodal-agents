@@ -11,16 +11,19 @@
 //   3. Absolute paths passed by the LLM must resolve INSIDE exactly one
 //      known workspace root; anything else is path_traversal_blocked.
 
-import { lstat, readlink, realpath, stat } from 'node:fs/promises';
+import { createReadStream, type Stats } from 'node:fs';
+import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import {
   resolve as resolvePath,
   relative as relativePath,
+  join as joinPath,
   sep,
   isAbsolute,
   dirname,
 } from 'node:path';
 import type { ToolContext } from '../../types';
 import { cheminConstate, currentContentWrittenByAgentOf } from '../../verification/record-constat';
+import { resolveSkillRoot } from '../skill-ops/skill-root';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -68,28 +71,36 @@ export const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 
 // ─── Errors ───────────────────────────────────────────────────────────────────
 
+/** The stable codes a `WorkspaceError` carries, the ones a refusal names. */
+export type WorkspaceErrorCode =
+  | 'workspace_not_configured'
+  | 'path_traversal_blocked'
+  | 'workspace_invalid'
+  | 'workspace_label_required'
+  | 'workspace_label_unknown'
+  | 'shared_file_changed'
+  | 'git_directory_write_refused'
+  | 'write_path_not_normalized';
+
 export class WorkspaceError extends Error {
-  readonly code:
-    | 'workspace_not_configured'
-    | 'path_traversal_blocked'
-    | 'workspace_invalid'
-    | 'workspace_label_required'
-    | 'workspace_label_unknown'
-    | 'shared_file_changed';
-  constructor(
-    code:
-      | 'workspace_not_configured'
-      | 'path_traversal_blocked'
-      | 'workspace_invalid'
-      | 'workspace_label_required'
-      | 'workspace_label_unknown'
-      | 'shared_file_changed',
-    message: string,
-  ) {
+  readonly code: WorkspaceErrorCode;
+  constructor(code: WorkspaceErrorCode, message: string) {
     super(message);
     this.name = 'WorkspaceError';
     this.code = code;
   }
+}
+
+/**
+ * The refusal a file tool returns for a `WorkspaceError`: its message, for the
+ * model to act on, and its stable code. One shape for every writer.
+ */
+export function workspaceRefusal(err: WorkspaceError): {
+  ok: false;
+  reason: string;
+  code: WorkspaceErrorCode;
+} {
+  return { ok: false, reason: err.message, code: err.code };
 }
 
 // ─── assertWorkspacesConfigured ───────────────────────────────────────────────
@@ -161,6 +172,19 @@ export async function resolveAndCheckPath(
   ctx: Pick<ToolContext, 'workspaces'>,
   requestedPath: string,
 ): Promise<string> {
+  return (await resolvePaths(ctx, requestedPath)).canonical;
+}
+
+/**
+ * `resolveAndCheckPath`, giving both forms of the path: `lexical`, as the
+ * agent wrote it joined under the workspace it selects (`..` resolved, links
+ * NOT followed), and `canonical`, the checked real path. The `.git` guard
+ * reads the first (`resolveWritePath`).
+ */
+async function resolvePaths(
+  ctx: Pick<ToolContext, 'workspaces'>,
+  requestedPath: string,
+): Promise<ResolvedPaths> {
   const workspaces = assertWorkspacesConfigured(ctx);
 
   if (isAbsolute(requestedPath)) {
@@ -537,7 +561,16 @@ export async function followLinks(
  *      exist yet (file_write creating a new file) — in that case we still
  *      realpath the PARENT to be safe.
  */
-async function resolveUnderRoot(workspaceRoot: string, requestedPath: string): Promise<string> {
+/** A path as written under its workspace, and its checked real form. */
+interface ResolvedPaths {
+  lexical: string;
+  canonical: string;
+}
+
+async function resolveUnderRoot(
+  workspaceRoot: string,
+  requestedPath: string,
+): Promise<ResolvedPaths> {
   const realRoot = await realpath(workspaceRoot).catch(() => {
     throw new WorkspaceError(
       'workspace_invalid',
@@ -598,7 +631,429 @@ async function resolveUnderRoot(workspaceRoot: string, requestedPath: string): P
   }
 
   await probeCanonical();
-  return probeCanonical();
+  return { lexical, canonical: await probeCanonical() };
+}
+
+// ─── The .git guard: file tools never write git's own data ────────────────────
+
+/**
+ * Code points HFS+ ignores in a name, so `.g\u200cit` IS `.git` on a Mac
+ * volume. The list git itself skips in `is_hfs_dotgit` (utf8.c).
+ */
+const HFS_IGNORABLE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+/**
+ * A path segment that names git's own directory (or its `gitdir:` file) on
+ * SOME filesystem git protects: `.git` in any case; on NTFS the same name
+ * with trailing dots or spaces (Windows strips them: `.git.` creates `.git`),
+ * and a stream of it (`.git:x`, `.git::$INDEX_ALLOCATION`, which creates the
+ * directory); on HFS+ the name with ignorable code points in it. These are the
+ * names git refuses in a tree on every platform (`is_ntfs_dotgit`,
+ * `is_hfs_dotgit`, core.protectNTFS and core.protectHFS on by default): one
+ * rule everywhere, because a folder written on one system is opened on another.
+ *
+ * An 8.3 short name (`GIT~1`) is NOT judged as text: it exists only once the
+ * `.git` it shortens exists, and the real path then gives it away (step 3 of
+ * `guardWritePath`). A folder named `git~1` that shortens nothing is ordinary.
+ *
+ * `.gitignore`, `.gitattributes`, `.gitmodules`, `.github`, `x.git` and
+ * `projet.git` are other names. Pure: no I/O.
+ */
+export function isGitDirectoryName(segment: string): boolean {
+  return gitEntryName(segment) === '.git';
+}
+
+/**
+ * The name an entry gets ON DISK on the most forgiving filesystem git
+ * protects: HFS+ ignorable code points dropped, case folded, an NTFS stream
+ * (`:x`) cut, trailing dots and spaces stripped. What a name about to be
+ * written is compared with: `.git`, and git's own entries (`HEAD`, `objects`,
+ * `refs`, `commondir`).
+ */
+function gitEntryName(segment: string): string {
+  const name = segment.replace(HFS_IGNORABLE, '').toLowerCase();
+  const colon = name.indexOf(':');
+  return (colon === -1 ? name : name.slice(0, colon)).replace(/[. ]+$/, '');
+}
+
+/** The first segment of `path` that names a `.git` (see above), or null. Both separators. */
+export function gitDirectorySegment(path: string): string | null {
+  for (const segment of path.split(/[\\/]+/)) {
+    if (segment !== '' && isGitDirectoryName(segment)) return segment;
+  }
+  return null;
+}
+
+function gitDirectoryRefusal(requestedPath: string, where: string): WorkspaceError {
+  return new WorkspaceError(
+    'git_directory_write_refused',
+    `Refused: "${requestedPath}" is inside git's own data: ${where}. File tools never ` +
+      'create, change, move or delete anything in a .git directory or in a folder git reads ' +
+      'as one (a bare repository, a separate git directory); reading it is allowed. To change ' +
+      'the repository, run a git command instead.',
+  );
+}
+
+declare const writeScopeBrand: unique symbol;
+
+/**
+ * The folders a write may change, and is judged UNDER: the workspace roots of
+ * the call (as configured and as real paths), or one skill folder. The owner
+ * chose them, never the agent: their names and the folders above them are not
+ * judged, so a workspace may live under `/srv/.git/project` or in a folder
+ * named `git~1`. Everything below a root is judged in full; a path that lands
+ * under no root is refused (`path_traversal_blocked`).
+ *
+ * Built by `writeScopeOf` only (the brand): every guarded write takes one, and
+ * there is no empty scope, no default, no scope that covers the whole disk.
+ */
+export interface WriteScope {
+  readonly roots: readonly [string, ...string[]];
+  readonly [writeScopeBrand]: true;
+}
+
+/**
+ * THE way to build a `WriteScope`, from the call's context: its workspaces
+ * (each as configured and as its real path), or `{ skill }` for the folder of
+ * an installed skill the agent holds (`resolveSkillRoot`, which throws
+ * `SkillFileError` when the skill is not assigned or not installed). No
+ * workspace throws `workspace_not_configured`, as every file tool does.
+ */
+export async function writeScopeOf(
+  ctx: Pick<ToolContext, 'workspaces' | 'skillStoreDir' | 'assignedSkillSlugs'>,
+  of?: { skill: string },
+): Promise<WriteScope> {
+  if (of !== undefined) {
+    return { roots: [await resolveSkillRoot(ctx, of.skill)] } as unknown as WriteScope;
+  }
+  const workspaces = assertWorkspacesConfigured(ctx);
+  const roots: string[] = [];
+  for (const ws of workspaces) {
+    roots.push(resolvePath(ws.path));
+    // A root that does not resolve keeps its written form only: nothing can
+    // be written under its real form, which is under no root.
+    const real = await realpath(ws.path).catch(() => null);
+    if (real !== null) roots.push(real);
+  }
+  return { roots } as unknown as WriteScope;
+}
+
+/** `path` relative to `root` (`''` when it is the root), or null when it is not under it. */
+function below(root: string, path: string): string | null {
+  // `relative` compares without case on Windows, and keeps `path`'s spelling.
+  const rel = relativePath(root, path);
+  if (rel === '') return '';
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return rel;
+}
+
+/** `path` cut at the deepest root of `scope` that holds it, or null under none. */
+function cutAtRoot(scope: WriteScope, path: string): { base: string; names: string[] } | null {
+  let base: string | null = null;
+  let rel = '';
+  for (const root of scope.roots) {
+    const r = below(root, path);
+    if (r !== null && (base === null || root.length > base.length)) {
+      base = root;
+      rel = r;
+    }
+  }
+  return base === null ? null : { base, names: rel.split(/[\\/]+/).filter(Boolean) };
+}
+
+/** The refusal of a write that lands, or goes, outside its scope. */
+function outsideScope(scope: WriteScope, requestedPath: string, where: string): WorkspaceError {
+  return new WorkspaceError(
+    'path_traversal_blocked',
+    `Refused: "${requestedPath}" ${where}, outside the folders this write may change ` +
+      `(${[...new Set(scope.roots)].join(', ')}).`,
+  );
+}
+
+/** `lstat`, null when nothing is there; any other failure refuses (fail closed). */
+async function lstatOrNull(path: string, requestedPath: string): Promise<Stats | null> {
+  return lstat(path).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw new WorkspaceError(
+      'workspace_invalid',
+      `Failed to read "${path}" while resolving "${requestedPath}": ${err.message}`,
+    );
+  });
+}
+
+/** The first `max` bytes of a file, as latin1 text (git reads 255 of HEAD). */
+async function readStart(path: string, max: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of createReadStream(path, { start: 0, end: max - 1 })) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString('latin1');
+}
+
+/**
+ * git's `validate_headref` (setup.c): `HEAD` is a link to `refs/…`, or a file
+ * that starts with `ref: refs/…` or with an object id. A directory is not one
+ * (git cannot read it); any other kind of entry (a pipe, a device) is counted
+ * as one without being opened.
+ */
+async function isHeadRef(path: string, requestedPath: string): Promise<boolean> {
+  const st = await lstatOrNull(path, requestedPath);
+  if (st === null || st.isDirectory()) return false;
+  if (st.isSymbolicLink()) return (await readlink(path)).startsWith('refs/');
+  if (!st.isFile()) return true;
+  const text = await readStart(path, 255).catch((err: Error) => {
+    throw new WorkspaceError(
+      'workspace_invalid',
+      `Failed to read "${path}" while resolving "${requestedPath}": ${err.message}`,
+    );
+  });
+  return /^ref:\s*refs\//.test(text) || /^[0-9a-f]{40}/i.test(text);
+}
+
+/** git's names for the entries that make a git directory, as the agent reads them. */
+const GIT_DIR_ENTRIES: Readonly<Record<string, string>> = {
+  head: 'HEAD',
+  objects: 'objects',
+  refs: 'refs',
+  commondir: 'commondir',
+};
+
+/**
+ * Whether the folder `dir` is git's data for a write that goes through it to
+ * `next`, and why. Two readings, said as they are:
+ *
+ *   - What is ALREADY on disk is read the way git reads it
+ *     (`is_git_directory`, setup.c): a valid `HEAD` (`validate_headref`: a
+ *     link to `refs/…`, a file starting with `ref: refs/…` or an object id),
+ *     and `objects` and `refs`, or a `commondir`.
+ *   - What the write is about to create or replace is judged by its NAME
+ *     only. In a folder that holds `objects` and `refs`, a file tool does not
+ *     create or replace an entry named `HEAD`, whatever it would contain;
+ *     next to a valid `HEAD`, it does not create or replace `objects` or
+ *     `refs` when that completes the pair, nor a `commondir`. The content to
+ *     come is not known when the path is judged, before approval, and a
+ *     refusal must not depend on the tool that writes.
+ *
+ * `objects`, `refs` and `commondir` count by existence, of any type. git
+ * tests `objects` and `refs` with `access(…, X_OK)`, and Git for Windows'
+ * `access` drops `X_OK` (compat/mingw.c, `mingw_access`: "X_OK is not
+ * supported by the MSVCRT version"), so a FILE with that name is enough
+ * there; one rule on every system takes that broader reading.
+ *
+ * A `commondir` is not followed: git reads it and looks for `objects` and
+ * `refs` where it points (`get_common_dir_noenv`); here a valid `HEAD` next to
+ * a `commondir` is git's data whatever it points to. A closed choice: it is
+ * the mark of a linked worktree's git directory, and following it would read
+ * outside the scope.
+ *
+ * Null when the folder is not git's data; otherwise the sentence that says
+ * why, naming the folder, for the agent to read. No git process is run.
+ */
+async function gitDirectoryReason(
+  dir: string,
+  next: string | undefined,
+  requestedPath: string,
+): Promise<string | null> {
+  const name = next === undefined ? null : gitEntryName(next);
+  const adds = name !== null && name in GIT_DIR_ENTRIES ? name : null;
+  // HEAD first, as git does: without one, nothing else is read.
+  const head = await isHeadRef(joinPath(dir, 'HEAD'), requestedPath);
+  if (!head && adds !== 'head') return null;
+  const exists = (entry: string) =>
+    stat(joinPath(dir, entry)).then(
+      () => true,
+      (err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+        throw new WorkspaceError(
+          'workspace_invalid',
+          `Failed to read "${joinPath(dir, entry)}" while resolving "${requestedPath}": ${err.message}`,
+        );
+      },
+    );
+  const commondir = await exists('commondir');
+  const objects = await exists('objects');
+  const refs = await exists('refs');
+  const list = (xs: string[]) =>
+    xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+
+  if (head && (commondir || (objects && refs))) {
+    const held = commondir ? ['a valid HEAD', 'a commondir'] : ['a valid HEAD', 'objects', 'refs'];
+    return `${dir} is a folder git reads as a repository: it holds ${list(held)}`;
+  }
+  if (adds === null) return null;
+  const after = {
+    head: head || adds === 'head',
+    commondir: commondir || adds === 'commondir',
+    objects: objects || adds === 'objects',
+    refs: refs || adds === 'refs',
+  };
+  if (!(after.head && (after.commondir || (after.objects && after.refs)))) return null;
+  const held = [
+    ...(head ? ['a valid HEAD'] : []),
+    ...(after.commondir
+      ? commondir
+        ? ['a commondir']
+        : []
+      : [...(objects ? ['objects'] : []), ...(refs ? ['refs'] : [])]),
+  ];
+  const entry = GIT_DIR_ENTRIES[adds];
+  return (
+    `${dir} holds ${list(held)}: file tools do not create or replace an entry named ` +
+    `${entry} in such a folder, whatever it would contain`
+  );
+}
+
+/**
+ * Where the path enters git's data, reading it the way the system will:
+ * component by component from its root, and at each existing LINK (symlink,
+ * junction) the names of its target too, before going on from there. Two
+ * questions at each step, both judged below the root only:
+ *   - the NAME: a `.git` (`isGitDirectoryName`), in the path, in a link's
+ *     target, or a `.git` that is a link itself; `realpath` would have
+ *     collapsed the last two;
+ *   - the FOLDER: each existing directory the path goes through, the root
+ *     included, is git's data (`gitDirectoryReason`): a bare repository, the
+ *     target of a `gitdir:` file, or a folder where the entry the path
+ *     creates is named `HEAD`, `objects`, `refs` or `commondir` and would
+ *     complete one.
+ * A path, or a link on the way, that leaves every root of `scope` is refused
+ * there (`path_traversal_blocked`): it is never judged by another rule. The
+ * part that does not exist yet is read as written. Null when the path stays
+ * out of git's data.
+ */
+async function gitDataOnTheWay(
+  scope: WriteScope,
+  lexical: string,
+  requestedPath: string,
+): Promise<string | null> {
+  const start = cutAtRoot(scope, lexical);
+  if (start === null) throw outsideScope(scope, requestedPath, `is ${lexical}`);
+  let { base: current, names: pending } = start;
+  let currentIsDir = true;
+  let hops = 0;
+  while (true) {
+    if (currentIsDir) {
+      const reason = await gitDirectoryReason(current, pending[0], requestedPath);
+      if (reason !== null) return reason;
+    }
+    const name = pending.shift();
+    if (name === undefined) return null;
+    if (isGitDirectoryName(name)) return `it passes through ${joinPath(current, name)}`;
+    const next = joinPath(current, name);
+    const st = await lstatOrNull(next, requestedPath);
+    if (st === null) {
+      // Nothing exists from here on: the rest is created as written.
+      const left = pending.find(isGitDirectoryName);
+      return left === undefined ? null : `it passes through ${joinPath(next, ...pending)}`;
+    }
+    if (st.isSymbolicLink()) {
+      if (++hops > MAX_LINK_HOPS) {
+        throw new WorkspaceError(
+          'path_traversal_blocked',
+          `Path "${requestedPath}" goes through more than ${MAX_LINK_HOPS} links.`,
+        );
+      }
+      const target = resolvePath(current, linkTargetAsPath(await readlink(next)));
+      // A target under no root (another disk, a network share) is refused
+      // without being read: no SMB handshake, no other rule.
+      const followed = cutAtRoot(scope, target);
+      if (followed === null) {
+        throw outsideScope(scope, requestedPath, `goes through ${next}, a link to ${target}`);
+      }
+      current = followed.base;
+      pending = [...followed.names, ...pending];
+      currentIsDir = true;
+      continue;
+    }
+    current = next;
+    currentIsDir = st.isDirectory();
+  }
+}
+
+/**
+ * THE guard every write of a file tool goes through, under the scope the
+ * write was resolved in. Throws `WorkspaceError`:
+ *   - `git_directory_write_refused` when `path` is, or is inside, git's own
+ *     data: a `.git` directory or `.git` file, a folder git reads as a git
+ *     directory (a bare repository, a separate git directory), or an entry
+ *     named `HEAD`, `objects`, `refs` or `commondir` that would complete one
+ *     (judged by its name, `gitDirectoryReason`);
+ *   - `path_traversal_blocked` when `path`, a link on its way, or its real
+ *     landing place lies under no root of `scope`.
+ *
+ * It judges where the write LANDS and every step on the way there, below the
+ * root it lies under:
+ *   1. `..` resolved first (`foo/../.git/config` is `.git/config`);
+ *   2. every name and every existing folder the path passes through, links
+ *      followed one by one (`gitDataOnTheWay`);
+ *   3. the real path of the deepest existing ancestor (`followLinks`, then
+ *      `realpath`): what only the system knows, an 8.3 short name (`GIT~2`) or
+ *      the on-disk case of an existing `.git`.
+ */
+export async function guardWritePath(
+  scope: WriteScope,
+  path: string,
+  requestedPath: string = path,
+): Promise<void> {
+  const lexical = resolvePath(path);
+  const found = await gitDataOnTheWay(scope, lexical, requestedPath);
+  if (found !== null) throw gitDirectoryRefusal(requestedPath, found);
+  const { canonical } = await followLinks(lexical, requestedPath);
+  const landing = cutAtRoot(scope, canonical);
+  if (landing === null) throw outsideScope(scope, requestedPath, `lands at ${canonical}`);
+  if (landing.names.some(isGitDirectoryName)) {
+    throw gitDirectoryRefusal(requestedPath, `it resolves to ${canonical}`);
+  }
+}
+
+/**
+ * A folder that HOLDS git's data (a repository, a bare one, or a parent of
+ * one) is git's data too: moving or removing it moves or removes the
+ * repository. Throws the same refusal when `path` is a directory that is, or
+ * holds at any depth, an entry named like `.git` or a folder git reads as a
+ * git directory (`gitDirectoryReason`, the same test as for a write). Links
+ * are not followed: what they point to is not moved with the folder. A path
+ * that is not a directory (or does not exist) passes.
+ */
+export async function guardRemovedPath(
+  scope: WriteScope,
+  path: string,
+  requestedPath: string = path,
+): Promise<void> {
+  await guardWritePath(scope, path, requestedPath);
+  const st = await lstat(path).catch(() => null);
+  if (st === null || !st.isDirectory()) return;
+  const pending = [path];
+  while (pending.length > 0) {
+    const dir = pending.pop() as string;
+    const reason = await gitDirectoryReason(dir, undefined, requestedPath);
+    if (reason !== null) throw gitDirectoryRefusal(requestedPath, `it holds git's data: ${reason}`);
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const at = joinPath(dir, entry.name);
+      if (isGitDirectoryName(entry.name)) {
+        throw gitDirectoryRefusal(requestedPath, `it holds ${at}`);
+      }
+      if (entry.isDirectory()) pending.push(at);
+    }
+  }
+}
+
+/**
+ * `resolveAndCheckPath` for a path a tool is about to WRITE (create, replace,
+ * move, rename, delete): the same resolution, then `guardWritePath` under the
+ * call's workspace roots. Every writer resolves its targets here, and declares
+ * them to the seam (`resolveWriteTargets`), so a refused call is refused before
+ * any approval card or intention is recorded.
+ */
+export async function resolveWritePath(
+  ctx: Pick<ToolContext, 'workspaces'>,
+  requestedPath: string,
+): Promise<string> {
+  const { lexical, canonical } = await resolvePaths(ctx, requestedPath);
+  // The path AS WRITTEN under its workspace: the canonical one has its links
+  // collapsed, and a `.git` that is a link would no longer show.
+  await guardWritePath(await writeScopeOf(ctx), lexical, requestedPath);
+  return canonical;
 }
 
 // ─── Convenience: get first workspace root (for tools that need the root) ──────
@@ -743,7 +1198,8 @@ export async function computeSharedOverwriteApproval(
 ): Promise<'require_approval' | undefined> {
   let resolved: string;
   try {
-    resolved = await resolveAndCheckPath(ctx, requestedPath);
+    // A write the .git guard refuses gates nothing: it never runs.
+    resolved = await resolveWritePath(ctx, requestedPath);
   } catch {
     return undefined;
   }

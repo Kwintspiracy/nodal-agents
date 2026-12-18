@@ -179,12 +179,11 @@ describe('le registre au seam d’exécution', () => {
       options(),
     );
 
-    // L'outil refuse comme aujourd'hui : P5 ne change RIEN au périmètre.
-    expect(res.outcome).toBe('success');
-    if (res.outcome !== 'success') return;
-    const output = res.output as { ok: boolean; reason?: string };
-    expect(output.ok).toBe(false);
-    expect(output.reason ?? '').not.toBe('');
+    // Refusé : P5 ne change RIEN au périmètre. Depuis #1252 le seam le refuse
+    // avant l'approbation, avec le code de la résolution.
+    expect(res.outcome).toBe('error');
+    if (res.outcome !== 'error') return;
+    expect(res.error).toMatch(/^path_traversal_blocked: /);
 
     // Le fichier n'existe pas, et aucun projet n'a été rattaché.
     await expect(readFile(dehors, 'utf8')).rejects.toThrow();

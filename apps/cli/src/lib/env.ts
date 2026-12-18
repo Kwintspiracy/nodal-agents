@@ -224,11 +224,13 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // local-trust. M-4: deliberately SEPARATE from workerSecret — the two
     // used to share a value, so a leak of workerSecret (the runner's auth
     // frontier) would also let an attacker forge a signed better-auth session
-    // cookie. `up` mints authSecret before building this (completeConfig,
-    // config.ts), so it is set in every normal boot path; the random fallback
-    // below only guards a caller that bypasses it (ephemeral — would invalidate sessions on
-    // every restart, which is a symptom to fix at the config layer, not a
-    // reason to crash boot or fall back to workerSecret).
+    // cookie. `up` adds authSecret to a config that lacks it, under its start
+    // lock, before it builds this env (completeConfig, lib/config.ts), so
+    // it is set on every boot through `up`; the random fallback below only
+    // guards a caller that builds this env without going through `up`
+    // (ephemeral — would invalidate sessions on every restart, which is a
+    // symptom to fix at the config layer, not a reason to crash boot or fall
+    // back to workerSecret).
     AUTH_SECRET: config.authSecret ?? randomBytes(32).toString('base64'),
     // WORKER_SECRET — same value as the runner — so sendTaskAction can sign
     // the POST /api/worker call. Without this the runner returns 403 and the
@@ -238,7 +240,8 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // dev server restarts. Without this Next.js auto-mints a new key on each
     // boot, invalidating action references in already-loaded pages
     // ("Server action was not found on the server" on next click).
-    // `up` guarantees this is set (completeConfig mints it before the start).
+    // `up` adds it to a config that lacks it before building this env
+    // (completeConfig, lib/config.ts).
     NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: config.serverActionsKey ?? '',
     // The Next.js standalone server reads HOSTNAME for its listener bind
     // (defaults to '0.0.0.0' when unset). Some host environments set

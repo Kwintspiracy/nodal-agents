@@ -10,8 +10,10 @@
 // LE PÉRIMÈTRE EST CELUI DE `file_write`, des deux côtés. La source et la
 // destination se résolvent par `resolveAndCheckPath` (libellé ou chemin
 // absolu, liens qui sortent refusés) : les dossiers de l'agent et `shared`,
-// rien d'autre. Les dossiers permis du bac à sable gouvernent les COMMANDES,
-// pas cet outil.
+// rien d'autre. Ce que l'appel ÉCRIT (la destination, la source d'un
+// déplacement) passe en plus le garde `.git` (`resolveWritePath`), et chaque
+// geste sur le disque passe par `guarded-fs.ts`. Les dossiers permis du bac à
+// sable gouvernent les COMMANDES, pas cet outil.
 //
 // LES OCTETS NE PASSENT JAMAIS PAR LE MODÈLE. L'outil renomme ou copie sur le
 // disque ; le résultat ne porte que les deux chemins et la taille. N'importe
@@ -53,18 +55,7 @@
 // qui échoue laisse la source en place (`claimName`, `removeSource`).
 
 import { randomBytes } from 'node:crypto';
-import {
-  copyFile,
-  link,
-  lstat,
-  mkdir,
-  open,
-  readFile,
-  rename,
-  stat,
-  unlink,
-  utimes,
-} from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -72,7 +63,22 @@ import type { ToolContext, ToolDefinition } from '../../types';
 import { failureText, filesCard } from '../../presenters';
 import { deliverableTypeForWrittenFile } from '../../verification/written-file-type';
 import {
+  copyFile,
+  link,
+  mkdir,
+  openExclusive,
+  openForReading,
+  rename,
+  unlink,
+  utimes,
+} from './guarded-fs';
+import {
   resolveAndCheckPath,
+  resolveWritePath,
+  writeScopeOf,
+  type WriteScope,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
   isProtectedWorkflowTemplate,
   WORKFLOW_TEMPLATE_PROTECTED_MESSAGE,
@@ -139,6 +145,8 @@ export type FileMoveOutput =
   | {
       ok: false;
       reason: string;
+      /** Le code stable d'un refus du périmètre (`WorkspaceError`). */
+      code?: WorkspaceErrorCode;
       /** Le fichier qui occupe déjà la destination, quand c'est la raison du refus (#933). */
       existing?: { path: string; bytes: number; modified: string };
     };
@@ -159,7 +167,7 @@ function errnoOf(err: unknown): string | undefined {
  * de la source.
  *
  * Le nom est raccroché au chemin DEMANDÉ, pas au chemin résolu : il repasse
- * ainsi par `resolveAndCheckPath` comme n'importe quel chemin de l'agent, et
+ * ainsi par `resolveWritePath` comme n'importe quel chemin écrit par l'agent, et
  * un libellé (`archive/`) reste un libellé.
  */
 async function resolveDestination(
@@ -168,11 +176,11 @@ async function resolveDestination(
   sourceName: string,
 ): Promise<{ ok: true; destination: string } | { ok: false; reason: string }> {
   const namesFolder = /[\\/]$/.test(requested);
-  const resolved = await resolveAndCheckPath(ctx, requested);
+  const resolved = await resolveWritePath(ctx, requested);
   const existing = await stat(resolved).catch(() => null);
   if (existing?.isDirectory() || (namesFolder && existing === null)) {
     const inFolder = `${requested.replace(/[\\/]+$/, '')}/${sourceName}`;
-    return { ok: true, destination: await resolveAndCheckPath(ctx, inFolder) };
+    return { ok: true, destination: await resolveWritePath(ctx, inFolder) };
   }
   if (namesFolder) {
     return {
@@ -206,9 +214,13 @@ function withSpelledName(resolved: string, requested: string): string {
  */
 async function resolveMove(
   ctx: Pick<ToolContext, 'workspaces'>,
-  input: Pick<FileMoveInput, 'source' | 'destination'>,
+  input: Pick<FileMoveInput, 'source' | 'destination' | 'copy'>,
 ): Promise<MovePaths> {
-  const source = await resolveAndCheckPath(ctx, input.source);
+  // La source d'un DÉPLACEMENT est écrite (elle quitte sa place) ; celle
+  // d'une copie est seulement lue.
+  const source = input.copy
+    ? await resolveAndCheckPath(ctx, input.source)
+    : await resolveWritePath(ctx, input.source);
   const st = await stat(source).catch((err: unknown) => {
     if (errnoOf(err) === 'ENOENT') return null;
     throw err;
@@ -263,17 +275,21 @@ function systemFailure(err: unknown, verb: 'move' | 'copy', input: FileMoveInput
  * avant de le poser ; le retire si la copie échoue.
  */
 async function copyToTemp(
+  scope: WriteScope,
   source: string,
   destination: string,
 ): Promise<{ tmp: string; id: BigIntStats }> {
-  const tmp = `${dirname(destination)}/.${basename(destination)}.${randomBytes(6).toString('hex')}.tmp`;
+  const tmp = join(
+    dirname(destination),
+    `.${basename(destination)}.${randomBytes(6).toString('hex')}.tmp`,
+  );
   try {
-    await copyFile(source, tmp);
+    await copyFile(scope, source, tmp);
     const st = await stat(source);
-    await utimes(tmp, st.atime, st.mtime);
+    await utimes(scope, tmp, st.atime, st.mtime);
     return { tmp, id: await placedId(tmp) };
   } catch (err) {
-    await unlink(tmp).catch(() => undefined);
+    await unlink(scope, tmp).catch(() => undefined);
     throw err;
   }
 }
@@ -290,13 +306,14 @@ async function copyIntoPlace(
   destination: string,
   destroyed: readonly string[],
 ): Promise<BigIntStats> {
-  const { tmp, id } = await copyToTemp(source, destination);
+  const scope = await writeScopeOf(ctx);
+  const { tmp, id } = await copyToTemp(scope, source, destination);
   try {
     await assertStillOurs(ctx, destroyed);
-    await rename(tmp, destination);
+    await rename(scope, tmp, destination);
     return id;
   } catch (err) {
-    await unlink(tmp).catch(() => undefined);
+    await unlink(scope, tmp).catch(() => undefined);
     throw err;
   }
 }
@@ -362,17 +379,17 @@ export const RESERVATION_BYTES = reservationMark().length;
 /** Ce que peut rendre un retrait : fait, refusé (ce n'est pas ce que l'appel a posé), ou l'erreur du système. */
 type Removal = 'removed' | 'not_ours' | 'kept' | { error: unknown };
 
-async function unlinkOurs(path: string): Promise<Removal> {
-  return unlink(path).then(
+async function unlinkOurs(scope: WriteScope, path: string): Promise<Removal> {
+  return unlink(scope, path).then(
     (): Removal => 'removed',
     (error: unknown): Removal => (errnoOf(error) === 'ENOENT' ? 'removed' : { error }),
   );
 }
 
 /** Retire la réservation `path` si elle ne porte que la marque `mark` (ou un début). */
-async function removeReservation(path: string, mark: Buffer): Promise<Removal> {
+async function removeReservation(scope: WriteScope, path: string, mark: Buffer): Promise<Removal> {
   if ((await lstat(path).catch(() => null)) === null) return 'removed';
-  return (await holdsMark(path, mark)) ? unlinkOurs(path) : 'not_ours';
+  return (await holdsMark(path, mark)) ? unlinkOurs(scope, path) : 'not_ours';
 }
 
 /** `path` ne porte-t-il que la marque `mark` (ou un début) ? */
@@ -398,10 +415,15 @@ const HELD_OPEN = new Set(['EPERM', 'EACCES', 'EBUSY']);
  * porte toujours sa marque — un fichier écrit par-dessus entre deux essais
  * n'est jamais remplacé — puis rend l'erreur.
  */
-async function renameOntoReservation(from: string, destination: string, mark: Buffer) {
+async function renameOntoReservation(
+  scope: WriteScope,
+  from: string,
+  destination: string,
+  mark: Buffer,
+) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await rename(from, destination);
+      await rename(scope, from, destination);
       return;
     } catch (err) {
       if (!HELD_OPEN.has(errnoOf(err) ?? '') || attempt >= 8) throw err;
@@ -452,7 +474,7 @@ function sameIdentity(now: BigIntStats, ref: BigIntStats): boolean {
 async function sameBytes(a: string, b: string): Promise<boolean> {
   const [sa, sb] = await Promise.all([lstat(a), lstat(b)]);
   if (!sa.isFile() || !sb.isFile() || sa.size !== sb.size) return false;
-  const [ha, hb] = await Promise.all([open(a, 'r'), open(b, 'r')]);
+  const [ha, hb] = await Promise.all([openForReading(a), openForReading(b)]);
   try {
     const [ba, bb] = [Buffer.alloc(1 << 20), Buffer.alloc(1 << 20)];
     for (;;) {
@@ -490,11 +512,17 @@ async function bytesRemainAt(path: string, other: string): Promise<boolean> {
  * VRAI numéro de fichier (`id`), ou que ses octets restent à `original`.
  * Sinon il reste, et le dit (`kept`).
  */
-async function removeIfPlaced(path: string, id: BigIntStats, original: string): Promise<Removal> {
+async function removeIfPlaced(
+  scope: WriteScope,
+  path: string,
+  id: BigIntStats,
+  original: string,
+): Promise<Removal> {
   const now = await lstat(path, { bigint: true }).catch(() => null);
   if (now === null) return 'removed';
   const own = hasIds(now, id) && now.dev === id.dev && now.ino === id.ino;
-  if (own || (await bytesRemainAt(path, original).catch(() => false))) return unlinkOurs(path);
+  if (own || (await bytesRemainAt(path, original).catch(() => false)))
+    return unlinkOurs(scope, path);
   return 'kept';
 }
 
@@ -542,25 +570,29 @@ function withLeftover(err: unknown, path: string, removal: Removal): unknown {
  * pas pu remplir est retirée, par sa marque, quoi qu'ait échoué après sa
  * création — l'écriture de la marque, la fermeture ou le renommage.
  */
-async function claimName(from: string, destination: string): Promise<'linked' | 'renamed'> {
+async function claimName(
+  scope: WriteScope,
+  from: string,
+  destination: string,
+): Promise<'linked' | 'renamed'> {
   try {
-    await link(from, destination);
+    await link(scope, from, destination);
     return 'linked';
   } catch (err) {
     if (!NO_HARD_LINK.has(errnoOf(err) ?? '')) throw err;
   }
   const mark = reservationMark();
-  const handle = await open(destination, 'wx');
+  const handle = await openExclusive(scope, destination);
   try {
     try {
       await handle.writeFile(mark);
     } finally {
       await handle.close();
     }
-    await renameOntoReservation(from, destination, mark);
+    await renameOntoReservation(scope, from, destination, mark);
     return 'renamed';
   } catch (err) {
-    throw withLeftover(err, destination, await removeReservation(destination, mark));
+    throw withLeftover(err, destination, await removeReservation(scope, destination, mark));
   }
 }
 
@@ -571,19 +603,23 @@ async function claimName(from: string, destination: string): Promise<'linked' | 
  * non. Rend l'identité de ce qui a été posé : celle du temporaire, relevée
  * avant la pose — un lien ou un renommage garde le même fichier.
  */
-async function placeCopy(source: string, destination: string): Promise<BigIntStats> {
-  const { tmp, id } = await copyToTemp(source, destination);
+async function placeCopy(
+  scope: WriteScope,
+  source: string,
+  destination: string,
+): Promise<BigIntStats> {
+  const { tmp, id } = await copyToTemp(scope, source, destination);
   try {
-    if ((await claimName(tmp, destination)) === 'linked') {
+    if ((await claimName(scope, tmp, destination)) === 'linked') {
       try {
-        await unlink(tmp);
+        await unlink(scope, tmp);
       } catch (err) {
-        throw withLeftover(err, destination, await removeIfPlaced(destination, id, source));
+        throw withLeftover(err, destination, await removeIfPlaced(scope, destination, id, source));
       }
     }
     return id;
   } catch (err) {
-    await unlink(tmp).catch(() => undefined);
+    await unlink(scope, tmp).catch(() => undefined);
     throw err;
   }
 }
@@ -598,6 +634,7 @@ async function placeCopy(source: string, destination: string): Promise<BigIntSta
  * `partialMove` dit tel quel.
  */
 async function moveWithoutReplacing(
+  scope: WriteScope,
   source: string,
   destination: string,
 ): Promise<{ unlinkErr: unknown; seen: Seen } | undefined> {
@@ -607,15 +644,15 @@ async function moveWithoutReplacing(
   const sourceId = await placedId(source);
   let placed: Placed = { id: sourceId, linkOf: source };
   try {
-    if ((await claimName(source, destination)) === 'renamed') return undefined;
+    if ((await claimName(scope, source, destination)) === 'renamed') return undefined;
   } catch (err) {
     // Deux volumes (un autre disque, un partage monté) : un lien n'y traverse
     // pas, le fichier y arrive par une copie.
     if (errnoOf(err) !== 'EXDEV') throw err;
-    placed = { id: await placeCopy(source, destination) };
+    placed = { id: await placeCopy(scope, source, destination) };
   }
   try {
-    await unlink(source);
+    await unlink(scope, source);
     return undefined;
   } catch (err) {
     const seen = await observePartialMove(source, destination, sourceId, placed);
@@ -630,7 +667,7 @@ async function moveWithoutReplacing(
       seen.source === 'original' &&
       seen.atDestination === 'ours' &&
       seen.bytesRemain === true &&
-      (await unlinkOurs(destination)) === 'removed'
+      (await unlinkOurs(scope, destination)) === 'removed'
     ) {
       throw err;
     }
@@ -888,13 +925,14 @@ async function withoutReplacing(
   destroyed: readonly string[],
 ): Promise<FileMoveOutput> {
   const verb = input.copy ? 'copy' : 'move';
+  const scope = await writeScopeOf(ctx);
   await assertStillOurs(ctx, destroyed);
   try {
     if (input.copy) {
-      await placeCopy(source, destination);
+      await placeCopy(scope, source, destination);
       return { ok: true, operation: 'copied', source, destination, bytes };
     }
-    const left = await moveWithoutReplacing(source, destination);
+    const left = await moveWithoutReplacing(scope, source, destination);
     if (left !== undefined) return partialMove(input, destination, left.unlinkErr, left.seen);
   } catch (err) {
     if (errnoOf(err) !== 'EEXIST') throw err;
@@ -909,7 +947,7 @@ async function withoutReplacing(
         reason: `Source and destination are the same file: "${input.source}". Nothing to do.`,
       };
     }
-    await rename(source, destination);
+    await rename(scope, source, destination);
   }
   // Le déplacement est FAIT : il se confirme maintenant, jamais avant (#916).
   ctx.confirmMove?.(source, destination);
@@ -946,6 +984,13 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
         ])
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The destination, and the source of a move (it leaves its place), judged
+  // before anyone is asked (#1252). A copy's source is only read.
+  resolveWriteTargets: async (input, ctx) => {
+    const paths = await resolveMove(ctx, input);
+    if (!paths.ok) return [];
+    return input.copy ? [paths.destination] : [paths.destination, paths.source];
+  },
   // Les DEUX fichiers que l'appel touche : la destination, qu'il crée ou
   // remplace, et, pour un déplacement, la source, qu'il retire. Le seam les
   // photographie avant et les relit après, comme la cible d'un `file_write` :
@@ -1002,7 +1047,7 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
     try {
       paths = await resolveMove(ctx, input);
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       throw err;
     }
     if (!paths.ok) return paths;
@@ -1018,8 +1063,9 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
     }
     const verb = input.copy ? 'copy' : 'move';
     const destroyed = destroyedBy(input, paths);
+    const scope = await writeScopeOf(ctx);
     try {
-      if (input.create_dirs) await mkdir(dirname(destination), { recursive: true });
+      if (input.create_dirs) await mkdir(scope, dirname(destination), { recursive: true });
       if (input.replace !== true) {
         return await withoutReplacing(ctx, input, source, destination, bytes, destroyed);
       }
@@ -1030,7 +1076,7 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
       }
       try {
         await assertStillOurs(ctx, destroyed);
-        await rename(source, destination);
+        await rename(scope, source, destination);
         // Le déplacement est FAIT : il se confirme maintenant, jamais avant (#916).
         ctx.confirmMove?.(source, destination);
       } catch (err) {
@@ -1041,7 +1087,7 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
         const sourceId = await placedId(source);
         const id = await copyIntoPlace(ctx, source, destination, destroyed);
         try {
-          await unlink(source);
+          await unlink(scope, source);
           // Copié PUIS supprimé : le déplacement est fait (#916).
           ctx.confirmMove?.(source, destination);
         } catch (unlinkErr) {
@@ -1053,7 +1099,7 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
       }
       return { ok: true, operation: 'moved', source, destination, bytes };
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       if (errnoOf(err) === 'ENOENT') {
         const parent = await stat(dirname(destination)).catch(() => null);
         if (parent === null) {

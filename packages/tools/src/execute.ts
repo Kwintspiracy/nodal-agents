@@ -52,7 +52,9 @@ import {
   followLinks,
   resolveAndCheckPath,
   windowsPathViolation,
+  WorkspaceError,
 } from './builtin/file-ops/workspace';
+import { runAsTool } from './write-gate';
 import { presentToolResult } from './cards';
 import type { ToolCardPayload } from '@nodal-agents/shared';
 import {
@@ -310,19 +312,32 @@ export async function executeTool<TInput extends z.ZodTypeAny, TOutput>(
   //   - `preflight` receives the full ToolContext and may run async code or
   //     touch the DB. A blocked tool should execute NONE of its own code, and a
   //     doc comment is not a guarantee that some future preflight stays pure.
-  if (decidingRow.action !== 'block' && tool.preflight) {
+  if (decidingRow.action !== 'block' && (tool.preflight || tool.resolveWriteTargets)) {
     // ── 1.5 Preflight — refuse BEFORE anyone is asked to approve ─────────────
     // Ordering is the whole point. Everything below writes an approval request
     // and hands a human a card describing what is about to happen; a call that
     // cannot honour that description must be stopped before the card exists,
     // not after it is approved. See ToolDefinition.preflight for the review
     // finding that put this here.
+    //
+    // The WRITE TARGETS are judged here too, for every tool that writes
+    // (`resolveWriteTargets`, #1252): a path outside the workspaces or in
+    // git's data is refused under every autonomy setting, before the row, the
+    // shared-file setting, the intent or the checkpoint is consulted. A
+    // workspace refusal carries its code first (`git_directory_write_refused:
+    // …`), the stable word a caller reads.
     try {
-      await tool.preflight(validatedInput, ctx);
+      await tool.preflight?.(validatedInput, ctx);
+      await tool.resolveWriteTargets?.(validatedInput, ctx);
     } catch (err) {
       const result: ToolExecutionResult = {
         outcome: 'error',
-        error: err instanceof Error ? err.message : String(err),
+        error:
+          err instanceof WorkspaceError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : String(err),
       };
       await _writeToolCall(
         ctx,
@@ -849,7 +864,9 @@ export async function executeTool<TInput extends z.ZodTypeAny, TOutput>(
     // pourquoi des deux montées, et pour ce qui reste ouvert.
     let output: TOutput;
     try {
-      output = await tool.execute(validatedInput, execCtx);
+      // Run as THIS tool: its guarded writes check it declared its write
+      // targets, judged at step 1.5 (`write-gate.ts`).
+      output = await runAsTool(tool, async () => tool.execute(validatedInput, execCtx));
       outilARendu = true;
     } catch (err) {
       // Only an exception out of the tool's OWN execute() is the tool's text

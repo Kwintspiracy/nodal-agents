@@ -18,6 +18,16 @@
 
 import { z } from 'zod';
 
+/**
+ * The password every install used before SECRET-003 (audit 2026-08-07): the role
+ * and the password were both the literal `nodalai`, identical everywhere, on a
+ * predictable port. What `up` does with a role that still carries it is said at
+ * its re-export, in apps/cli/src/lib/postgres.ts. Here, not in the CLI, because
+ * the sandbox reads it too: a database on that password is open to any confined
+ * command that reaches it (packages/sandbox, `databasePasswordCheck`).
+ */
+export const LEGACY_PG_PASSWORD = 'nodalai';
+
 const PortsSchema = z
   .object({
     web: z.number().int().min(1024).max(65535).default(3000),
@@ -72,7 +82,8 @@ export const NodalConfigSchema = z
      * the next time the user clicks a server-action button.
      *
      * Optional in the schema for back-compat with pre-existing config.json
-     * files; `readConfig` auto-mints + persists when absent.
+     * files; `nodal-agents up` adds it when absent, under its start lock
+     * (`completeConfig`, apps/cli/src/lib/config.ts).
      */
     serverActionsKey: z.string().length(44).optional(),
     /**
@@ -82,7 +93,8 @@ export const NodalConfigSchema = z
      * leak of it must not also let an attacker forge a signed session cookie.
      *
      * Optional in the schema for back-compat with pre-existing config.json
-     * files; `readConfig` auto-mints + persists when absent. On an existing
+     * files; `nodal-agents up` adds it when absent, under its start lock
+     * (`completeConfig`, apps/cli/src/lib/config.ts). On an existing
      * install this invalidates any active better-auth sessions ONCE (users
      * re-login) — an acceptable one-time cost for closing the amplification.
      */
@@ -96,11 +108,12 @@ export const NodalConfigSchema = z
      * the database directly — reading transcripts, memory and connector tokens —
      * without going near the file ACLs that protect secrets.key.
      *
-     * Optional for back-compat: an install created before this field exists has a
-     * cluster whose role still carries the old password. `up` rotates it on the
-     * next boot (see rotatePostgresPassword in apps/cli/src/lib/postgres.ts) and
-     * persists the new value here; until that succeeds, LEGACY_PG_PASSWORD is
-     * what works.
+     * Optional for back-compat only: a config.json written by `init`, or by an
+     * install made before this field existed, has none. `up` writes one here
+     * BEFORE it creates the cluster or touches its role, so a new cluster is born
+     * with it; a role still on the old password is moved to it on that start,
+     * and a start that cannot do so stops (`ensureRolePassword` in
+     * apps/cli/src/lib/postgres.ts).
      */
     postgresPassword: z.string().min(16).optional(),
     bind: z.enum(['loopback', 'lan']).default('loopback'),

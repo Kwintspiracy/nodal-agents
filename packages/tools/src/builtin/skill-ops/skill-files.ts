@@ -15,7 +15,8 @@
 // universal workspace guard, so this feature cannot regress file_* security.
 
 import { createHash } from 'node:crypto';
-import { readFile, realpath, stat, readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, realpath, stat, readdir } from 'node:fs/promises';
+import { writeFile, mkdir } from '../file-ops/guarded-fs';
 import {
   resolve as resolvePath,
   join as joinPath,
@@ -25,9 +26,18 @@ import {
   relative,
 } from 'node:path';
 import { z } from 'zod';
-import type { ToolContext, ToolDefinition } from '../../types';
+import type { ToolDefinition } from '../../types';
 import { failureText, filesCard, readCard, writtenFile } from '../../presenters';
-import { windowsPathViolation, MAX_READ_FILE_BYTES } from '../file-ops/workspace';
+import {
+  windowsPathViolation,
+  guardWritePath,
+  writeScopeOf,
+  type WriteScope,
+  workspaceRefusal,
+  WorkspaceError,
+  type WorkspaceErrorCode,
+  MAX_READ_FILE_BYTES,
+} from '../file-ops/workspace';
 import { readLinesWindowed, ReadLinesCapExceededError } from '../file-ops/read-lines';
 
 /** Max bytes returned by a single skill_file_read call (same cap as file_read). */
@@ -35,67 +45,9 @@ const MAX_READ_BYTES = 1024 * 1024;
 /** Max entries returned by a single skill_file_list call. */
 const MAX_LIST_ENTRIES = 1000;
 
-/** Slug shape mirrors the open spec: lowercase alphanumerics + single hyphens. */
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+import { SkillFileError, resolveSkillRoot } from './skill-root';
 
-export class SkillFileError extends Error {
-  readonly code:
-    | 'skill_store_unavailable'
-    | 'invalid_slug'
-    | 'skill_not_assigned'
-    | 'skill_not_installed'
-    | 'path_escape';
-  constructor(
-    code:
-      | 'skill_store_unavailable'
-      | 'invalid_slug'
-      | 'skill_not_assigned'
-      | 'skill_not_installed'
-      | 'path_escape',
-    message: string,
-  ) {
-    super(message);
-    this.name = 'SkillFileError';
-    this.code = code;
-  }
-}
-
-/**
- * Resolve the canonical, existing root directory of an installed skill, after
- * verifying (1) the store is configured, (2) the slug is well-formed, (3) the
- * agent actually holds this skill, and (4) the skill is installed on disk.
- */
-export async function resolveSkillRoot(ctx: ToolContext, slug: string): Promise<string> {
-  if (!ctx.skillStoreDir || !isAbsolute(ctx.skillStoreDir)) {
-    throw new SkillFileError(
-      'skill_store_unavailable',
-      'The skill store is not available in this environment.',
-    );
-  }
-  if (!SLUG_RE.test(slug)) {
-    throw new SkillFileError(
-      'invalid_slug',
-      `Invalid skill slug "${slug}". Use the skill's slug (lowercase, hyphenated).`,
-    );
-  }
-  const assigned = ctx.assignedSkillSlugs ?? [];
-  if (!assigned.includes(slug)) {
-    throw new SkillFileError(
-      'skill_not_assigned',
-      `Skill "${slug}" is not assigned to this agent, so its files cannot be read. ` +
-        `Assigned skills: ${assigned.length ? assigned.join(', ') : '(none)'}.`,
-    );
-  }
-  const root = resolvePath(ctx.skillStoreDir, slug);
-  try {
-    return await realpath(root);
-  } catch {
-    throw new SkillFileError(
-      'skill_not_installed',
-      `Skill "${slug}" has no files in the skill store (not installed, or install incomplete).`,
-    );
-  }
-}
+export { SkillFileError, resolveSkillRoot };
 
 /**
  * Resolve `requestedPath` (relative to the skill root) and guarantee it stays
@@ -151,6 +103,28 @@ export async function resolveWithinSkill(realRoot: string, requestedPath: string
     );
   }
   return canonical;
+}
+
+/**
+ * `resolveWithinSkill` for a path `skill_file_write` is about to write: the
+ * same boundary, then the guard of every file tool (`guardWritePath`) below
+ * the skill folder, as `resolveWritePath` does below a workspace root.
+ * `scope` is the skill's write scope (`writeScopeOf(ctx, { skill })`): its one
+ * root is the skill folder's real path.
+ */
+export async function resolveSkillWritePath(
+  scope: WriteScope,
+  requestedPath: string,
+): Promise<string> {
+  const [realRoot] = scope.roots;
+  const target = await resolveWithinSkill(realRoot, requestedPath);
+  // The path AS WRITTEN under the skill folder: `target` has its links
+  // collapsed, and a `.git` that is a link would no longer show.
+  const lexical = isAbsolute(requestedPath)
+    ? resolvePath(requestedPath)
+    : resolvePath(realRoot, requestedPath);
+  await guardWritePath(scope, lexical, requestedPath);
+  return target;
 }
 
 // ─── skill_file_read ────────────────────────────────────────────────────────
@@ -443,7 +417,7 @@ export const SkillFileWriteInputSchema = z.object({
 export type SkillFileWriteInput = z.infer<typeof SkillFileWriteInputSchema>;
 export type SkillFileWriteOutput =
   | { ok: true; path: string; bytes_written: number; overwritten: boolean }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 export const skillFileWriteTool: ToolDefinition<
   typeof SkillFileWriteInputSchema,
@@ -472,6 +446,11 @@ export const skillFileWriteTool: ToolDefinition<
         })
       : failureText(output.reason),
   defaultApproval: 'require_approval',
+  // The file it writes in the skill folder, judged before anyone is asked
+  // (#1252): the same boundary and guard `execute` applies.
+  resolveWriteTargets: async (input, ctx) => [
+    await resolveSkillWritePath(await writeScopeOf(ctx, { skill: input.skill }), input.path),
+  ],
   execute: async (input, ctx) => {
     try {
       // GATE — authorization: owner opted THIS skill's writes in for THIS agent.
@@ -482,8 +461,8 @@ export const skillFileWriteTool: ToolDefinition<
 
       // SCOPE — resolve the skill root (verifies assigned + installed) and the
       // target path strictly within it (realpath + prefix guard, shared reader logic).
-      const realRoot = await resolveSkillRoot(ctx, input.skill);
-      const target = await resolveWithinSkill(realRoot, input.path);
+      const scope = await writeScopeOf(ctx, { skill: input.skill });
+      const target = await resolveSkillWritePath(scope, input.path);
 
       // Refuse to clobber a directory with a file write.
       let overwritten = false;
@@ -499,8 +478,8 @@ export const skillFileWriteTool: ToolDefinition<
 
       // Parent dirs are created within the boundary (dirname of an in-boundary
       // path is itself in-boundary, so this cannot escape).
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, input.content, 'utf8');
+      await mkdir(scope, dirname(target), { recursive: true });
+      await writeFile(scope, target, input.content, 'utf8');
       return {
         ok: true,
         path: input.path,
@@ -510,6 +489,7 @@ export const skillFileWriteTool: ToolDefinition<
     } catch (err) {
       if (err instanceof FilesNotWritableError) return { ok: false, reason: err.message };
       if (err instanceof SkillFileError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       throw err;
     }
   },

@@ -313,13 +313,13 @@ describe('register_project — la création', () => {
   it('un chemin hors terrain est refusé, et rien n’est créé', async () => {
     const jobId = await jobNeuf();
 
+    // Refusé AVANT la carte de confirmation (#1252) : le dossier ne peut pas
+    // être créé, quoi que le propriétaire réponde. Le code de la résolution
+    // vient en tête de l'erreur.
     const res = await appel({ path: '../hors' }, jobId, null);
-    expect(res.outcome).toBe('success');
-    if (res.outcome !== 'success') return;
-    expect(res.output as { ok: boolean; reason: string }).toMatchObject({
-      ok: false,
-      reason: 'outside_workspace',
-    });
+    expect(res.outcome).toBe('error');
+    if (res.outcome !== 'error') return;
+    expect(res.error).toMatch(/^path_traversal_blocked: .*outside the workspace/);
 
     const dehors = normalizePath(join(terrain, '..', 'hors'));
     await expect(stat(dehors)).rejects.toThrow();

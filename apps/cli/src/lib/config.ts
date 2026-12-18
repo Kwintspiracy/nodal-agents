@@ -68,7 +68,9 @@ export function ensureConfigDir(): void {
  * only copy of the database password (B38-02).
  *
  * A reader only: it writes nothing. What an older config lacks is added by
- * `completeConfig`, which `up` calls, through the one writer.
+ * `completeConfig`, which `up` calls under its start lock, through the one
+ * writer. (Before, it was added here, from every command that read the file,
+ * outside any lock: review of #1251, pass 3.)
  */
 export function readConfig(configFile: string = CONFIG_FILE): Config | null {
   const parsed = readNodalConfigFile(configFile);

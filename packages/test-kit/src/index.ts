@@ -41,6 +41,7 @@ export * from './architecture';
 // What is SOURCE in the repository, for every scanner: git's own view.
 export * from './source-files';
 export * from './real-postgres';
+export * from './test-ports';
 export * from './cluster-lock';
 export * from './cluster-registry';
 export * from './shared-postgres';

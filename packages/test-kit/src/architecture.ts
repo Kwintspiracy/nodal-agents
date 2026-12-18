@@ -551,6 +551,133 @@ export const GIT_SPAWN_RULES: ReadonlyArray<{ readonly rule: string; readonly pa
   },
 ];
 
+/**
+ * Every write to disk of a package goes through ONE module (in
+ * `packages/tools`: `builtin/file-ops/guarded-fs.ts`), which runs the guard
+ * on each path it writes. A write made beside it would skip the guard, and no
+ * behaviour test would notice.
+ *
+ * What the rule refuses, in shipped code (test files are not read: they set
+ * up their trees with direct writes), outside the files the package names:
+ *   - a named import of a writing function from `fs` / `fs/promises` (with or
+ *     without `node:`), its `Sync` form included, aliased, even across lines;
+ *   - a named import of `open` / `openSync`, WHATEVER the flag: a descriptor
+ *     opened for writing (`FileHandle.writeFile`, a computed flag) is not
+ *     visible to a scan of the call. A reader that needs a descriptor takes
+ *     it from the guarded module (`openForReading`);
+ *   - a namespace or default import of `fs` (`import * as fs`, `import fs`),
+ *     a `require('fs')` or an `import('fs')`: through them any writer is
+ *     reachable without being named in the import;
+ *   - a RE-EXPORT of `fs` (`export * from 'fs'`, `export { writeFile } from
+ *     'fs'`, `export { default as fs } from 'fs'`): the writer would then be
+ *     imported from a module of the package, out of this rule's sight;
+ *   - any use of `getBuiltinModule` (`process.getBuiltinModule('fs')` hands
+ *     over the whole module without an import), whatever its argument.
+ *
+ * What it CANNOT see, said as a category so no one reads more into a green
+ * test: the scanner reads the TEXT of the package's import, `require`,
+ * `import()` and re-export statements, and `getBuiltinModule`. Anything that
+ * obtains `fs`, or a write, some other way at run time is out of its sight.
+ * Known examples: a `require` obtained under another name (`createRequire`),
+ * a module name computed at run time, a third-party library that writes a
+ * path it is handed, a native addon, a child process. In `packages/tools`
+ * none of the writers hands a path to write to anything else today (the PDF,
+ * the speech and the Office files are rendered to bytes, then written through
+ * the guarded module), and the resolution layer (`resolveWritePath`) judges
+ * every target a tool declares before anything runs.
+ *
+ * The file that hosts the guarded writes is passed in `skipFiles` by the
+ * package that owns it, with any other file whose writes go to paths Nodal
+ * chooses itself; the list is short, named, and its length is what is watched.
+ */
+const FS_WRITERS = [
+  'writeFile',
+  'appendFile',
+  'rename',
+  'unlink',
+  'rm',
+  'rmdir',
+  'mkdir',
+  'mkdtemp',
+  'copyFile',
+  'cp',
+  'link',
+  'symlink',
+  'truncate',
+  'utimes',
+  'lutimes',
+  'chmod',
+  'lchmod',
+  'chown',
+  'lchown',
+  'createWriteStream',
+  'open',
+  'promises',
+] as const;
+
+const FS_MODULE = String.raw`['"](?:node:)?fs(?:\/promises)?['"]`;
+
+export const FS_WRITE_RULES: ReadonlyArray<{ readonly rule: string; readonly pattern: RegExp }> = [
+  {
+    rule: 'fs-write-import-outside-guard',
+    pattern: new RegExp(
+      String.raw`import\s+(?!type\b)[^;]*?\{[^}]*\b(?:${FS_WRITERS.join('|')})(?:Sync)?\b[^}]*\}\s*from\s*${FS_MODULE}`,
+      'g',
+    ),
+  },
+  {
+    rule: 'fs-namespace-outside-guard',
+    pattern: new RegExp(
+      String.raw`import\s+(?!type\b)(?:\*\s*as\s+\w+|\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*${FS_MODULE}|\b(?:require|import)\s*\(\s*${FS_MODULE}\s*\)`,
+      'g',
+    ),
+  },
+  {
+    rule: 'fs-reexport-outside-guard',
+    pattern: new RegExp(
+      String.raw`export\s+(?!type\b)(?:\*(?:\s+as\s+\w+)?|\{[^}]*\b(?:default|${FS_WRITERS.join('|')})(?:Sync)?\b[^}]*\})\s*from\s*${FS_MODULE}`,
+      'g',
+    ),
+  },
+  {
+    rule: 'fs-builtin-module-outside-guard',
+    pattern: /\bgetBuiltinModule\b/g,
+  },
+];
+
+export function scanForFsWritesOutsideGuard(opts: ScanOptions): Violation[] {
+  const files = collectTsFiles(opts.srcDir, opts.skipDirs ?? DEFAULT_SKIP).filter(
+    (f) => !isSkipped(f, opts.skipFiles ?? []) && !TEST_FILE.test(f),
+  );
+  const out: Violation[] = [];
+  for (const file of files) {
+    const text = readFileSync(file, 'utf-8');
+    const lines = text.split('\n');
+    for (const { rule, pattern } of FS_WRITE_RULES) {
+      for (const m of text.matchAll(new RegExp(pattern.source, pattern.flags))) {
+        // A named import that only brings in a TYPE (`type FileHandle`) or a
+        // reader whose name contains a writer's (`readlink` vs `link`) is
+        // handled by the word boundaries above; a `type`-only member is not.
+        if (rule === 'fs-write-import-outside-guard' && onlyTypeWriters(m[0])) continue;
+        const line = text.slice(0, m.index).split('\n').length;
+        out.push({ file, line, text: (lines[line - 1] ?? '').trim().slice(0, 120), rule });
+      }
+    }
+  }
+  return out;
+}
+
+/** True when every writer named in this import is imported as `type X`. */
+function onlyTypeWriters(importText: string): boolean {
+  const members = (/\{([^}]*)\}/.exec(importText)?.[1] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const writer = new RegExp(String.raw`^(?:type\s+)?(?:${FS_WRITERS.join('|')})(?:Sync)?\b`);
+  const writers = members.filter((m) => writer.test(m));
+  return writers.length > 0 && writers.every((m) => m.startsWith('type '));
+}
+
 /** Un fichier de test : il pose ses dépôts avec un git en direct, c'est son droit. */
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 

@@ -14,6 +14,7 @@ import {
   createConfig,
   newInstallConfig,
   ensureConfigDir,
+  CONFIG_DIR,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
@@ -26,7 +27,6 @@ import {
   stopOrphanPostgres,
   livePostmasterPid,
   postgresProcessesForDataDir,
-  LEGACY_PG_PASSWORD,
 } from '../lib/postgres.ts';
 import {
   probeEmbeddedPostgres,
@@ -50,6 +50,8 @@ import {
 } from '../lib/ports.ts';
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
+import { acquireStartLock, type StartLock } from '../lib/start-lock.ts';
+import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 import {
   confirmRecordedPid,
   formatRefusal,
@@ -239,18 +241,57 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     }
   }
 
-  // ── 1. Open this instance's home (NODALAI_HOME) ───────────────────────────
-  // Every boot, before the config is read or anything written: the home is
-  // declared in the per-user registry before Postgres or the runner touch it,
-  // and made private, with the secret files already in it
+  // ── 1. One start at a time (lib/start-lock.ts) ────────────────────────────
+  // The lock lives in this instance's folder (NODALAI_HOME), so the folder is
+  // created first if it is missing, and that is ALL that happens before the
+  // lock: no registry entry, no sub-folder, no permission change, no read of
+  // config.json. A second start stops here with START_LOCK_HELD having written
+  // nothing in the folder (review of #1251, pass 2: it used to register the
+  // instance and create pids/, logs/ and pg-data/ first).
+  //
+  // Everything `up` writes there is a read-modify-write — the default config,
+  // the migrated secrets, rotated ports, the database password — and two
+  // starts interleaving them lose a write (two passwords minted, the cluster
+  // born with the one config.json no longer holds: review of #1251, pass 1).
+  //
+  // Held until the stack answers its health checks, not just until the
+  // database password is settled: until then the "already running" probe
+  // cannot recognise this start (it needs a healthy runner), and a second
+  // `up` would take this start's postmaster for an orphan and stop it. Once
+  // healthy, that probe is what turns a second `up` away.
+  ensureNodalHome(CONFIG_DIR);
+  const startLock = await acquireStartLock('up');
+  if (startLock.tookOver !== null) {
+    const t = startLock.tookOver;
+    console.log(
+      chalk.gray(
+        `  Took over the start lock left by \`${t.purpose}\` (pid ${t.pid}, ` +
+          `since ${t.since}): that process has ended.`,
+      ),
+    );
+  }
+  try {
+    await startHoldingTheLock(opts, startLock);
+  } finally {
+    startLock.release();
+  }
+}
+
+async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Promise<void> {
+  // ── 1.1 Open this instance's home ─────────────────────────────────────────
+  // Every boot, before the config is read or anything else written: the home
+  // is declared in the per-user registry before Postgres or the runner touch
+  // it, and made private, with the secret files already in it
   // (packages/shared/src/nodal-instances.ts, openNodalHome). A home that
   // cannot be private (another account's, a disk without per-user
   // permissions) stops `up` HERE, with its code and the way out: a first run
   // would write the config into it, an older config is completed, a database
-  // password is changed, all of them secrets.
+  // password is changed, all of them secrets. Under the lock: a start that
+  // loses it writes none of this. Before it, only the folder and the lock
+  // file exist; the lock holds no secret (who took it, and since when).
   ensureConfigDir();
 
-  // ── 1.1 Load config (write a no-friction default if missing) ──────────────
+  // ── 1.2 Load config (write a no-friction default if missing) ──────────────
   //
   // `readConfig` answers null for an ABSENT file only. A file that exists but
   // cannot be read or understood throws here, before anything is started or
@@ -278,8 +319,8 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   }
 
   // What a config written by an older version lacks (serverActionsKey,
-  // authSecret), minted through the one writer: only the missing fields, into
-  // the config as it is on disk.
+  // authSecret), minted through the one writer, under the start lock: only the
+  // missing fields, into the config as it is on disk.
   config = await completeConfig();
 
   // Fail fast on a dangerous config combination (local-trust + LAN bind =
@@ -780,17 +821,39 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   // ── 2. Start embedded Postgres ────────────────────────────────────────────
 
-  // SECRET-003 (audit 2026-08-07). The embedded cluster used to be reachable on
-  // a predictable port with `nodalai`/`nodalai` — the same on every install — so
-  // any local process could read the whole database (transcripts, memory,
-  // connector tokens) without touching the file ACLs that protect secrets.key.
+  // The install's database password (SECRET-003, audit 2026-08-07), and the
+  // ORDER of the two writes that carry it — config.json, then the cluster:
   //
-  // A cluster created before this field exists still carries the old password:
-  // initdb sets it once, so the fix has to go through ALTER USER on a running
-  // server. `pgPassword` is what we start WITH; `pendingRotation` is what we
-  // move to once it is up.
-  const pgPassword = config.postgresPassword ?? LEGACY_PG_PASSWORD;
-  const pendingRotation = config.postgresPassword ? null : randomBytes(24).toString('base64url');
+  //   1. config.json gets the password if it has none. Written FIRST, before
+  //      the cluster is created or its role touched, so that no database ever
+  //      holds a password config.json does not know.
+  //   2. `startEmbeddedPostgres` creates a new cluster WITH it (initdb), or,
+  //      on an existing cluster, makes the role answer to it: a role still on
+  //      the shipped password — an install created before this, or a start cut
+  //      between 1 and 2 — is moved by ALTER ROLE and read back. A role that
+  //      cannot be moved, or that refuses both, stops the start with a named
+  //      error (EMBEDDED_POSTGRES_PASSWORD_*) and the cluster stopped.
+  //
+  // A cut after 1 leaves a password on disk the role may not have yet, and the
+  // next start finishes the move. There is no state where the role has a
+  // password config.json does not hold, so nothing is ever reverted. Both
+  // writes happen under the start lock (1.1): no other start can mint a
+  // password of its own in between.
+  let pgPassword = config.postgresPassword;
+  if (pgPassword === undefined) {
+    // Named field, into the config as it is on disk at the write; the value
+    // used is the one the file holds afterwards.
+    const minted = randomBytes(24).toString('base64url');
+    let onDisk = minted;
+    config = await updateConfig((current) => {
+      if (current.postgresPassword !== undefined) {
+        onDisk = current.postgresPassword;
+        return current;
+      }
+      return { ...current, postgresPassword: minted };
+    });
+    pgPassword = onDisk;
+  }
 
   const pgSpinner = ora('Starting embedded Postgres…').start();
   let pg: Awaited<ReturnType<typeof startEmbeddedPostgres>>;
@@ -805,6 +868,9 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   } catch (err) {
     pgSpinner.fail('Failed to start Postgres');
     throw err;
+  }
+  if (pg.passwordReplaced) {
+    console.log(chalk.gray("  Replaced the database's original password with this install's own."));
   }
 
   // ── 2b. Shutdown handlers — registered HERE, not at the end ───────────────
@@ -851,38 +917,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-  let effectivePgPassword = pgPassword;
-  if (pendingRotation) {
-    // ORDER MATTERS: persist first, then ALTER, then revert on failure. The
-    // reverse order leaves a window where the role has changed and nothing on
-    // disk knows the new value — an install that cannot open its own database.
-    // This way the worst case is a config naming a password the role does not
-    // have yet, which the next boot simply retries. Both writes name the one
-    // field they change, into the config as it is on disk.
-    await updateConfig((current) => ({ ...current, postgresPassword: pendingRotation }));
-    const rotated = await pg.rotatePassword(pendingRotation);
-    if (rotated) {
-      effectivePgPassword = pendingRotation;
-    } else {
-      // Reverted only if it is still the value this start wrote.
-      await updateConfig((current) =>
-        current.postgresPassword === pendingRotation
-          ? { ...current, postgresPassword: undefined }
-          : current,
-      );
-      // Not fatal: the install keeps working on the legacy password and retries
-      // next boot. Loud rather than silent (invariant #4) — a database still
-      // reachable with a well-known password is something the owner should know.
-      console.warn(
-        chalk.yellow(
-          '  Could not rotate the local Postgres password — still using the shipped default.\n' +
-            '  Any other process on this machine can read the database. Retried on next start.',
-        ),
-      );
-    }
-  }
-
-  const databaseUrl = buildDatabaseUrl(config.ports.postgres, effectivePgPassword);
+  const databaseUrl = buildDatabaseUrl(config.ports.postgres, pgPassword);
 
   // ── 3. Apply Drizzle migrations ───────────────────────────────────────────
 
@@ -1105,6 +1140,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // where it can be read reliably. Ctrl+C tears the links down faster than a
     // shutdown handler can walk them (see recordServiceTree).
     reportUnidentified(await recordServiceTree({ runner: runnerPid, web: webPid }));
+    // From here a second `up` is turned away by the "already running" probe
+    // (a healthy runner next to our postmaster): the start lock has done its
+    // job. The failure path below keeps it until `runUp` lets it go.
+    startLock.release();
   } catch (err) {
     clearInterval(ticker);
     const stopped = err instanceof ServiceStoppedAtStartError ? err : null;
