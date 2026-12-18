@@ -13,6 +13,7 @@ import {
   planInstallPorts,
   conflictSaidByServer,
 } from '../lib/ports.ts';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { createServer } from 'net';
 
 /** Bind one port, resolving to false instead of throwing when the OS refuses. */
@@ -163,14 +164,13 @@ describe('isPortBindable', () => {
 // A port is free only when it is free on BOTH loopback addresses: Nodal holds
 // the two (packages/shared/src/loopback-twin.ts), so a port whose ::1 another
 // program holds is not one `up` may rotate onto, nor start on.
-const V6 = await new Promise<boolean>((resolve) => {
-  const s = createServer();
-  s.once('error', () => resolve(false));
-  s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => resolve(true)));
-});
+// Measured by the product's own probe: skipped only where nobody can listen
+// on ::1, with the system's answer in the title.
+const V6_ABSENT = await ipv6LoopbackNotice();
+const V6 = V6_ABSENT === null;
 
 describe.skipIf(!V6)(
-  `a port held on ::1 only is not free${V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+  `a port held on ::1 only is not free${V6 ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
     /**
      * A free port for the other services, away from the ephemeral range: a
@@ -325,14 +325,14 @@ describe.skipIf(!V6)(
 );
 
 // The pre-flight of `up` judges every listener of a port, with its address:
-// ours on 127.0.0.1 does not hide somebody else on ::1. Measured through
-// netstat, which only Windows answers here; elsewhere the list is empty and
-// read as "no measurement", never as "nothing is there".
+// ours on 127.0.0.1 does not hide somebody else on ::1. Read through netstat's
+// Windows output; elsewhere the list is empty, which every caller reads as
+// "no measurement", never as "nothing is there". Both are asserted.
 const onWindows = process.platform === 'win32';
-describe.skipIf(!onWindows || !V6)(
-  `every listener of a port, with its address${onWindows && V6 ? '' : ' [SKIPPED: netstat is read on Windows only, with an IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+describe.skipIf(!V6)(
+  `every listener of a port, with its address${V6 ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
-    it('a port held on 127.0.0.1 and on ::1 shows both, each with its pid', async () => {
+    it('a port held on 127.0.0.1 and on ::1 shows both, each with its pid, where netstat is read; nothing invented elsewhere', async () => {
       const v4 = createServer();
       const port = await new Promise<number>((r) =>
         v4.listen(0, '127.0.0.1', () => r((v4.address() as { port: number }).port)),
@@ -341,12 +341,16 @@ describe.skipIf(!onWindows || !V6)(
       await new Promise<void>((r) => v6.listen({ host: '::1', port, ipv6Only: true }, () => r()));
       try {
         const found = await listenersOnPort(port);
-        expect(found).toEqual(
-          expect.arrayContaining([
-            { address: '127.0.0.1', pid: process.pid },
-            { address: '[::1]', pid: process.pid },
-          ]),
-        );
+        if (onWindows) {
+          expect(found).toEqual(
+            expect.arrayContaining([
+              { address: '127.0.0.1', pid: process.pid },
+              { address: '[::1]', pid: process.pid },
+            ]),
+          );
+        } else {
+          expect(found).toEqual([]);
+        }
       } finally {
         await new Promise<void>((r) => v6.close(() => r()));
         await new Promise<void>((r) => v4.close(() => r()));

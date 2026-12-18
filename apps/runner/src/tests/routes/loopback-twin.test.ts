@@ -41,8 +41,13 @@ import type { RunnerDeps } from '../../deps.ts';
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const V6 = (await probeLoopbackAddress('::1', 0)).state === 'free';
-const skipped = V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1]';
+// Skipped only where nobody can listen on ::1 (the probe's `absent`), with the
+// system's answer in the title; any other refusal runs the cases, and fails.
+const V6_PROBE = await probeLoopbackAddress('::1', 0);
+const V6 = V6_PROBE.state !== 'absent';
+const skipped = V6
+  ? ''
+  : ` [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1 (${'code' in V6_PROBE ? V6_PROBE.code : ''})]`;
 
 let db: TestDb;
 beforeAll(async () => {

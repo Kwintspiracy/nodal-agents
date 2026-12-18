@@ -19,6 +19,7 @@
 
 import { createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import {
   answerStrangers,
   findFreePort,
@@ -174,11 +175,10 @@ describe('what `up` says of them @cap:installer-et-demarrer/moteur', () => {
   });
 });
 
-const V6 = await new Promise<boolean>((done) => {
-  const s = createServer();
-  s.once('error', () => done(false));
-  s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => done(true)));
-});
+// Measured by the product's own probe: skipped only where nobody can listen
+// on ::1, with the system's answer in the title.
+const V6_ABSENT = await ipv6LoopbackNotice();
+const V6 = V6_ABSENT === null;
 const WIN = process.platform === 'win32';
 
 /**
@@ -211,7 +211,7 @@ async function holdV6Only(): Promise<{ port: number; close: () => Promise<void> 
 const OUR_PID = WIN ? process.pid : null;
 
 describe.skipIf(!V6)(
-  `the plan, on real sockets, on every system${V6 ? '' : ' [SKIPPED: needs an IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+  `the plan, on real sockets, on every system${V6 ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
     it('another program on [::1] of the DATABASE port: seen by the plan and said, refused by neither', async () => {
       const held = await holdV6Only();
@@ -224,12 +224,13 @@ describe.skipIf(!V6)(
         const plan = await planInstallPorts(ports, new Set());
         const seen = [{ name: 'postgres', port: held.port, address: '[::1]', pid: OUR_PID }];
         expect(plan).toEqual({ foreign: [], moves: [], seen });
-        if (WIN) {
-          // The sweep sees it too, and does not refuse it.
-          const listeners = await listenersOnInstallPorts(ports);
-          expect(listeners).toContainEqual({ ...seen[0], pid: process.pid });
-          expect(strangersOnInstallPorts(listeners, () => false)).toEqual([]);
-        }
+        // The sweep reads netstat, on Windows only: there it sees the program
+        // too, and does not refuse it; elsewhere it reads nothing, and the
+        // plan above is what sees it.
+        const listeners = await listenersOnInstallPorts(ports);
+        if (WIN) expect(listeners).toContainEqual({ ...seen[0], pid: process.pid });
+        else expect(listeners).toEqual([]);
+        expect(strangersOnInstallPorts(listeners, () => false)).toEqual([]);
         const said: string[] = [];
         answerStrangers({ refused: plan.foreign, seen: plan.seen }, 'CONFIG', (t) => said.push(t));
         expect(said).toHaveLength(1);
@@ -283,10 +284,10 @@ describe.skipIf(!V6)(
         const named = [{ port: held.port, address: '[::1]', pid: OUR_PID }];
         const plan = await planInstallPorts(ports, new Set());
         expect(plan).toEqual({ foreign: named, moves: [], seen: [] });
-        if (WIN) {
-          const listeners = await listenersOnInstallPorts(ports);
-          expect(strangersOnInstallPorts(listeners, () => false)).toEqual(named);
-        }
+        // The sweep: the same refusal on Windows, where it reads netstat;
+        // nothing elsewhere, where it reads nothing and the plan refuses.
+        const listeners = await listenersOnInstallPorts(ports);
+        expect(strangersOnInstallPorts(listeners, () => false)).toEqual(WIN ? named : []);
         const said: string[] = [];
         expect(() =>
           answerStrangers({ refused: plan.foreign, seen: plan.seen }, 'CONFIG', (t) =>

@@ -52,7 +52,8 @@ import { LOOPBACK_TWIN_EXIT_CODES, probeLoopbackAddress } from '@nodal-agents/sh
 
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BUILT = existsSync(join(WEB, '.next', 'BUILD_ID'));
-const V6 = (await probeLoopbackAddress('::1', 0)).state === 'free';
+// No IPv6 loopback is the probe's `absent`; any other refusal runs, and fails.
+const V6 = (await probeLoopbackAddress('::1', 0)).state !== 'absent';
 const ASKED = process.env['NODAL_REAL_WEB_BUILD'] === '1';
 // Asked for (the CI step) and unable to run: red, never a green skip.
 if (ASKED && !(BUILT && V6)) {

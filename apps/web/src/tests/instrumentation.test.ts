@@ -17,8 +17,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOOPBACK_TWIN_EXIT_CODES, probeLoopbackAddress } from '@nodal-agents/shared/loopback-twin';
 import { register } from '../instrumentation';
 
-const V6 = (await probeLoopbackAddress('::1', 0)).state === 'free';
-const skipped = V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1]';
+// Skipped only where nobody can listen on ::1 (the probe's `absent`), with the
+// system's answer in the title; any other refusal runs the cases, and fails.
+const V6_PROBE = await probeLoopbackAddress('::1', 0);
+const V6 = V6_PROBE.state !== 'absent';
+const skipped = V6
+  ? ''
+  : ` [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1 (${'code' in V6_PROBE ? V6_PROBE.code : ''})]`;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

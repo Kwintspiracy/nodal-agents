@@ -13,16 +13,16 @@ import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { conflictSaidByServer, findFreePort } from '../lib/ports.ts';
 import { ServiceExitedError, exitedDuringStart } from '../lib/processes.ts';
 
 const CLI_SRC = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const V6 = await new Promise<boolean>((done) => {
-  const s = createServer();
-  s.once('error', () => done(false));
-  s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => done(true)));
-});
+// Measured by the product's own probe: skipped only where nobody can listen
+// on ::1, with the system's answer in the title.
+const V6_ABSENT = await ipv6LoopbackNotice();
+const V6 = V6_ABSENT === null;
 
 /**
  * A free port for the other services, away from the ephemeral range: a port
@@ -144,7 +144,7 @@ describe('architecture: one reader of the twin exit codes in the CLI', () => {
 });
 
 describe.skipIf(!V6)(
-  `an exit that is not LOOPBACK_TWIN_IN_USE never becomes "address taken"${V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
+  `an exit that is not LOOPBACK_TWIN_IN_USE never becomes "address taken"${V6 ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
     it("with the web's [::1] really taken, only the web's own exit 73 reports the conflict", async () => {
       const held = await holdV6Only();

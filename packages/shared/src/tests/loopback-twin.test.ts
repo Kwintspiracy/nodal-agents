@@ -31,8 +31,13 @@ import {
   type LoopbackTwinSpec,
 } from '../loopback-twin';
 
-const V6 = (await probeLoopbackAddress('::1', 0)).state === 'free';
-const needsV6 = V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1]';
+// Skipped only where nobody can listen on ::1 (the probe's `absent`), with the
+// system's answer in the title; any other refusal runs the cases, and fails.
+const V6_PROBE = await probeLoopbackAddress('::1', 0);
+const V6 = V6_PROBE.state !== 'absent';
+const needsV6 = V6
+  ? ''
+  : ` [SKIPPED: this machine has no IPv6 loopback, nobody can listen on ::1 (${'code' in V6_PROBE ? V6_PROBE.code : ''})]`;
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -568,9 +573,26 @@ function acceptWebSockets(server: Server): void {
 // listening. Either way the twin is not LOST: the process does not exit, and
 // once the connections are gone the twin serves again. What the child wrote is
 // printed, so the CI log shows which of the two happened.
-const posix = process.platform === 'linux';
-describe.skipIf(!V6 || !posix)(
-  `out of descriptors in the server's process${V6 && posix ? '' : ' [SKIPPED: needs an IPv6 loopback, and Linux for ulimit and /proc]'} @cap:installer-et-demarrer/moteur`,
+//
+// What it needs, asked of the machine rather than read from its name: a shell
+// that lowers the limit (`sh -c 'ulimit -n 256'` exits 0), and the list of a
+// process's descriptors (/proc/self/fd).
+const EMFILE_MISSING = await (async (): Promise<string> => {
+  const { spawnSync } = await import('node:child_process');
+  const { existsSync } = await import('node:fs');
+  const missing: string[] = [];
+  if (!V6) missing.push('an IPv6 loopback');
+  const shell = spawnSync('sh', ['-c', 'ulimit -n 256'], { stdio: 'ignore' });
+  if (shell.error !== undefined || shell.status !== 0) {
+    missing.push(
+      `a shell that lowers the descriptor limit (${shell.error?.message ?? `exit ${shell.status}`})`,
+    );
+  }
+  if (!existsSync('/proc/self/fd')) missing.push('/proc/self/fd');
+  return missing.join(', ');
+})();
+describe.skipIf(EMFILE_MISSING !== '')(
+  `out of descriptors in the server's process${EMFILE_MISSING === '' ? '' : ` [SKIPPED: this machine has no ${EMFILE_MISSING}]`} @cap:installer-et-demarrer/moteur`,
   () => {
     it('the twin is not lost: the process stays up and the twin serves again once descriptors are back', async () => {
       const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
