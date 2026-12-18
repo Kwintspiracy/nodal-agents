@@ -7,6 +7,7 @@ import {
   type InstallService,
   type LoopbackAddress,
   type LoopbackAddressState,
+  type LoopbackTwinExitReason,
 } from '@nodal-agents/shared/loopback-twin';
 
 /** One listening socket as `netstat` shows it: its local address and its pid. */
@@ -217,6 +218,22 @@ export async function planInstallPorts(
     });
   }
   return { foreign, moves };
+}
+
+/**
+ * Who holds the address a server SAID was taken when it ended its start: only
+ * an exit LOOPBACK_TWIN_IN_USE says so, and only of that server's own port.
+ * Any other exit (a crash, a lost twin, a signal) is reported as itself, never
+ * replaced by a port conflict some unrelated program happens to make later.
+ * An empty answer (nobody there any more) leaves the server's own exit as the
+ * report.
+ */
+export async function conflictSaidByServer(
+  exit: { readonly service: 'web' | 'runner'; readonly twinReason: LoopbackTwinExitReason | null },
+  ports: Readonly<Record<InstallService, number>>,
+): Promise<ForeignListener[]> {
+  if (exit.twinReason !== 'LOOPBACK_TWIN_IN_USE') return [];
+  return foreignListenersOf(await readInstallPort(exit.service, ports[exit.service]));
 }
 
 export const DEFAULT_PORTS = {

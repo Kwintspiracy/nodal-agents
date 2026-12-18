@@ -11,6 +11,7 @@ import {
   readInstallPort,
   foreignListenersOf,
   planInstallPorts,
+  conflictSaidByServer,
 } from '../lib/ports.ts';
 import { createServer } from 'net';
 import { readFileSync } from 'node:fs';
@@ -256,6 +257,38 @@ describe.skipIf(!V6)(
         expect(plan.foreign).toEqual([]);
         expect(plan.moves.map((m) => [m.name, m.from])).toEqual([['runner', held.port]]);
         expect(plan.moves[0]?.to).toBeGreaterThan(held.port);
+      } finally {
+        await held.close();
+      }
+    });
+
+    it('after a start a server ended: a conflict only when that server said so, and only on its own port', async () => {
+      const held = await holdV6Only();
+      try {
+        const free = await findFreePort('runner', held.port + 1);
+        const ports = { web: held.port, runner: free, postgres: free };
+        const named = [
+          {
+            port: held.port,
+            address: '[::1]',
+            pid: process.platform === 'win32' ? process.pid : null,
+          },
+        ];
+        // The web said its twin's address was taken: whoever holds it is named.
+        await expect(
+          conflictSaidByServer({ service: 'web', twinReason: 'LOOPBACK_TWIN_IN_USE' }, ports),
+        ).resolves.toEqual(named);
+        // A crash, a lost twin: reported as themselves, whatever holds a port.
+        await expect(
+          conflictSaidByServer({ service: 'web', twinReason: null }, ports),
+        ).resolves.toEqual([]);
+        await expect(
+          conflictSaidByServer({ service: 'web', twinReason: 'LOOPBACK_TWIN_LOST' }, ports),
+        ).resolves.toEqual([]);
+        // The runner said so of ITS port, which is free: the web's is not read.
+        await expect(
+          conflictSaidByServer({ service: 'runner', twinReason: 'LOOPBACK_TWIN_IN_USE' }, ports),
+        ).resolves.toEqual([]);
       } finally {
         await held.close();
       }

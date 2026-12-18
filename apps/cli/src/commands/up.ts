@@ -40,13 +40,11 @@ import {
   resolveAuthMode,
 } from '../lib/env.ts';
 import {
-  readInstallPort,
-  foreignListenersOf,
+  conflictSaidByServer,
   planInstallPorts,
   pidListeningOnPort,
   listenersOnPort,
   portConflictRefusal,
-  type ForeignListener,
   formatPortRotation,
 } from '../lib/ports.ts';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
@@ -1134,16 +1132,12 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     await pg.stop();
     clearPids();
     if (err instanceof ServiceExitedError) {
-      // A server that ended its start may have found its port, or the other
-      // loopback address of it, taken since the pre-flight: the ports are read
-      // again the way the pre-flight reads them (`readInstallPort`), our own
-      // processes stopped above, and whoever holds one gets the pre-flight's
-      // refusal, word for word, on every system. Nobody there any more: the
-      // exit itself was said above, with the log tail.
-      const late: ForeignListener[] = [];
-      for (const name of ['web', 'runner'] as const) {
-        late.push(...(await foreignListenersOf(await readInstallPort(name, config.ports[name]))));
-      }
+      // A server that ended its start BECAUSE another program listens on the
+      // other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
+      // the pre-flight's refusal, word for word, naming who holds it now; our
+      // own processes are stopped above. Any other exit is reported as itself
+      // (`conflictSaidByServer`): said above, with the log tail.
+      const late = await conflictSaidByServer(err, config.ports);
       if (late.length > 0) throw new Error(portConflictRefusal(late, CONFIG_FILE));
       throw err;
     }
