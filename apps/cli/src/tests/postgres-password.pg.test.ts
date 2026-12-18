@@ -886,7 +886,11 @@ describe.skipIf(!setup.ok)(
     // stopped. It stops the services of the install, Postgres included, never
     // the `up` that holds the lock; that `up` fails at its next step on the
     // database and leaves through its own error path, which releases the lock.
-    it('`down` during a start: the start stops by itself, and releases its lock', async () => {
+    // What this proves, and only this: a `down` that crosses the start while
+    // Postgres is up and before the migrations. A `down` that lands after the
+    // start's last health check is not proven here: that `up` then says it is
+    // ready with everything stopped (as before this PR).
+    it('`down` while the start is at its database step (Postgres up, migrations not run): the start stops by itself, and releases its lock', async () => {
       const install = await newInstall('down-during-up');
       writeInstallConfig(install);
       let down: { code: number | null; output: string; lockedBy: number | null } | null = null;
