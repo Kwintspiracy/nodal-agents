@@ -15,7 +15,7 @@
 // Harness copied verbatim from run-command-flow.test.ts.
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
-import { mkdtemp, rm, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV3 } from 'ai/test';
@@ -45,6 +45,7 @@ import { DEFAULT_ROOT_GRANTS } from '@nodal-agents/shared';
 import type { RunnerDeps } from '../../deps.ts';
 import type { RunnerEnv } from '../../env.ts';
 import { executeJob } from '../../job/execute.ts';
+import { skillStoreDir } from '../../skills/store-dir.ts';
 import type { JobId } from '@nodal-agents/orchestration';
 
 // ─── LLM client interception (verbatim from run-command-flow.test.ts) ────────
@@ -182,6 +183,8 @@ const lanEnv: RunnerEnv = {
 let db: TestDb;
 let seed: Awaited<ReturnType<typeof seedMinimal>>;
 let workspaceDir: string;
+/** The skill this agent may write files into, installed in its store. */
+let writableSkillSlug: string;
 
 beforeAll(async () => {
   const result = await spinUpTestDb();
@@ -234,6 +237,11 @@ beforeAll(async () => {
     })
     .returning();
   if (!writableSkillRow) throw new Error('Failed to insert writable skill');
+  writableSkillSlug = writableSkillRow.slug;
+  // Installed on disk: since #1252 the file a skill_file_write call writes is
+  // resolved before the approval gate, and a skill with no files cannot be
+  // written whoever approves (refused before any card).
+  await mkdir(join(skillStoreDir(seed.entityId), writableSkillSlug), { recursive: true });
 
   await db.insert(agentSkillAssignments).values({
     entityId: seed.entityId,
@@ -449,7 +457,9 @@ describe('Auto-run brake — code-execution tools beyond run_command', () => {
               toolName: 'skill_file_write',
               args: {
                 purpose: 'write a file into the skill for the test',
-                skill: 'does-not-need-to-exist-on-disk', // never resolved — gate blocks before execute()
+                // Installed and writable: the target resolves, so the only
+                // thing that can hold the call is the gate under test.
+                skill: writableSkillSlug,
                 path: 'workflows/whatever.json',
                 content: '{}',
               },

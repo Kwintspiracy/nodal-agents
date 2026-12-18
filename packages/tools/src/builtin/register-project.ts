@@ -22,14 +22,20 @@
 // INVARIANT #2 : rien ici ne fabrique de phrase pour l'utilisateur. La sortie
 // est une ligne de données ; c'est le LLM qui la raconte.
 
-import { mkdir, rmdir, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
+import { mkdir, rmdir } from './file-ops/guarded-fs';
 import { basename } from 'node:path/posix';
 import { z } from 'zod';
 import { and, eq, codeProjects, excludedProjectPaths } from '@nodal-agents/db';
 import { isSafeSubfolder, projectKey } from '@nodal-agents/shared';
 import type { ToolDefinition } from '../types';
 import { textCard, failureText } from '../presenters';
-import { resolveAndCheckPath, WorkspaceError } from './file-ops/workspace';
+import {
+  resolveWritePath,
+  writeScopeOf,
+  WorkspaceError,
+  type WorkspaceErrorCode,
+} from './file-ops/workspace';
 import { registerCodeProjects } from '../projects/register';
 import { attachProductionToProject } from '../projects/attach';
 
@@ -74,7 +80,7 @@ export type RegisterProjectOutput =
       /** False when the folder was ALREADY a registered project — nothing was declared. */
       created: boolean;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 export const registerProjectTool: ToolDefinition<
   typeof RegisterProjectInputSchema,
@@ -111,6 +117,10 @@ export const registerProjectTool: ToolDefinition<
   // lui, déclarera les deux. Le rattachement au projet, cet outil le fait
   // lui-même dans `execute` : le seam ne le fera pas pour lui.
   mutatesWorkspace: false,
+  // The folder it creates, judged before the owner is asked to confirm it
+  // (#1252): a folder in git's data, or outside the workspaces, is refused
+  // without a card.
+  resolveWriteTargets: async (input, ctx) => [await resolveWritePath(ctx, input.path)],
   present: ({ output }) =>
     output.ok
       ? textCard({
@@ -161,7 +171,8 @@ export const registerProjectTool: ToolDefinition<
   execute: async (input, ctx): Promise<RegisterProjectOutput> => {
     let abs: string;
     try {
-      abs = await resolveAndCheckPath(ctx, input.path);
+      // Résolu comme un chemin ÉCRIT : l'outil crée le dossier (garde `.git`).
+      abs = await resolveWritePath(ctx, input.path);
     } catch (err) {
       if (err instanceof WorkspaceError) {
         // Hors terrain : le seul refus que l'agent doit lire comme tel, et le
@@ -171,6 +182,7 @@ export const registerProjectTool: ToolDefinition<
         return {
           ok: false,
           reason: err.code === 'path_traversal_blocked' ? 'outside_workspace' : err.message,
+          code: err.code,
         };
       }
       throw err;
@@ -196,7 +208,7 @@ export const registerProjectTool: ToolDefinition<
     );
 
     try {
-      await mkdir(abs, { recursive: true });
+      await mkdir(await writeScopeOf(ctx), abs, { recursive: true });
     } catch (err) {
       // Fail loud (invariant #4) : une ligne sans dossier serait un projet
       // fantôme, listé dans Spaces et vide sur le disque.
@@ -282,7 +294,7 @@ export const registerProjectTool: ToolDefinition<
       }
       if (!existedBefore) {
         try {
-          await rmdir(abs);
+          await rmdir(await writeScopeOf(ctx), abs);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
           // `ENOTEMPTY` : quelque chose a été écrit dans le dossier entre-temps

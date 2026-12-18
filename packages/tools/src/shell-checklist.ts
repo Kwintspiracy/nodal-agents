@@ -20,7 +20,8 @@
 // are resolved against the command's working folder and the job's workspaces;
 // one outside them, or one the text does not name, asks.
 
-import { open, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { openForReading } from './builtin/file-ops/guarded-fs';
 import { isAbsolute, resolve } from 'node:path';
 import {
   downloadWrites,
@@ -106,7 +107,7 @@ export async function readSourceFile(canonicalPath: string): Promise<SourceFile>
   try {
     const info = await stat(canonicalPath);
     if (!info.isFile()) return { kind: 'unread', why: 'not_a_file' };
-    const handle = await open(canonicalPath, 'r');
+    const handle = await openForReading(canonicalPath);
     let head: Uint8Array;
     try {
       const buffer = new Uint8Array(8);

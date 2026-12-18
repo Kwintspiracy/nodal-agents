@@ -55,7 +55,7 @@ import {
 import { pptxReadTool, pptxCreateTool, pptxAppendSlidesTool, pptxReplaceTextTool } from './pptx';
 import type { MutationTarget, ToolContext, ToolDefinition } from '../../types';
 import type { z } from 'zod';
-import { resolveAndCheckPath } from '../file-ops/workspace';
+import { resolveWritePath } from '../file-ops/workspace';
 
 /**
  * Les outils Office qui ne font que LIRE. Tous les autres écrivent un fichier
@@ -91,18 +91,37 @@ export async function officeMutationTargets(
     // Un document bureautique est un livrable À PART, jamais une modification
     // du projet de code qui l'héberge (v7-A) : il ne relance pas ses tests.
     return [
-      { kind: 'file', path: await resolveAndCheckPath(ctx, path), deliverableType: 'office_file' },
+      { kind: 'file', path: await resolveWritePath(ctx, path), deliverableType: 'office_file' },
     ];
   } catch {
     return [];
   }
 }
 
+/**
+ * The file an Office writer writes, judged before anyone is asked (#1252):
+ * `input.path`, through the write resolution `writeWorkspaceBinary` applies.
+ * A resolution that fails THROWS here (the call is refused before approval),
+ * where `officeMutationTargets` keeps an empty list for the verification seam.
+ */
+export async function officeWriteTargets(
+  input: unknown,
+  ctx: ToolContext,
+): Promise<readonly string[]> {
+  const path = (input as { path?: unknown }).path;
+  return typeof path === 'string' ? [await resolveWritePath(ctx, path)] : [];
+}
+
 function withMutationIntent(
   tool: ToolDefinition<z.ZodTypeAny, unknown>,
 ): ToolDefinition<z.ZodTypeAny, unknown> {
   if (OFFICE_READ_ONLY.has(tool.name)) return tool;
-  return { ...tool, mutatesWorkspace: true, resolveMutationTargets: officeMutationTargets };
+  return {
+    ...tool,
+    mutatesWorkspace: true,
+    resolveMutationTargets: officeMutationTargets,
+    resolveWriteTargets: officeWriteTargets,
+  };
 }
 
 export const OFFICE_TOOLS: ToolDefinition<z.ZodTypeAny, unknown>[] = [

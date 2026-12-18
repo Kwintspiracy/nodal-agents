@@ -2,7 +2,8 @@
 //
 // Two non-negotiable guarantees:
 //   1. Every read/write goes through resolveAndCheckPath → path-traversal and
-//      symlink-escape attacks are caught before any fs access.
+//      symlink-escape attacks are caught before any fs access. A write goes
+//      through resolveWritePath and guarded-fs: never into a `.git`.
 //   2. Binary writes use atomic temp-rename (same directory → same filesystem)
 //      so a crash mid-write never leaves a partially-written corrupt file.
 //
@@ -10,13 +11,21 @@
 // limit for binary ingestion. 1 MiB is far too small for real Office files;
 // exceljs workbooks with charts can easily reach 5–10 MiB.
 
-import { readFile, writeFile, rename, unlink, stat } from 'node:fs/promises';
-import { dirname, basename } from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
+import { writeFile, rename, unlink } from '../file-ops/guarded-fs';
+import { dirname, basename, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import type { ToolContext } from '../../types';
-import { resolveAndCheckPath, WorkspaceError } from '../file-ops/workspace';
+import {
+  resolveAndCheckPath,
+  resolveWritePath,
+  writeScopeOf,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
+  WorkspaceError,
+} from '../file-ops/workspace';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -200,7 +209,7 @@ export type ReadBinaryResult =
 
 export type WriteBinaryResult =
   | { ok: true; written: true; bytes: number; path: string }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 // ─── readWorkspaceBinary ──────────────────────────────────────────────────────
 
@@ -292,7 +301,7 @@ export async function writeWorkspaceBinary(
       };
     }
 
-    const resolvedPath = await resolveAndCheckPath(ctx, path);
+    const resolvedPath = await resolveWritePath(ctx, path);
 
     // Overwrite guard: if the file exists and overwrite is false, refuse.
     const existing = await stat(resolvedPath).catch(() => null);
@@ -305,13 +314,14 @@ export async function writeWorkspaceBinary(
 
     // Atomic write: tempfile in same dir (same filesystem → rename is atomic)
     const dir = dirname(resolvedPath);
-    const tmp = `${dir}/.${basename(resolvedPath)}.${randomBytes(6).toString('hex')}.tmp`;
+    const tmp = join(dir, `.${basename(resolvedPath)}.${randomBytes(6).toString('hex')}.tmp`);
+    const scope = await writeScopeOf(ctx);
     try {
-      await writeFile(tmp, buffer);
-      await rename(tmp, resolvedPath);
+      await writeFile(scope, tmp, buffer);
+      await rename(scope, tmp, resolvedPath);
     } catch (err) {
       // Best-effort cleanup of tempfile if rename failed
-      await unlink(tmp).catch(() => undefined);
+      await unlink(scope, tmp).catch(() => undefined);
       throw err;
     }
     // The fingerprint of the bytes WRITTEN, like the file tools' atomic writer
@@ -321,7 +331,7 @@ export async function writeWorkspaceBinary(
 
     return { ok: true, written: true, bytes: buffer.length, path: resolvedPath };
   } catch (err) {
-    if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+    if (err instanceof WorkspaceError) return workspaceRefusal(err);
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
       return {
