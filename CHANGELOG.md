@@ -41,9 +41,11 @@ you" first: a script of your own that calls the runner needs one more header.
 - **Every caller proves the install's secret, in every sign-in mode.** "No
   password", the default, still means there is no password to type. It no
   longer means a request is served without a proof. Every `/api/*` route of the
-  runner asks for an `Authorization: Bearer` header carrying `workerSecret` (the `BEARER_TOKEN` is
-  accepted too in bearer-token mode, scoped to its workspace; a paired device
-  uses its own key on its own routes). A request with no proof answers
+  runner asks for an `Authorization: Bearer` header carrying `workerSecret` (the
+  `BEARER_TOKEN` is accepted too in bearer-token mode, scoped to its workspace;
+  a paired device uses its own key on its own routes), except the two a device
+  calls to ask for its pairing, which grant nothing until you confirm the
+  pairing from a caller that proved who it is. A request with no proof answers
   `401 proof_required`, one with a wrong proof `401 proof_invalid`. The gate is
   one decision of the admission, not a list of routes, so a new route cannot be
   added outside it. The runner refuses to start with an empty secret. (#1225)
