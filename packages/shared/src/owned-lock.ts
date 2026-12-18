@@ -63,7 +63,8 @@ import { createFileExclusiveSync } from './exclusive-create';
 
 // ─── Birth marks ──────────────────────────────────────────────────────────────
 
-const PROBE_TIMEOUT_MS = 10_000;
+/** The longest one reading of a birth mark may take, in ms. */
+export const PROBE_TIMEOUT_MS = 10_000;
 
 /** The PowerShell that prints `pid`'s creation FILETIME. .NET only: no module is loaded. */
 function windowsBirthArgs(pid: number): string[] {
@@ -123,14 +124,14 @@ function validPid(pid: number): boolean {
  * cannot give it now (another platform, no permission, a process that ended).
  * Null is never a match nor a mismatch for the caller.
  */
-export function birthMarkSync(pid: number): string | null {
+export function birthMarkSync(pid: number, timeoutMs: number = PROBE_TIMEOUT_MS): string | null {
   if (!validPid(pid)) return null;
   try {
     if (process.platform === 'linux') return linuxBirthMark(pid, readFileSync);
     if (process.platform === 'win32') {
       const out = execFileSync('powershell', windowsBirthArgs(pid), {
         encoding: 'utf8',
-        timeout: PROBE_TIMEOUT_MS,
+        timeout: timeoutMs,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
@@ -139,7 +140,7 @@ export function birthMarkSync(pid: number): string | null {
     if (process.platform === 'darwin') {
       const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
         encoding: 'utf8',
-        timeout: PROBE_TIMEOUT_MS,
+        timeout: timeoutMs,
         env: DARWIN_ENV(),
         stdio: ['ignore', 'pipe', 'ignore'],
       });
@@ -152,7 +153,10 @@ export function birthMarkSync(pid: number): string | null {
 }
 
 /** The birth mark of `pid`, read without blocking; same values as `birthMarkSync`. */
-export function birthMark(pid: number): Promise<string | null> {
+export function birthMark(
+  pid: number,
+  timeoutMs: number = PROBE_TIMEOUT_MS,
+): Promise<string | null> {
   if (!validPid(pid)) return Promise.resolve(null);
   if (process.platform === 'linux') return Promise.resolve(linuxBirthMark(pid, readFileSync));
   const run = (file: string, args: string[], env?: NodeJS.ProcessEnv) =>
@@ -160,7 +164,7 @@ export function birthMark(pid: number): Promise<string | null> {
       execFile(
         file,
         args,
-        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, windowsHide: true, env },
+        { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env },
         (err, stdout) => resolve(err ? null : stdout),
       );
     });
@@ -317,8 +321,8 @@ export function readLockHolder(path: string): LockHolder | null {
 export interface SyncLockProbes {
   /** False only when the OS says no process has this pid. */
   isRunning(pid: number): boolean;
-  /** Another process's mark, or null. */
-  birthMark(pid: number): string | null;
+  /** Another process's mark, or null; the reading gives up after `timeoutMs`. */
+  birthMark(pid: number, timeoutMs: number): string | null;
   /** This process's mark (kept once read), or null. */
   ownBirth(): string | null;
 }
@@ -326,7 +330,7 @@ export interface SyncLockProbes {
 /** The same questions, asynchronous form. */
 export interface LockProbes {
   isRunning(pid: number): boolean;
-  birthMark(pid: number): Promise<string | null>;
+  birthMark(pid: number, timeoutMs: number): Promise<string | null>;
   ownBirth(): Promise<string | null>;
 }
 
@@ -357,6 +361,12 @@ export interface OwnedLockOptions {
   /**
    * How long to keep trying while a LIVE holder has it, in ms; 0 (the default)
    * fails at once. Never applies to an unconfirmed or unreadable lock.
+   *
+   * It bounds the take beyond its first attempt: no try starts after it, and a
+   * mark read during a later try is given only the time that remains (a
+   * reading it cuts is LOCK_HELD, "not confirmed before the wait ended"). The
+   * first attempt reads with its own bound (PROBE_TIMEOUT_MS per reading),
+   * else a take with no wait could never confirm nor take over a holder.
    */
   waitMs?: number;
   /** Interval between two tries while waiting, in ms (default 20). */
@@ -380,6 +390,23 @@ export interface OwnedLock {
 
 type Need = { kind: 'birth'; pid: number } | { kind: 'takeoverHeld'; holder: LockHolder };
 
+/** A mark reading the take's wait cut short: not an answer about the holder. */
+const CUT: unique symbol = Symbol('cut');
+type Answer = string | null | undefined | typeof CUT;
+
+/**
+ * The marks read during ONE take (across the tries of its wait), by the
+ * nonce of the lock they were read for. A nonce names one taking of the lock,
+ * by one process: its holder's pid, and so its mark, cannot change while that
+ * file is there, unless the holder ends. What is kept can only make a take
+ * wait wrongly (a holder that ended and whose pid was handed to a new process
+ * in between still looks alive, until the take gives up), never give the lock
+ * to two: "gone" still needs the pid to run no more, asked at every try, or a
+ * mark read different, and a pid that once carried another mark can never be
+ * the holder again. An unreadable mark is not kept: it is asked again.
+ */
+type MarksRead = Map<string, string>;
+
 /**
  * The steps of one attempt, written once for both forms: they yield when an
  * answer must be awaited (a mark) or a test may stop them (a hook).
@@ -388,7 +415,8 @@ function* attempt(
   path: string,
   me: LockHolder,
   isRunning: (pid: number) => boolean,
-): Generator<Need, LockHolder | null, string | null | undefined> {
+  marks: MarksRead,
+): Generator<Need, LockHolder | null, Answer> {
   let tookOver: LockHolder | null = null;
   // Three rounds cover every interleaving that ends well: the holder released
   // between our attempt and our read, or a takeover done and the file created
@@ -402,8 +430,33 @@ function* attempt(
     }
     const holder = readLockHolder(path);
     if (holder === null) continue; // released in between: try again
-    const running = isRunning(holder.pid);
-    const birth = running ? ((yield { kind: 'birth', pid: holder.pid }) ?? null) : null;
+    let running = isRunning(holder.pid);
+    let birth: string | null = null;
+    if (running) {
+      const known = marks.get(holder.nonce);
+      if (known !== undefined) {
+        birth = known;
+      } else {
+        const answer = yield { kind: 'birth', pid: holder.pid };
+        if (answer === CUT) {
+          throw new OwnedLockError(
+            'LOCK_HELD',
+            path,
+            `${path} is held by ${holder.purpose} (pid ${holder.pid}, since ${holder.since}), ` +
+              'which is running; its creation could not be read before the wait ended.',
+            holder,
+          );
+        }
+        birth = answer ?? null;
+        if (birth !== null) marks.set(holder.nonce, birth);
+      }
+      // The verdict is given on what is true AFTER the reading, which takes
+      // time (a PowerShell run on Windows): the holder may have released the
+      // lock meanwhile (another file, or none: the round starts again), or
+      // ended (its pid is asked again). Never on what was true before it.
+      if (readLockHolder(path)?.nonce !== holder.nonce) continue;
+      running = isRunning(holder.pid);
+    }
     const verdict = judgeHolder(holder, { running, birth });
     if (verdict.state === 'alive') {
       throw new OwnedLockError(
@@ -427,7 +480,7 @@ function* attempt(
     // Gone. The right to remove ITS file is exclusive, keyed by its nonce.
     const takeover = `${path}.takeover-${holder.nonce}`;
     try {
-      yield* attempt(takeover, me, isRunning);
+      yield* attempt(takeover, me, isRunning, marks);
     } catch (err) {
       if (err instanceof OwnedLockError && err.code === 'LOCK_HELD') {
         throw new OwnedLockError(
@@ -443,6 +496,11 @@ function* attempt(
     try {
       yield { kind: 'takeoverHeld', holder };
       // Read again under that lock: the file may already be a newer holder's.
+      // Between this reading and the removal below, nothing else can remove
+      // or replace this file (see WHO REMOVES THE FILE, at `removeIfHolder`):
+      // its holder has ended (proven above), so it releases nothing, and every
+      // other taker of THIS holder's file needs the takeover lock this process
+      // holds now.
       if (readLockHolder(path)?.nonce === holder.nonce) {
         try {
           unlinkQuiet(path);
@@ -475,13 +533,20 @@ export function takeOwnedLockSync(
   const probes = opts.probes ?? systemSyncProbes;
   const me = newHolder(opts.purpose, probes.ownBirth());
   const deadline = Date.now() + (opts.waitMs ?? 0);
-  for (;;) {
+  const marks: MarksRead = new Map();
+  for (let first = true; ; first = false) {
+    const readMs = readBudget(first, deadline);
     try {
-      const tookOver = runSync(attempt(path, me, probes.isRunning), probes, opts.hooks);
+      const tookOver = runSync(
+        attempt(path, me, probes.isRunning, marks),
+        probes,
+        opts.hooks,
+        readMs,
+      );
       return held(path, me, tookOver);
     } catch (err) {
       if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
-      sleepSync(opts.pollMs ?? 20);
+      sleepSync(Math.min(opts.pollMs ?? 20, Math.max(0, deadline - Date.now())));
     }
   }
 }
@@ -494,29 +559,55 @@ export async function takeOwnedLock(
   const probes = opts.probes ?? systemProbes;
   const me = newHolder(opts.purpose, await probes.ownBirth());
   const deadline = Date.now() + (opts.waitMs ?? 0);
-  for (;;) {
+  const marks: MarksRead = new Map();
+  for (let first = true; ; first = false) {
+    const readMs = readBudget(first, deadline);
     try {
-      const tookOver = await runAsync(attempt(path, me, probes.isRunning), probes, opts.hooks);
+      const tookOver = await runAsync(
+        attempt(path, me, probes.isRunning, marks),
+        probes,
+        opts.hooks,
+        readMs,
+      );
       return held(path, me, tookOver);
     } catch (err) {
       if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
-      await new Promise((r) => setTimeout(r, opts.pollMs ?? 20));
+      await new Promise((r) =>
+        setTimeout(r, Math.min(opts.pollMs ?? 20, Math.max(0, deadline - Date.now()))),
+      );
     }
   }
 }
 
+/**
+ * How long the next mark reading of a try may take: its own bound in the
+ * first attempt, what remains of the wait after (0: not read at all).
+ */
+function readBudget(first: boolean, deadline: number): () => number {
+  return () => (first ? PROBE_TIMEOUT_MS : Math.min(PROBE_TIMEOUT_MS, deadline - Date.now()));
+}
+
+/** A reading given `ms` that answered nothing in that time was cut by the wait. */
+function cutOrMark(mark: string | null, ms: number, startedAt: number): Answer {
+  return mark === null && ms < PROBE_TIMEOUT_MS && Date.now() - startedAt >= ms ? CUT : mark;
+}
+
 function runSync(
-  steps: Generator<Need, LockHolder | null, string | null | undefined>,
+  steps: Generator<Need, LockHolder | null, Answer>,
   probes: SyncLockProbes,
   hooks: LockHooks<void> | undefined,
+  readMs: () => number,
 ): LockHolder | null {
   let next = steps.next();
   while (!next.done) {
     const need = next.value;
-    let answer: string | null | undefined;
+    let answer: Answer;
     try {
-      if (need.kind === 'birth') answer = probes.birthMark(need.pid);
-      else hooks?.takeoverHeld?.(need.holder);
+      if (need.kind === 'birth') {
+        const ms = readMs();
+        const startedAt = Date.now();
+        answer = ms <= 0 ? CUT : cutOrMark(probes.birthMark(need.pid, ms), ms, startedAt);
+      } else hooks?.takeoverHeld?.(need.holder);
     } catch (err) {
       next = steps.throw(err);
       continue;
@@ -527,17 +618,21 @@ function runSync(
 }
 
 async function runAsync(
-  steps: Generator<Need, LockHolder | null, string | null | undefined>,
+  steps: Generator<Need, LockHolder | null, Answer>,
   probes: LockProbes,
   hooks: LockHooks<void | Promise<void>> | undefined,
+  readMs: () => number,
 ): Promise<LockHolder | null> {
   let next = steps.next();
   while (!next.done) {
     const need = next.value;
-    let answer: string | null | undefined;
+    let answer: Answer;
     try {
-      if (need.kind === 'birth') answer = await probes.birthMark(need.pid);
-      else await hooks?.takeoverHeld?.(need.holder);
+      if (need.kind === 'birth') {
+        const ms = readMs();
+        const startedAt = Date.now();
+        answer = ms <= 0 ? CUT : cutOrMark(await probes.birthMark(need.pid, ms), ms, startedAt);
+      } else await hooks?.takeoverHeld?.(need.holder);
     } catch (err) {
       next = steps.throw(err);
       continue;
@@ -608,6 +703,24 @@ function lockFailed(path: string, doing: string, err: unknown): OwnedLockError {
   });
 }
 
+/**
+ * WHO REMOVES THE FILE. A lock file at `path`, written by a holder H, is
+ * removed by two hands only, both after checking it still names H's nonce:
+ *
+ *   1. H itself, in `release()` (here). Nothing can replace H's file between
+ *      that check and the removal: only hand 2 removes another process's file,
+ *      and it needs H to be proven gone, while H is running this very code.
+ *   2. A taker that has proven H gone (its pid runs no more, or it carries
+ *      another birth mark) and holds the takeover lock keyed by H's nonce
+ *      (`attempt`). H, gone, releases nothing; another taker of H's file needs
+ *      that same takeover lock, held by this one until the removal is done.
+ *
+ * Both rest on one fact: a holder that is RUNNING is never proven gone. Its
+ * pid answers, and the mark another process reads for it is the mark it wrote
+ * for itself (`ownBirthMark` and `birthMark` read the same OS record; proven
+ * by a real holder process in owned-lock.test.ts, on every system the CI
+ * runs). A mark that cannot be read proves nothing (`unknown`).
+ */
 function removeIfHolder(path: string, nonce: string): void {
   let holder: LockHolder | null;
   try {

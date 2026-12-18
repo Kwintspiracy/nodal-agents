@@ -10,7 +10,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   OwnedLockError,
   birthMark,
@@ -29,6 +31,8 @@ import {
   type OwnedLockOptions,
 } from '../owned-lock';
 
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, '..', '..', '..', '..');
 const root = mkdtempSync(join(tmpdir(), 'nodal-owned-lock-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -65,13 +69,17 @@ interface Form {
   take(
     path: string,
     others?: Others,
-    opts?: Partial<OwnedLockOptions> & { onTakeover?: (dead: LockHolder) => void | Promise<void> },
+    opts?: Partial<OwnedLockOptions> & {
+      onTakeover?: (dead: LockHolder) => void | Promise<void>;
+      /** Reads a mark in place of `others`, given the time the take allows it. */
+      readMark?: (pid: number, timeoutMs: number | undefined) => string | null;
+    },
   ): Promise<OwnedLock>;
 }
 
 const isRunning = (others: Others) => (pid: number) =>
   pid === process.pid ? true : (others[pid]?.running ?? false);
-const markOf = (others: Others) => (pid: number) =>
+const markOf = (others: Others) => (pid: number, _ms?: number) =>
   pid === process.pid ? MY_BIRTH : (others[pid]?.birth ?? null);
 
 const forms: Form[] = [
@@ -83,7 +91,7 @@ const forms: Form[] = [
         ...opts,
         probes: {
           isRunning: isRunning(others),
-          birthMark: markOf(others),
+          birthMark: (pid, ms) => (opts.readMark ?? markOf(others))(pid, ms),
           ownBirth: () => MY_BIRTH,
         },
         hooks: { takeoverHeld: (dead) => void opts.onTakeover?.(dead) },
@@ -97,7 +105,7 @@ const forms: Form[] = [
         ...opts,
         probes: {
           isRunning: isRunning(others),
-          birthMark: async (pid) => markOf(others)(pid),
+          birthMark: async (pid, ms) => (opts.readMark ?? markOf(others))(pid, ms),
           ownBirth: async () => MY_BIRTH,
         },
         hooks: { takeoverHeld: (dead) => opts.onTakeover?.(dead) },
@@ -296,15 +304,119 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
     ] as const) {
       const h = holder({ birth: recorded });
       const path = plant(newDir(), h);
-      const started = Date.now();
-      const err = await refusal(
-        form.take(path, { [h.pid]: { running: true, birth: live } }, { waitMs: 2_000 }),
-      );
-      expect(Date.now() - started).toBeLessThan(1_000);
+      // The holder ends 50 ms after the take starts: a take that waited would
+      // see it gone and take the lock over. It must not wait at all.
+      const endsAt = Date.now() + 50;
+      const others: Others = {
+        get [h.pid]() {
+          return Date.now() < endsAt
+            ? { running: true, birth: live }
+            : { running: false, birth: null };
+        },
+      };
+      const err = await refusal(form.take(path, others, { waitMs: 2_000 }));
       expect(err.code).toBe('LOCK_UNCONFIRMED');
+      expect(err.message).not.toContain('It was still held after');
       expect(err.message).toContain(path);
       expect(readLockHolder(path)?.nonce).toBe(h.nonce);
     }
+  });
+
+  // The verdict is given on what is true AFTER the reading of the mark, which
+  // takes time (a PowerShell run on Windows): never on what was true before.
+  it('a holder that ends while its mark is read: taken over, not LOCK_UNCONFIRMED', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    let ended = false;
+    const others: Others = {
+      get [h.pid]() {
+        return ended
+          ? { running: false, birth: null }
+          : {
+              running: true,
+              // The reading finds the process gone: nothing to read.
+              get birth() {
+                ended = true;
+                return null;
+              },
+            };
+      },
+    };
+    const lock = await form.take(path, others);
+    expect(lock.tookOver?.nonce).toBe(h.nonce);
+    expect(readLockHolder(path)?.nonce).toBe(lock.holder.nonce);
+    lock.release();
+  });
+
+  it('a holder that releases while its mark is read: the lock is taken, nothing taken over', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    const others: Others = {
+      [h.pid]: {
+        running: true,
+        get birth() {
+          rmSync(path); // its release, during the reading
+          return null;
+        },
+      },
+    };
+    const lock = await form.take(path, others);
+    expect(lock.tookOver).toBeNull();
+    expect(readLockHolder(path)?.nonce).toBe(lock.holder.nonce);
+    lock.release();
+  });
+
+  // `waitMs` bounds the take: a mark read during the wait is given what
+  // remains of it, and a reading that time cuts is not an unknown holder.
+  it('a mark read while waiting gets only what remains of the wait: cut, it is LOCK_HELD, never LOCK_UNCONFIRMED', async () => {
+    const first = holder();
+    const second = holder({ pid: 434343, birth: 'test:second', nonce: 'd'.repeat(32) });
+    const path = plant(newDir(), first);
+    let asked = 0;
+    const others: Others = {
+      get [first.pid]() {
+        // Asked once before its mark is read, once after: then the first
+        // holder releases and a second one takes the lock.
+        if (++asked === 2) writeFileSync(path, JSON.stringify(second));
+        return { running: true, birth: first.birth };
+      },
+      [second.pid]: { running: true, birth: second.birth },
+    };
+    // The second holder's mark takes 300 ms to read (a slow PowerShell),
+    // unless the take gives the reading less, which then answers nothing.
+    const readMark = (pid: number, ms: number | undefined): string | null => {
+      if (pid === first.pid) return first.birth; // read without asking `others`
+      const takes = 300;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(takes, ms ?? takes));
+      return null; // whether cut or not, the slow reading answers nothing
+    };
+    const err = await refusal(form.take(path, others, { waitMs: 150, readMark }));
+    expect(err.code).toBe('LOCK_HELD');
+    expect(err.message).toContain(
+      `held by a test holder (pid ${second.pid}, since ${second.since}), which is running; ` +
+        'its creation could not be read before the wait ended.',
+    );
+    expect(err.message).toContain('It was still held after 150 ms.');
+    expect(readLockHolder(path)?.nonce).toBe(second.nonce);
+  });
+
+  it('a holder’s mark is read once per take: a mark that changes during the wait makes it wait, never take over', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    let reads = 0;
+    const others: Others = {
+      [h.pid]: {
+        running: true,
+        // First reading: the recorded mark. Any later one: another process's.
+        get birth() {
+          return reads++ === 0 ? h.birth : 'test:someone-else';
+        },
+      },
+    };
+    const err = await refusal(form.take(path, others, { waitMs: 150 }));
+    expect(err.code).toBe('LOCK_HELD');
+    expect(err.message).toContain('It was still held after 150 ms.');
+    expect(readLockHolder(path)?.nonce).toBe(h.nonce);
   });
 
   it('a file that says nothing readable: LOCK_UNREADABLE, left as it is', async () => {
@@ -371,26 +483,42 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
 });
 
 describe('with the real OS probes, a real process as the holder @cap:installer-et-demarrer/moteur', () => {
+  // The fact every takeover rests on: the mark a process writes for ITSELF
+  // when it takes a lock is the mark another process reads for it. Here a
+  // real process takes the lock with the real probes, and this one reads its
+  // mark; run on every system the CI runs (Linux, Windows).
   it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
-    'held by a live process: refused by both forms; killed outright: taken over',
+    'a live holder writes the mark another process reads for it: refused by both forms; killed outright: taken over',
     async () => {
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      const exited = new Promise<void>((r) => child.once('exit', () => r()));
       const path = join(newDir(), 'x.lock');
+      // tsx is not a dependency of this package; the CLI's is used to run
+      // the fixture (the real owned-lock.ts) in a child process.
+      const tsx = pathToFileURL(
+        createRequire(join(repoRoot, 'apps', 'cli', 'package.json')).resolve('tsx'),
+      ).href;
+      const child = spawn(
+        process.execPath,
+        ['--import', tsx, join(here, 'fixtures', 'hold-owned-lock.fixture.ts'), path],
+        { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true },
+      );
+      const exited = new Promise<void>((r) => child.once('exit', () => r()));
       try {
-        const theirs = holder({ pid: child.pid!, birth: await birthMark(child.pid!) });
-        expect(theirs.birth).not.toBeNull();
-        writeFileSync(path, JSON.stringify(theirs));
+        await new Promise<void>((resolve, reject) => {
+          child.stdout!.once('data', () => resolve());
+          child.once('exit', (code) => reject(new Error(`the holder exited (${code})`)));
+        });
+        const written = readLockHolder(path);
+        expect(written?.pid).toBe(child.pid);
+        expect(written?.birth).not.toBeNull();
+        expect(birthMarkSync(child.pid!)).toBe(written!.birth);
+        expect(await birthMark(child.pid!)).toBe(written!.birth);
         const sync = await refusal(
           Promise.resolve().then(() => takeOwnedLockSync(path, { purpose: 't' })),
         );
         const async_ = await refusal(takeOwnedLock(path, { purpose: 't' }));
         for (const err of [sync, async_]) {
           expect(err.code).toBe('LOCK_HELD');
-          expect(err.message).toContain(`pid ${child.pid}`);
+          expect(err.message).toContain(`a real holder (pid ${child.pid}`);
         }
       } finally {
         // Outright, through the handle we hold (#841).
