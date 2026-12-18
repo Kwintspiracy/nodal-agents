@@ -57,8 +57,6 @@ import { logLauncherEvent, LAUNCHER_LOG } from '../lib/launcher-log.ts';
 import {
   spawnRunner,
   spawnWeb,
-  waitForHealth,
-  assertWebRenders,
   clearPids,
   readPids,
   recordServiceTree,
@@ -75,7 +73,8 @@ import {
   type SpawnResult,
 } from '../lib/processes.ts';
 import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
-import { startHealthWatchdog, probeRunnerHealth, type Watchdog } from '../lib/watchdog.ts';
+import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
+import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
 import { installServerUrl } from '@nodal-agents/shared/own-server';
 
@@ -753,14 +752,15 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   }
 
   // Now that ports are finalised, derive the URLs. `webUrl` is the address a
-  // PERSON is given (printed, opened in a browser). The probes below carry the
-  // install's secret: they call each server on the address it listens on,
-  // never on a name (`@nodal-agents/shared/own-server`). On Windows
-  // `localhost` resolves to ::1 first, where Nodal's servers do not listen in
-  // loopback mode: whatever else answers there would get the secret.
+  // PERSON is given (printed, opened in a browser). The probes carry the
+  // install's secret: `installProbes` builds them from the config and calls
+  // each server on the address it listens on, never on a name
+  // (`@nodal-agents/shared/own-server`). On Windows `localhost` resolves to
+  // ::1 first, where Nodal's servers do not listen in loopback mode: whatever
+  // else answers there would get the secret. `runnerUrl` is only logged.
   const webUrl = `http://localhost:${config.ports.web}`;
-  const webProbeUrl = installServerUrl(config, 'web');
   const runnerUrl = installServerUrl(config, 'runner');
+  const probes = installProbes(config);
 
   // ── 2. Start embedded Postgres ────────────────────────────────────────────
 
@@ -1051,10 +1051,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   try {
     await Promise.all([
-      waitForHealth(runnerUrl, runnerHealthMs, config.workerSecret).then(() => {
+      probes.waitForRunner(runnerHealthMs).then(() => {
         pending.delete('runner');
       }),
-      waitForHealth(webProbeUrl, webHealthMs, config.workerSecret).then(() => {
+      probes.waitForWeb(webHealthMs).then(() => {
         pending.delete('web');
       }),
     ]);
@@ -1065,7 +1065,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // compile of `/` can take minutes on a cold cache (see assertWebRenders).
     pending.add('web page render');
     healthSpinner.text = describeWait();
-    await assertWebRenders(webProbeUrl, webHealthMs, config.workerSecret);
+    await probes.assertWebRenders(webHealthMs);
     pending.delete('web page render');
     clearInterval(ticker);
     healthSpinner.succeed(chalk.green('All services healthy'));
@@ -1235,7 +1235,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // Foreground uniquement : en --detach le lanceur est déjà sorti, la vérité
   // vit alors dans /api/health (runner ET web pingent la base désormais).
   const watchdog: Watchdog = startHealthWatchdog({
-    probe: () => probeRunnerHealth(runnerUrl, config.workerSecret),
+    probe: () => probes.runnerHealth(),
     onTransition: (state, detail) => {
       const at = new Date().toLocaleTimeString();
       // The terminal gets local time for whoever is watching; the file gets a

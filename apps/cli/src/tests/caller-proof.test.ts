@@ -9,10 +9,12 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installServerUrl } from '@nodal-agents/shared/own-server';
+import { fileURLToPath } from 'node:url';
+import { OwnServerAddressError } from '@nodal-agents/shared/own-server';
+import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_PARAM, verifyLaunchToken } from '@nodal-agents/auth/launch-link';
 import { dashboardEntry, dashboardBaseUrl } from '../lib/dashboard-link.ts';
 import { installProof } from '../lib/install-proof.ts';
@@ -129,20 +131,45 @@ async function loopbackOnlyServer(): Promise<{ port: number; seen: string[] }> {
 
 describe('the CLI sends the proof to the address each server listens on, never to a name @cap:installer-et-demarrer/moteur', () => {
   for (const bind of ['loopback', 'lan'] as const) {
-    it(`bind=${bind}: up's health wait and render check reach the dashboard on 127.0.0.1`, async () => {
-      const { port, seen } = await loopbackOnlyServer();
-      const url = installServerUrl(
-        config({ bind, ports: { web: port, runner: 1024, postgres: 1025 } }),
-        'web',
+    it(`bind=${bind}: up's probes (health waits, render check, watchdog) reach both servers on 127.0.0.1`, async () => {
+      // `installProbes` is what `runUp` calls: it is given the config, never an
+      // address, so the address a person is shown cannot reach a probe.
+      const web = await loopbackOnlyServer();
+      const runner = await loopbackOnlyServer();
+      const probes = installProbes(
+        config({ bind, ports: { web: web.port, runner: runner.port, postgres: 1025 } }),
       );
-      await waitForHealth(url, 5_000, SECRET);
-      await assertWebRenders(url, 5_000, SECRET);
-      expect(seen).toEqual([
-        `GET /api/health host=127.0.0.1:${port} Bearer ${SECRET}`,
-        `GET / host=127.0.0.1:${port} Bearer ${SECRET}`,
+      await probes.waitForRunner(5_000);
+      await probes.waitForWeb(5_000);
+      await probes.assertWebRenders(5_000);
+      expect(await probes.runnerHealth()).toEqual({ state: 'healthy', detail: '' });
+      expect(web.seen).toEqual([
+        `GET /api/health host=127.0.0.1:${web.port} Bearer ${SECRET}`,
+        `GET / host=127.0.0.1:${web.port} Bearer ${SECRET}`,
+      ]);
+      expect(runner.seen).toEqual([
+        `GET /api/health host=127.0.0.1:${runner.port} Bearer ${SECRET}`,
+        `GET /api/health host=127.0.0.1:${runner.port} Bearer ${SECRET}`,
       ]);
     });
   }
+
+  it('`up` probes its servers only through installProbes, never with an address of its own', () => {
+    const up = readFileSync(fileURLToPath(new URL('../commands/up.ts', import.meta.url)), 'utf-8');
+    for (const probe of ['waitForHealth', 'assertWebRenders', 'probeRunnerHealth']) {
+      // `probes.assertWebRenders(` is the installProbes one; a bare call is not.
+      expect(up, `up.ts calls ${probe} itself`).not.toMatch(new RegExp(`(?<![.\\w])${probe}\\(`));
+    }
+    expect(up).toMatch(/\binstallProbes\(config\)/);
+  });
+
+  it('a bind that is not "loopback" or "lan" (an IPv6 zone included) is refused before any probe is built', () => {
+    for (const bind of ['fe80::1%eth0', 'localhost']) {
+      expect(() => installProbes(config({ bind: bind as Config['bind'] }))).toThrow(
+        OwnServerAddressError,
+      );
+    }
+  });
 
   it('`nodal-agents open` asks the dashboard on 127.0.0.1, then hands the person the launch link', async () => {
     const { port, seen } = await loopbackOnlyServer();
