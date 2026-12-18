@@ -4,14 +4,22 @@
 // The sandbox's network form opens the host loopback to every confined
 // command: local tools, databases, and Nodal's own ports are reached directly.
 // What keeps the runner from being driven by a confined command is not a
-// network wall but the caller's proof (#1225): every `/api/*` route asks for
-// the install's secret, and the secret lives in `config.json`, which a
+// network wall but the caller's proof (#1225): every `/api/*` route but two
+// asks for the install's secret, and the secret lives in `config.json`, which a
 // confined command cannot read (the sandbox's probe measures that).
+//
+// Two routes are out of that rule, by design: the gestures a device makes to
+// ask for its key before it holds one (`POST /api/devices/pair` and its poll,
+// lib/admission.ts). A confined command can make them too. What it gets is a
+// request WAITING for the owner, and no key: the key is handed out only after
+// the owner confirms the request from the dashboard, a caller that proved
+// who it is.
 //
 // Proved here on the REAL runner app (`createApp`, served on 127.0.0.1) and the
 // REAL sandbox (MXC, product value `proxy`): from inside the container, the
-// runner's port is reached over TCP, and every request without the secret, or
-// with a wrong one, is answered 401.
+// runner's port is reached over TCP; requests of several route families
+// without the secret, or with a wrong one, are answered 401; a pairing request
+// is created pending, and gives no device key.
 //
 // Windows only (MXC is the Windows backend). Where the machine cannot confine
 // (a Windows Server runner: `SANDBOX_PLATFORM_UNSUPPORTED`), the case says so
@@ -24,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
 import { spinUpTestDb } from '@nodal-agents/db/test-utils';
+import { listDevicePairings } from '@nodal-agents/db';
 import { createToolRegistry } from '@nodal-agents/tools';
 import { createEmbeddingClient } from '@nodal-agents/llm';
 import { LocalTrustProvider } from '@nodal-agents/auth';
@@ -85,6 +94,7 @@ let server: ServerType | undefined;
 let runnerPort = 0;
 let ws = '';
 let status: SandboxStatus | undefined;
+let testDb: RunnerDeps['db'] | undefined;
 const sandbox = isWindows
   ? createSandbox(mxcBackend(undefined, 'proxy'), { log: () => {} })
   : undefined;
@@ -92,8 +102,9 @@ const sandbox = isWindows
 beforeAll(async () => {
   if (!isWindows) return;
   const { db } = await spinUpTestDb();
+  testDb = db as RunnerDeps['db'];
   const deps: RunnerDeps = {
-    db: db as RunnerDeps['db'],
+    db: testDb,
     llmClient: {} as RunnerDeps['llmClient'],
     embeddingClient: createEmbeddingClient({ provider: 'keyword' }),
     registry: createToolRegistry(),
@@ -128,7 +139,7 @@ afterAll(() => {
 describe.runIf(isWindows)(
   "a confined command reaches the runner's port, and the runner refuses it without the install's secret (Windows) @cap:executer-une-commande/moteur",
   () => {
-    it('TCP connects; GET /api/health and POST /api/agent are 401 proof_required, a wrong secret 401 proof_invalid', async () => {
+    it('TCP connects; routes of every family are 401 without the secret (proof_required) or with a wrong one (proof_invalid); a pairing request is created PENDING and gives no device key', async () => {
       if (status?.state !== 'available') {
         // A machine that cannot confine says why; only the tier refusal of a
         // Windows Server runner is an acceptable reason here.
@@ -152,13 +163,33 @@ const req = (method, path, headers, body) => new Promise((r) => {
 });
 (async () => {
   const json = { 'content-type': 'application/json' };
-  const body = JSON.stringify({ message: 'hello' });
+  const post = (path, value) => {
+    const body = JSON.stringify(value);
+    return req('POST', path, { ...json, 'content-length': Buffer.byteLength(body) }, body);
+  };
+  const pairingId = '00000000-0000-4000-8000-000000000001';
   const out = {
     tcp: await tcp(),
     health: await req('GET', '/api/health', {}),
-    agent: await req('POST', '/api/agent', { ...json, 'content-length': Buffer.byteLength(body) }, body),
+    agent: await post('/api/agent', { message: 'hello' }),
+    approve: await post('/api/approve', {}),
+    skillsInstall: await post('/api/skills/install', {}),
+    cron: await post('/api/cron', {}),
+    sandbox: await req('GET', '/api/sandbox', {}),
+    events: await req('GET', '/api/events', {}),
+    confirmPairing: await post('/api/device-pairings/' + pairingId + '/confirm', {}),
     wrongSecret: await req('GET', '/api/health', { authorization: 'Bearer not-the-install-secret-0123456789' }),
   };
+  // The pairing gestures, which take no key: the request is made, and what
+  // comes back is said by its status and the NAMES of its fields (the values
+  // are random).
+  const pair = await post('/api/devices/pair', { name: 'from-a-confined-command', capabilities: ['speaker'], protocolVersion: 1 });
+  const at = pair.indexOf(' ');
+  const pairBody = JSON.parse(pair.slice(at + 1));
+  out.pair = pair.slice(0, at) + ' ' + Object.keys(pairBody).sort().join(',');
+  out.pollWithoutCode = await post('/api/devices/pair/poll', {});
+  out.pollWithCode = await post('/api/devices/pair/poll', { deviceCode: pairBody.deviceCode });
+  out.confirmTheRequest = await post('/api/device-pairings/' + pairBody.pairingId + '/confirm', {});
   process.stdout.write('RES ' + JSON.stringify(out));
 })();`,
       );
@@ -182,12 +213,43 @@ const req = (method, path, headers, body) => new Promise((r) => {
         p.stderr?.on('data', (d: Buffer) => (out += String(d)));
         await p.done;
         const res = JSON.parse(/RES (\{.*\})/.exec(out)?.[1] ?? '{}') as Record<string, string>;
-        expect(res, out).toEqual({
+        const refused = '401 {"error":"proof_required"}';
+        // A poll without a device code is refused by the route's schema; its
+        // issues are the schema's words, so only the status and the code are
+        // compared.
+        const pollWithoutCode = /^400 \{"error":"invalid_request",/.test(
+          res['pollWithoutCode'] ?? '',
+        )
+          ? '400 invalid_request'
+          : res['pollWithoutCode'];
+        expect({ ...res, pollWithoutCode }, out).toEqual({
           tcp: 'CONNECTED',
-          health: '401 {"error":"proof_required"}',
-          agent: '401 {"error":"proof_required"}',
+          health: refused,
+          agent: refused,
+          approve: refused,
+          skillsInstall: refused,
+          cron: refused,
+          sandbox: refused,
+          events: refused,
+          confirmPairing: refused,
           wrongSecret: '401 {"error":"proof_invalid"}',
+          // The pairing gesture answers: a request id and the codes a device
+          // polls with and shows. No key, no device id.
+          pair: '201 deviceCode,expiresInSeconds,intervalSeconds,pairingId,userCode',
+          pollWithoutCode: '400 invalid_request',
+          // Polling with the code it got: still waiting for the owner.
+          pollWithCode: '202 {"status":"pending"}',
+          // And confirming its own request needs the key, like any owner route.
+          confirmTheRequest: refused,
         });
+        // In the database: one request, WAITING, under the name it sent.
+        const pairings = await listDevicePairings(testDb!, {
+          now: new Date(),
+          keepExpiredMs: 0,
+        });
+        expect(
+          pairings.map((p) => ({ name: p.name, status: p.status, from: p.requestedFrom })),
+        ).toEqual([{ name: 'from-a-confined-command', status: 'pending', from: '127.0.0.1' }]);
       } finally {
         await scope.close();
       }
