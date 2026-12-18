@@ -175,9 +175,9 @@ describe('loopback twin @cap:installer-et-demarrer/moteur', () => {
 
     it('one table of the install ports: the browser ones on both loopbacks, the database on 127.0.0.1', () => {
       expect(INSTALL_PORT_ADDRESSES).toEqual({
-        web: { listens: '127.0.0.1', twin: '::1' },
-        runner: { listens: '127.0.0.1', twin: '::1' },
-        postgres: { listens: '127.0.0.1', twin: null },
+        web: { served: '127.0.0.1', twin: '::1' },
+        runner: { served: '127.0.0.1', twin: '::1' },
+        postgres: { served: '127.0.0.1', twin: null },
       });
     });
 

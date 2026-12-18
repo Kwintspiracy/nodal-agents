@@ -333,21 +333,29 @@ function everyPeriod(write: (count: number) => void): () => void {
 }
 
 /**
- * The ports of an install: for each, the loopback address its server listens
- * on and the address its twin holds, null for none. ONE table: the services
- * that hold a twin are exactly those with one here (`TwinnedService`, the only
- * names `holdOwnLoopbackTwin` accepts), and the launcher's pre-flight and port
- * rotation read from it the addresses each port must be free on.
+ * The LOOPBACK addresses of each port of an install: `served`, the one the
+ * install's own clients reach it on (and that the server must get), and
+ * `twin`, the one its twin holds, null for none. ONE table, for three
+ * decisions: which services hold a twin (`TwinnedService`, the only names
+ * `holdOwnLoopbackTwin` accepts), which addresses the launcher's pre-flight
+ * and port rotation require free (apps/cli/src/lib/ports.ts), and where the
+ * CLI connects to its database (`installDbClient`).
  *   web, runner  a browser reaches them by `localhost`: both addresses;
  *   postgres     only Nodal reaches it, on 127.0.0.1, never by name: that one.
+ *
+ * It does NOT say where a server listens: that is its bind, decided by
+ * `bindAddress` (own-server.ts) from config.json's `bind` and handed to the
+ * server (`BIND`, `HOSTNAME`, `-H`). In `loopback` the server listens on
+ * `served` itself; in `lan` on 0.0.0.0, which covers `served`. The twin is the
+ * same in both.
  */
 export const INSTALL_PORT_ADDRESSES = {
-  web: { listens: LOOPBACK_V4, twin: LOOPBACK_V6 },
-  runner: { listens: LOOPBACK_V4, twin: LOOPBACK_V6 },
-  postgres: { listens: LOOPBACK_V4, twin: null },
+  web: { served: LOOPBACK_V4, twin: LOOPBACK_V6 },
+  runner: { served: LOOPBACK_V4, twin: LOOPBACK_V6 },
+  postgres: { served: LOOPBACK_V4, twin: null },
 } as const satisfies Record<
   string,
-  { readonly listens: LoopbackAddress; readonly twin: LoopbackAddress | null }
+  { readonly served: LoopbackAddress; readonly twin: LoopbackAddress | null }
 >;
 export type InstallService = keyof typeof INSTALL_PORT_ADDRESSES;
 export type TwinnedService = {

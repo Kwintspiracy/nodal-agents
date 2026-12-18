@@ -571,7 +571,7 @@ export function installDbClient<C>(
   pg: { getPgClient: (database?: string, host?: string) => C },
   database: string,
 ): C {
-  return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.listens);
+  return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.served);
 }
 
 export function buildPgUrl(port: number, password: string): string {

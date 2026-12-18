@@ -116,8 +116,8 @@ export function installAddressesTakenBy(
   service: InstallService,
   listenerAddress: string,
 ): LoopbackAddress[] {
-  const { listens, twin } = INSTALL_PORT_ADDRESSES[service];
-  return [listens, twin].filter(
+  const { served, twin } = INSTALL_PORT_ADDRESSES[service];
+  return [served, twin].filter(
     (a): a is LoopbackAddress =>
       a !== null &&
       (listenerAddress === netstatAddress(a) || listenerAddress === netstatWildcardOf(a)),
@@ -177,7 +177,8 @@ export interface InstallPortReading {
   /** What each address answered, in the table's order. */
   readonly addresses: ReadonlyArray<{ address: LoopbackAddress; state: LoopbackAddressState }>;
   /**
-   * The service can start on it: the address its server listens on is free,
+   * The service can start on it: its `served` address is free (the server
+   * listens there, or on the 0.0.0.0 that covers it in `lan`),
    * and its twin's address is free or absent (nobody can listen there).
    */
   readonly bindable: boolean;
@@ -197,14 +198,14 @@ export async function readInstallPort(
   service: InstallService,
   port: number,
 ): Promise<InstallPortReading> {
-  const { listens, twin } = INSTALL_PORT_ADDRESSES[service];
+  const { served, twin } = INSTALL_PORT_ADDRESSES[service];
   const addresses: Array<{ address: LoopbackAddress; state: LoopbackAddressState }> = [
-    { address: listens, state: await probeLoopbackAddress(listens, port) },
+    { address: served, state: await probeLoopbackAddress(served, port) },
   ];
   if (twin !== null)
     addresses.push({ address: twin, state: await probeLoopbackAddress(twin, port) });
   const bindable = addresses.every(
-    (a) => a.state.state === 'free' || (a.address !== listens && a.state.state === 'absent'),
+    (a) => a.state.state === 'free' || (a.address !== served && a.state.state === 'absent'),
   );
   return { service, port, addresses, bindable };
 }
