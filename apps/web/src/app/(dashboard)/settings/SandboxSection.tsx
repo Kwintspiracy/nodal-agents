@@ -263,7 +263,7 @@ export default function SandboxSection({ initial }: Props) {
                 insetY="none"
                 testId="sandbox-limits-toggle"
               >
-                <span className="text-body-12 text-ink-2">{limitsToggleWords(limits.length)}</span>
+                <span className="text-body-12 text-ink-2">{limitsToggleWords(limits)}</span>
               </DisclosureButton>
             </span>
           )}

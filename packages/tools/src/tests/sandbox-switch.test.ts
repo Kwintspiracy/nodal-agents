@@ -46,6 +46,7 @@ const opened: (readonly string[])[] = [];
 
 const backend: SandboxBackend = {
   probe: async () => ({ state: 'available', backend: 'fake-backend' }),
+  release: () => Promise.resolve(),
   openContainer: async (roots) => {
     opened.push(roots);
     throw new SandboxStartError('FAKE_CONTAINER: this command would have been confined');

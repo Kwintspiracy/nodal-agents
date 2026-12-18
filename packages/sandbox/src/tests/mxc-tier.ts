@@ -23,6 +23,7 @@
 
 import type { IsolationTier } from '@microsoft/mxc-sdk/v1';
 import { unreadableTierError } from '@nodal-agents/test-kit';
+import { realMxcHereOrFail } from './real-mxc';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -54,6 +55,21 @@ export async function readMxcTier(): Promise<IsolationTier> {
 
 /** Le palier de CETTE machine ; `undefined` hors Windows seulement. Un palier illisible lève à l'import. */
 export const tier: IsolationTier | undefined = isWindows ? await readMxcTier() : undefined;
+
+/**
+ * Les preuves sur le vrai MXC tournent-elles ici : Windows, palier
+ * base-container. Un job qui les DÉCLARE (real-mxc.ts) sur une autre machine
+ * fait échouer à l'import chaque fichier qui les porte.
+ */
+export const realMxc: boolean = isWindows && tier === 'base-container';
+realMxcHereOrFail(
+  realMxc,
+  isWindows
+    ? `this machine is at isolationTier=${String(tier)}, not base-container`
+    : `this machine runs ${process.platform}, not Windows`,
+);
+
+export { realMxcPreconditionMissing } from './real-mxc';
 
 /** Ce que le produit écrit après `isolationTier=` pour un palier absent (windows-mxc.ts, la sonde). */
 export const tierLabel = (t: string | undefined): string => t ?? 'unknown';

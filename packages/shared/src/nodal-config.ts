@@ -12,6 +12,16 @@
 
 import { z } from 'zod';
 
+/**
+ * The password every install used before SECRET-003 (audit 2026-08-07): the role
+ * and the password were both the literal `nodalai`, identical everywhere, on a
+ * predictable port. What `up` does with a role that still carries it is said at
+ * its re-export, in apps/cli/src/lib/postgres.ts. Here, not in the CLI, because
+ * the sandbox reads it too: a database on that password is open to any confined
+ * command that reaches it (packages/sandbox, `databasePasswordCheck`).
+ */
+export const LEGACY_PG_PASSWORD = 'nodalai';
+
 export const NodalConfigSchema = z.object({
   /**
    * LLM provider configuration.

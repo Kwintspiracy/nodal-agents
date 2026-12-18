@@ -21,7 +21,12 @@ import {
   getSandboxStatus,
   jobProcessScope,
   mxcBackend,
+  _setProcessSandboxForTests,
 } from '@nodal-agents/sandbox';
+
+// Le bac à sable est le SUJET de ce fichier : le vrai bac à sable du processus,
+// pas l'état réglé du harnais du runner (setup-process-sandbox.ts).
+_setProcessSandboxForTests(undefined);
 
 /**
  * Le bac à sable de la batterie : le VRAI backend MXC, sous la politique de

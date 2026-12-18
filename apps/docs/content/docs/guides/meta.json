@@ -12,6 +12,7 @@
     "event-triggers",
     "automations",
     "shell-commands",
+    "sandbox",
     "coding",
     "root-agent"
   ]
