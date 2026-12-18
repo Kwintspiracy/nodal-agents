@@ -179,6 +179,45 @@ describe('replaceStateFile @cap:installer-et-demarrer/moteur', () => {
     expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
     expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
+
+  it('a replace that fails on the target leaves the last good copy as it was: "nothing was changed" is true', () => {
+    const file = join(dir, 'state.json');
+    replaceStateFile(file, '{"n":1}', COUNTER);
+    replaceStateFile(file, '{"n":2}', COUNTER);
+    const err = catchError(() =>
+      replaceStateFile(file, '{"n":3}', COUNTER, {
+        beforeRename: () => {
+          throw new Error('held by a scanner');
+        },
+      }),
+    );
+    expect(err.code).toBe('STATE_FILE_WRITE_FAILED');
+    expect(err.message).toContain('Nothing was changed');
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":2}');
+    // The copy still holds the version BEFORE the current one, as it did.
+    expect(readFileSync(lastGoodCopyPath(file), 'utf-8')).toBe('{"n":1}');
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('a failure after the target was saved says so: saved, and the last good copy is older', () => {
+    const file = join(dir, 'state.json');
+    replaceStateFile(file, '{"n":1}', COUNTER);
+    replaceStateFile(file, '{"n":2}', COUNTER);
+    const err = catchError(() =>
+      replaceStateFile(file, '{"n":3}', COUNTER, {
+        beforeLastGood: () => {
+          throw new Error('disk full');
+        },
+      }),
+    );
+    expect(err.code).toBe('STATE_FILE_LAST_GOOD_STALE');
+    expect(err.message).toContain(`${file} was saved`);
+    expect(err.message).toContain(lastGoodCopyPath(file));
+    expect(err.message).not.toContain('Nothing was changed');
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":3}');
+    expect(readFileSync(lastGoodCopyPath(file), 'utf-8')).toBe('{"n":1}');
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
 });
 
 describe('createStateFile @cap:installer-et-demarrer/moteur', () => {

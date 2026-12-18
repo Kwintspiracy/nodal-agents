@@ -127,6 +127,7 @@ export type StateFileErrorCode =
   | 'STATE_FILE_UNREADABLE'
   | 'STATE_FILE_INVALID'
   | 'STATE_FILE_WRITE_FAILED'
+  | 'STATE_FILE_LAST_GOOD_STALE'
   | 'STATE_FILE_EXISTS';
 
 /**
@@ -249,6 +250,8 @@ export function readStateFile<T>(path: string, spec: StateFileSpec<T>): T | null
 export interface StateFileWriteSeams {
   /** After the temporary file is written and flushed, before the rename. */
   readonly beforeRename?: (tempPath: string) => void;
+  /** After the target was replaced, before its last good copy is. */
+  readonly beforeLastGood?: () => void;
 }
 
 /**
@@ -370,14 +373,35 @@ function writeFailed(path: string, err: unknown): StateFileError {
   );
 }
 
+function lastGoodStale(path: string, err: unknown): StateFileError {
+  return new StateFileError(
+    'STATE_FILE_LAST_GOOD_STALE',
+    path,
+    `${path} was saved, but its last good copy ${lastGoodCopyPath(path)} could not be ` +
+      `updated: ${reasonOf(err)}\n` +
+      'That copy still holds an OLDER version, not the one just replaced: check it before ' +
+      'using it to recover.',
+  );
+}
+
 /**
  * Replace a state file with `text`, atomically.
  *
  * `text` is parsed with the file's own reader first: a value its reader would
  * refuse is never written. When the file already exists it must itself be
  * readable and valid; an unusable file is NEVER written over, the error says
- * so. When the spec keeps a last good copy, the current version is saved as
- * `<file>.last-good` (atomically too) before the new one takes its place.
+ * so.
+ *
+ * THE ORDER, when the spec keeps a last good copy: the target first, then the
+ * copy. A failure on the target therefore changes nothing, the copy included,
+ * and the error says "nothing was changed", which is true. A failure on the
+ * copy comes after the target was saved: the error says the file WAS saved and
+ * that the copy is older than the version just replaced
+ * (`STATE_FILE_LAST_GOOD_STALE`). Whatever happens, the target is a whole,
+ * valid version, and the copy is the version before it or an older one, never
+ * a newer one. When the writers of a file are serialised (the config's are, by
+ * `updateNodalConfigFile`), the copy is exactly the version that preceded the
+ * current one, unless a failure was reported.
  */
 export function replaceStateFile<T>(
   path: string,
@@ -405,14 +429,21 @@ export function replaceStateFile<T>(
   }
   try {
     mkdirSync(dirname(path), { recursive: true });
-    if (current !== null && spec.keepsLastGood) {
-      replaceAtomically(lastGoodCopyPath(path), current, {});
-    }
     replaceAtomically(path, text, seams);
   } catch (err) {
     throw writeFailed(path, err);
   }
+  let copyFailure: { readonly err: unknown } | null = null;
+  if (current !== null && spec.keepsLastGood) {
+    try {
+      seams.beforeLastGood?.();
+      replaceAtomically(lastGoodCopyPath(path), current, {});
+    } catch (err) {
+      copyFailure = { err };
+    }
+  }
   syncFolderOf(path);
+  if (copyFailure !== null) throw lastGoodStale(path, copyFailure.err);
 }
 
 /**

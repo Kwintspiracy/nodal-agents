@@ -11941,10 +11941,15 @@ function readConfiguredAuth(): {
  */
 function configFileFailure(err: unknown): ActionResult<never> | null {
   if (!(err instanceof StateFileError)) return null;
-  return fail(
-    err.code === 'STATE_FILE_ABSENT' ? 'cli_config_missing' : 'cli_config_invalid',
-    err.message,
-  );
+  // A stale last good copy comes AFTER the change was saved: it is not an
+  // invalid config, and the message says the change is in.
+  const code =
+    err.code === 'STATE_FILE_ABSENT'
+      ? 'cli_config_missing'
+      : err.code === 'STATE_FILE_LAST_GOOD_STALE'
+        ? 'cli_config_saved_copy_stale'
+        : 'cli_config_invalid';
+  return fail(code, err.message);
 }
 
 export async function getSecuritySettingsAction(): Promise<ActionResult<SecurityView>> {
