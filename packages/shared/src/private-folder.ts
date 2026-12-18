@@ -45,10 +45,11 @@
 // (mesuré sur CI Windows, #1217) ; ces trois outils y répondent pareil.
 //
 // Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
-// 0,8 s froid ; une écriture, une lecture de plus (le dossier où s'écrit la
-// liste), un icacls.exe par chemin, une passe sur tout ce que le dossier
-// contient (1,0 à 1,1 s pour 20 000 fichiers sur CI Windows), puis la lecture
-// d'après. Un dossier est lu UNE fois par processus (`knownPrivate`, plus bas) :
+// 0,8 s froid ; une écriture, deux icacls.exe pour le dossier (le dossier de
+// travail où s'écrit la liste, rendu privé, puis la liste) et un par fichier
+// secret, une lecture de plus (ce dossier de travail), une passe sur tout ce
+// que le dossier contient (1,0 à 1,1 s pour 20 000 fichiers sur CI Windows),
+// puis la lecture d'après. Un dossier est lu UNE fois par processus (`knownPrivate`, plus bas) :
 // un démarrage le lit trois fois, une par processus qui l'ouvre (`up`, le
 // runner, le tableau de bord).
 //
@@ -555,7 +556,7 @@ function writeAndRead(
 ): Reading {
   if (HOST_IS_WINDOWS) {
     const icacls = systemToolPath('icacls.exe');
-    if (change.includes(dir)) setFolderList(dir, privateFolderSddl(String(reading.me)), deadline);
+    if (change.includes(dir)) setFolderList(dir, String(reading.me), deadline);
     for (const file of change) {
       if (file === dir) continue;
       runTool(dir, icacls, [file, '/reset'], process.env, 'setting the permissions', deadline);
@@ -567,23 +568,48 @@ function writeAndRead(
 }
 
 /**
- * Set `dir`'s list to exactly `sddl`: icacls.exe `/restore`, run on the
- * folder's parent, reads the name and the list from a file.
+ * Set `dir`'s list to exactly the private one: icacls.exe `/restore`, run on
+ * the folder's parent, reads the name and the list from a file. The command-
+ * line form (`/inheritance:r /grant:r`) does not give that list on a folder
+ * that already has entries: it keeps the account's other entries and the deny
+ * entries, and runs one pass over the folder's contents per change (measured,
+ * #1217); `/restore` sets the exact list in one pass.
  *
- * WHERE THAT FILE IS WRITTEN: in a new folder of the temporary directory,
- * which must itself be private, read like any folder before the file is
- * written: a list file another account could change between its writing and
- * icacls's reading would set that account's list on the parent's contents.
- * A new folder takes its list from its parent when it is created, so a new
- * folder found private was never open to another account. The file is
- * created exclusively, holds no secret (a SID and a list), and the folder is
- * removed on every path; a removal that fails after a successful write is a
- * refusal, said with the folder's path.
+ * WHERE THAT FILE IS WRITTEN: in a new folder of the temporary directory. A
+ * temporary directory is not always private (a tool installed on the machine
+ * may hand other accounts the right to change what is in it), and a new
+ * folder takes its list from it. So the new folder is made private first,
+ * with the command-line form, which on an empty folder gives exactly the
+ * private list (measured), then read like any folder, and refused unless it
+ * belongs to the account (or SYSTEM, or Administrators) and is private: a
+ * folder another account put in its place, between its creation and its
+ * change, belongs to that account. Then the list file is created exclusively
+ * in it, so a file already there under that name refuses the write. Once the
+ * folder is private, no other account can open, replace or remove that file.
+ * The file holds no secret (a SID and a list), and the folder is removed on
+ * every path; a removal that fails after a successful write is a refusal,
+ * said with the folder's path.
  */
-function setFolderList(dir: string, sddl: string, deadline: number): void {
+function setFolderList(dir: string, me: string, deadline: number): void {
+  const icacls = systemToolPath('icacls.exe');
   const scratch = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
   let failure: unknown = null;
   try {
+    runTool(
+      dir,
+      icacls,
+      [
+        scratch,
+        '/inheritance:r',
+        '/grant:r',
+        `*${me}:(OI)(CI)F`,
+        '*S-1-5-18:(OI)(CI)F',
+        '*S-1-5-32-544:(OI)(CI)F',
+      ],
+      process.env,
+      'setting the permissions',
+      deadline,
+    );
     const where = read(scratch, [], deadline);
     const fault = faultOf(scratch, where);
     if (fault !== null) {
@@ -591,16 +617,18 @@ function setFolderList(dir: string, sddl: string, deadline: number): void {
         'PRIVATE_FOLDER_TOOL_FAILED',
         dir,
         `the temporary folder ${scratch}, where Nodal writes the list it gives icacls.exe, ` +
-          `is not private to the account running Nodal: ${fault}`,
+          `is not private to the account running Nodal once made private: ${fault}`,
       );
     }
     const list = join(scratch, 'list.txt');
-    writeFileSync(list, Buffer.from(`${win32.basename(dir)}\r\n${sddl}\r\n`, 'utf16le'), {
-      flag: 'wx',
-    });
+    writeFileSync(
+      list,
+      Buffer.from(`${win32.basename(dir)}\r\n${privateFolderSddl(me)}\r\n`, 'utf16le'),
+      { flag: 'wx' },
+    );
     runTool(
       dir,
-      systemToolPath('icacls.exe'),
+      icacls,
       [win32.dirname(dir), '/restore', list],
       process.env,
       'setting the permissions',

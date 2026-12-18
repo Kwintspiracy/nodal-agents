@@ -252,6 +252,39 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
     expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate).toEqual([]);
   });
 
+  // The list Nodal gives icacls.exe is written in a new folder of the
+  // temporary directory, which is not always private: a tool installed on the
+  // machine may hand other accounts the right to change what is in it, and a
+  // new folder inherits that. The write must go through there, the working
+  // folder made private before the list is written in it, and removed after.
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a temporary directory other accounts can change: the folder is still made private, and nothing is left in it',
+    () => {
+      const temp = join(user, 'open temp');
+      mkdirSync(temp);
+      execFileSync(windowsTool('icacls.exe'), [temp, '/grant', '*S-1-5-32-545:(OI)(CI)M'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const dir = join(user, 'home');
+      mkdirSync(dir);
+      widen(dir, 0o755);
+      _forgetPrivateFoldersForTests();
+      const saved = { TEMP: process.env['TEMP'], TMP: process.env['TMP'] };
+      process.env['TEMP'] = temp;
+      process.env['TMP'] = temp;
+      try {
+        const opened = openNodalHome({ NODALAI_HOME: dir }, user);
+        expect(opened.madePrivate.map((c) => c.path)).toEqual([dir]);
+      } finally {
+        process.env['TEMP'] = saved.TEMP;
+        process.env['TMP'] = saved.TMP;
+      }
+      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+      expect(readdirSync(temp)).toEqual([]);
+    },
+  );
+
   // One reading per folder and process (private-folder.ts, `knownPrivate`):
   // `up` opens its folder at its first step and again through each config
   // write, and each reading is a PowerShell call on Windows. A later opening

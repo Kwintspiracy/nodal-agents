@@ -85,9 +85,11 @@ describe('the start lock and the permission reader run the system Windows PowerS
         makeFolderPrivate(dir);
         const calls = vi.mocked(execFileSync).mock.calls;
         const programs = calls.map((c) => c[0]);
-        // The reading, the list file's folder, the write, the reading after.
+        // The reading; the list file's folder made private, then read; the
+        // folder's list; the reading after.
         expect(programs).toEqual([
           windowsPowerShellPath(),
+          systemToolPath('icacls.exe'),
           windowsPowerShellPath(),
           systemToolPath('icacls.exe'),
           windowsPowerShellPath(),
