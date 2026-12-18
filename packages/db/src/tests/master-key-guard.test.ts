@@ -327,6 +327,37 @@ describe('assertMasterKeyRestorable: the key check value @cap:installer-et-demar
     expect(await storedCheck()).toBe('');
   });
 
+  it('an install from before the check value, holding secrets of TWO keys: one that opens is not enough', async () => {
+    await reset();
+    // The older secrets, encrypted with the original key (A)...
+    for (const name of ['cred-a1', 'cred-a2']) {
+      await checkDb.insert(credentials).values({
+        ownerUserId: checkUser,
+        name,
+        type: 'google-oauth',
+        payload: encrypt('{"accessToken":"a"}', keyA),
+      });
+    }
+    // ...and one written after A was lost and B minted in its place.
+    await checkDb.insert(credentials).values({
+      ownerUserId: checkUser,
+      name: 'cred-b',
+      type: 'google-oauth',
+      payload: encrypt('{"accessToken":"b"}', keyB),
+    });
+    const path = keyFile(keyB);
+    await expect(assertMasterKeyRestorable(checkDb, { keyPath: path })).rejects.toThrow(
+      `The master key file ${path} opens only some of the secrets stored in this database: ` +
+        '1 of 3 open with it, these do not: 2 × a stored OAuth credential.',
+    );
+    expect(await storedCheck()).toBe('');
+    // With the original key the same database is refused too: B's secret does not open.
+    await expect(assertMasterKeyRestorable(checkDb, { keyPath: keyFile(keyA) })).rejects.toThrow(
+      /2 of 3 open with it, these do not: 1 × a stored OAuth credential/,
+    );
+    expect(await storedCheck()).toBe('');
+  });
+
   it('a key file that exists but is malformed is refused as such, never as "missing"', async () => {
     await reset();
     const path = keyFile(null);

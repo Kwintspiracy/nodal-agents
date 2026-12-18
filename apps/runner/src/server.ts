@@ -77,8 +77,7 @@ import { startSlackManager } from './channels/slack/manager.ts';
 import { startWhatsAppManager } from './channels/whatsapp/manager.ts';
 import type { WhatsAppManagerHandle } from './channels/whatsapp/manager.ts';
 import { seedDefaultLlmKey } from './bootstrap/seed-llm-key.ts';
-import { migrateLlmKeysToEncrypted } from './bootstrap/migrate-llm-keys.ts';
-import { migratePlaintextSecretsToEncrypted } from './bootstrap/migrate-plaintext-secrets.ts';
+import { prepareSecretsAtBoot } from './bootstrap/secrets-at-boot.ts';
 import { moveLegacyInboundFolders } from './channels/inbound-files.ts';
 import { backfillMemoryEmbeddings } from './bootstrap/backfill-embeddings.ts';
 import { backfillRegisteredProjects } from './bootstrap/backfill-registered-projects.ts';
@@ -305,17 +304,9 @@ async function main(): Promise<void> {
   openNodalHome();
   const deps = await createRunnerDeps(runnerEnv);
 
-  // One-shot: encrypt any plaintext entity_llm_keys.api_key rows in place
-  // (Brique 26). Idempotent — already-encrypted rows are skipped. Must run
-  // BEFORE seedDefaultLlmKey so the seed inserts already-encrypted ciphertext.
-  await migrateLlmKeysToEncrypted(deps.db);
-
-  // One-shot: same treatment for the credential columns that stayed in
-  // plaintext until 2026-08-28 — channel_bindings.credentials,
-  // agents.telegram_bot_token and webhook_triggers.secret. Idempotent, and must
-  // run BEFORE the channel managers start below so no poller reads a row
-  // mid-rewrite.
-  await migratePlaintextSecretsToEncrypted(deps.db);
+  // The master key is checked against the database BEFORE anything encrypts,
+  // then the plaintext columns are encrypted (bootstrap/secrets-at-boot.ts).
+  await prepareSecretsAtBoot(deps.db);
 
   // One-shot, idempotent: the received files that the intake wrote before #910
   // under shared/<channel>/<conversation address>/ move up to the channel's

@@ -10,9 +10,10 @@
 // first use), with no signal pointing back at "you lost secrets.key" until
 // something breaks downstream.
 //
-// Called once at CLI boot (`up`), before the runner/web processes are
-// spawned — the earliest point where both the config dir (secrets.key) and
-// the database are available together.
+// Called where the key starts being used: by the runner at boot, before its
+// migrations encrypt anything (apps/runner/src/bootstrap/secrets-at-boot.ts),
+// and by `up` before it spawns the runner and the dashboard, to say the error
+// early. One function, both places.
 
 import { credentials } from '../schema/credentials.ts';
 import { entityLlmKeys } from '../schema/llm_keys.ts';
@@ -112,16 +113,19 @@ async function encryptedValues(db: AnyDrizzleDb): Promise<EncryptedValue[]> {
 }
 
 /**
- * The master key file and the database must belong together. Called once at
- * CLI boot (`up`), before the runner and the dashboard are spawned and before
- * anything reads a secret. Throws, with a message that names the file, when:
+ * The master key file and the database must belong together. Called by the
+ * runner at boot before anything encrypts, and by `up` before it spawns
+ * anything (see the head of this file). Throws, with a message that names the
+ * file, when:
  *
  *   - the key file is MISSING while the database holds secrets encrypted with
  *     a key (minting a new one would make them all unreadable, I-6);
  *   - the key file EXISTS but is unusable (`StateFileError` from its reader);
  *   - the key file is NOT THE KEY this database's secrets were encrypted with:
  *     the database's check value does not open with it, or, on an install
- *     that has no check value yet, none of its secrets does (FA-07).
+ *     that has no check value yet, not EVERY one of its secrets does (FA-07):
+ *     a database holding secrets of two keys is refused, and the message
+ *     counts the ones that do not open.
  *
  * Otherwise it makes sure the key file exists (a new install gets its key
  * here, before the runner and the dashboard could race to mint one) and that
@@ -147,10 +151,15 @@ export async function assertMasterKeyRestorable(
     key = createMasterKeyFile(keyPath);
   } else {
     key = onDisk;
+    if (values.length > 0 && stored !== '') throw wrongKeyError(keyPath, true);
     // An install from before the check value existed has none: the key is
-    // recognised when it opens a secret the database already holds.
-    const recognised = stored === '' && values.some((v) => decryptsWith(v.blob, onDisk));
-    if (values.length > 0 && !recognised) throw wrongKeyError(keyPath, stored !== '');
+    // recognised when EVERY secret the database holds opens with it. One is not
+    // enough: a key minted in place of a lost one encrypts the next secrets
+    // written, and those would vouch for it while the older ones stay
+    // unreadable for good.
+    const closed = values.filter((v) => !decryptsWith(v.blob, onDisk));
+    if (closed.length === values.length && values.length > 0) throw wrongKeyError(keyPath, false);
+    if (closed.length > 0) throw mixedKeysError(keyPath, values.length, closed);
   }
   await setAppSetting(db, MASTER_KEY_CHECK_SETTING, masterKeyCheckValue(key));
 }
@@ -162,6 +171,21 @@ function missingKeyError(keyPath: string, what: string): Error {
       'undecryptable, with no further warning. Restore the original secrets.key from a backup ' +
       'before running `nodal-agents up` again. If you intend to start fresh, delete the ' +
       'affected rows (or wipe the database) first, then retry.',
+  );
+}
+
+function mixedKeysError(keyPath: string, total: number, closed: readonly EncryptedValue[]): Error {
+  const counts = new Map<string, number>();
+  for (const v of closed) counts.set(v.what, (counts.get(v.what) ?? 0) + 1);
+  const list = [...counts].map(([what, n]) => `${n} × ${what}`).join(', ');
+  return new Error(
+    `The master key file ${keyPath} opens only some of the secrets stored in this database: ` +
+      `${total - closed.length} of ${total} open with it, these do not: ${list}.\n` +
+      'They were encrypted with another key, most likely one that was lost and replaced. ' +
+      'Nothing was changed and Nodal did not start.\n' +
+      'Put back the secrets.key they were encrypted with, then run `nodal-agents up` again. ' +
+      'If that key is lost for good, those secrets cannot be read by any key: delete them ' +
+      '(and enter them again), then start again.',
   );
 }
 
