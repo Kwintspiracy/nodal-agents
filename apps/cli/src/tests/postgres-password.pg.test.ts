@@ -229,27 +229,81 @@ async function runUp(
   }
 }
 
-describe('the embedded database password @cap:installer-et-demarrer/moteur', () => {
-  for (const preset of [undefined, 'cut-after-write-before-initdb-0123456789']) {
-    const state = preset === undefined ? '1. fresh install' : '2. password written, no cluster';
-    it(`${state}: the cluster is born with the password config.json holds, and never accepts the shipped one`, async () => {
-      const install = await newInstall(preset === undefined ? 'fresh' : 'written-no-cluster');
-      writeInstallConfig(install, preset);
+/**
+ * Can this machine start a cluster at all? Asked by doing it, the same judgement
+ * `postgres-auth-stop.pg.test.ts` makes: GitHub's Windows runner cannot, and a
+ * test that asserts a capability the OS declines to provide reports nothing
+ * about the product. The skip says so, with the reason the start gave. The
+ * decision itself is proven without a cluster by ensure-role-password.test.ts.
+ */
+const setup = await (async (): Promise<{ ok: boolean; reason: string }> => {
+  try {
+    await makeShippedCluster(await newInstall('probe'));
+    return { ok: true, reason: '' };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+})();
 
-      // What config.json held at the moment the cluster came into existence:
-      // absent from `seen` until PG_VERSION is observed, then the password, or
-      // null when there was none.
-      const seen: { atBirth?: string | null } = {};
-      const shippedAnswers: string[] = [];
+if (!setup.ok) {
+  console.warn(
+    `\n[tests] SKIPPING the embedded database password cases: ${setup.reason}\n` +
+      '        The decision itself is still proven, unconditionally, by\n' +
+      '        ensure-role-password.test.ts.\n',
+  );
+}
+
+describe.skipIf(!setup.ok)(
+  'the embedded database password @cap:installer-et-demarrer/moteur',
+  () => {
+    for (const preset of [undefined, 'cut-after-write-before-initdb-0123456789']) {
+      const state = preset === undefined ? '1. fresh install' : '2. password written, no cluster';
+      it(`${state}: the cluster is born with the password config.json holds, and never accepts the shipped one`, async () => {
+        const install = await newInstall(preset === undefined ? 'fresh' : 'written-no-cluster');
+        writeInstallConfig(install, preset);
+
+        // What config.json held at the moment the cluster came into existence:
+        // absent from `seen` until PG_VERSION is observed, then the password, or
+        // null when there was none.
+        const seen: { atBirth?: string | null } = {};
+        const shippedAnswers: string[] = [];
+        const run = await runUp(install, {
+          watch: async () => {
+            if (!('atBirth' in seen) && existsSync(join(install.dataDir, 'PG_VERSION'))) {
+              seen.atBirth = configPassword(install) ?? null;
+            }
+            if (livePostmasterPid(install.dataDir) !== null) {
+              shippedAnswers.push(await login(install.ports.postgres, LEGACY_PG_PASSWORD));
+            }
+          },
+          until: async () => {
+            const pw = configPassword(install);
+            return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
+          },
+        });
+
+        expect(run.reached, run.output).toBe(true);
+        expect(run.servicesListened).toBe(false);
+        // The password existed, on disk, before initdb wrote the first file.
+        expect('atBirth' in seen, 'the cluster was seen coming into existence').toBe(true);
+        expect(seen.atBirth, 'config.json held a password when initdb started').toEqual(
+          expect.stringMatching(/^.{16,}$/),
+        );
+        if (preset !== undefined) expect(seen.atBirth).toBe(preset);
+        // And it is the password the role has now.
+        expect(configPassword(install)).toBe(seen.atBirth);
+        // The shipped password never opened this cluster, from its first second.
+        expect(shippedAnswers.length).toBeGreaterThan(0);
+        expect(shippedAnswers).not.toContain('in');
+      }, 240_000);
+    }
+
+    it('3. an install created before the fix: `up` replaces the shipped password and goes on', async () => {
+      const install = await newInstall('shipped');
+      await makeShippedCluster(install);
+      writeInstallConfig(install);
+
       const run = await runUp(install, {
-        watch: async () => {
-          if (!('atBirth' in seen) && existsSync(join(install.dataDir, 'PG_VERSION'))) {
-            seen.atBirth = configPassword(install) ?? null;
-          }
-          if (livePostmasterPid(install.dataDir) !== null) {
-            shippedAnswers.push(await login(install.ports.postgres, LEGACY_PG_PASSWORD));
-          }
-        },
         until: async () => {
           const pw = configPassword(install);
           return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
@@ -258,104 +312,80 @@ describe('the embedded database password @cap:installer-et-demarrer/moteur', () 
 
       expect(run.reached, run.output).toBe(true);
       expect(run.servicesListened).toBe(false);
-      // The password existed, on disk, before initdb wrote the first file.
-      expect('atBirth' in seen, 'the cluster was seen coming into existence').toBe(true);
-      expect(seen.atBirth, 'config.json held a password when initdb started').toEqual(
-        expect.stringMatching(/^.{16,}$/),
+      expect(run.output).toContain('Postgres ready on port');
+      expect(run.output).toContain("Replaced the database's original password");
+      // Re-read after the run: the password config.json names opens the role,
+      // and the shipped one no longer does.
+      await withClusterAgain(install, async () => {
+        expect(await login(install.ports.postgres, configPassword(install)!)).toBe('in');
+        expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
+      });
+    }, 300_000);
+
+    it('4. cut after the write, before ALTER ROLE: the next start moves the role to the written password', async () => {
+      const install = await newInstall('written-not-applied');
+      await makeShippedCluster(install);
+      const written = 'cut-after-write-before-alter-0123456789';
+      writeInstallConfig(install, written);
+
+      const run = await runUp(install, {
+        until: async () => (await login(install.ports.postgres, written)) === 'in',
+      });
+
+      expect(run.reached, run.output).toBe(true);
+      expect(run.servicesListened).toBe(false);
+      expect(configPassword(install)).toBe(written);
+      await withClusterAgain(install, async () => {
+        expect(await login(install.ports.postgres, written)).toBe('in');
+        expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
+      });
+    }, 300_000);
+
+    it('5. cut after ALTER ROLE: the next start opens the database as it is', async () => {
+      const install = await newInstall('applied');
+      const written = 'cut-after-alter-role-0123456789';
+      // A role already on the written password: what ALTER ROLE leaves behind.
+      await makeShippedCluster(install, `ALTER ROLE nodalai WITH PASSWORD '${written}'`);
+      writeInstallConfig(install, written);
+
+      const run = await runUp(install, {
+        until: async () => (await login(install.ports.postgres, written)) === 'in',
+      });
+
+      expect(run.reached, run.output).toBe(true);
+      expect(run.servicesListened).toBe(false);
+      expect(configPassword(install)).toBe(written);
+    }, 300_000);
+
+    it('the shipped password cannot be replaced: `up` stops with the named error, and starts nothing', async () => {
+      const install = await newInstall('cannot-replace');
+      // A real refusal from the server: every transaction of this role is
+      // read-only, so ALTER ROLE fails with SQLSTATE 25006.
+      await makeShippedCluster(
+        install,
+        'ALTER ROLE nodalai SET default_transaction_read_only = on',
       );
-      if (preset !== undefined) expect(seen.atBirth).toBe(preset);
-      // And it is the password the role has now.
-      expect(configPassword(install)).toBe(seen.atBirth);
-      // The shipped password never opened this cluster, from its first second.
-      expect(shippedAnswers.length).toBeGreaterThan(0);
-      expect(shippedAnswers).not.toContain('in');
-    }, 240_000);
-  }
+      writeInstallConfig(install);
 
-  it('3. an install created before the fix: `up` replaces the shipped password and goes on', async () => {
-    const install = await newInstall('shipped');
-    await makeShippedCluster(install);
-    writeInstallConfig(install);
+      const run = await runUp(install);
 
-    const run = await runUp(install, {
-      until: async () => {
-        const pw = configPassword(install);
-        return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
-      },
-    });
-
-    expect(run.reached, run.output).toBe(true);
-    expect(run.servicesListened).toBe(false);
-    expect(run.output).toContain('Postgres ready on port');
-    expect(run.output).toContain("Replaced the database's original password");
-    // Re-read after the run: the password config.json names opens the role,
-    // and the shipped one no longer does.
-    await withClusterAgain(install, async () => {
-      expect(await login(install.ports.postgres, configPassword(install)!)).toBe('in');
-      expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
-    });
-  }, 300_000);
-
-  it('4. cut after the write, before ALTER ROLE: the next start moves the role to the written password', async () => {
-    const install = await newInstall('written-not-applied');
-    await makeShippedCluster(install);
-    const written = 'cut-after-write-before-alter-0123456789';
-    writeInstallConfig(install, written);
-
-    const run = await runUp(install, {
-      until: async () => (await login(install.ports.postgres, written)) === 'in',
-    });
-
-    expect(run.reached, run.output).toBe(true);
-    expect(run.servicesListened).toBe(false);
-    expect(configPassword(install)).toBe(written);
-    await withClusterAgain(install, async () => {
-      expect(await login(install.ports.postgres, written)).toBe('in');
-      expect(await login(install.ports.postgres, LEGACY_PG_PASSWORD)).toBe('28P01');
-    });
-  }, 300_000);
-
-  it('5. cut after ALTER ROLE: the next start opens the database as it is', async () => {
-    const install = await newInstall('applied');
-    const written = 'cut-after-alter-role-0123456789';
-    // A role already on the written password: what ALTER ROLE leaves behind.
-    await makeShippedCluster(install, `ALTER ROLE nodalai WITH PASSWORD '${written}'`);
-    writeInstallConfig(install, written);
-
-    const run = await runUp(install, {
-      until: async () => (await login(install.ports.postgres, written)) === 'in',
-    });
-
-    expect(run.reached, run.output).toBe(true);
-    expect(run.servicesListened).toBe(false);
-    expect(configPassword(install)).toBe(written);
-  }, 300_000);
-
-  it('the shipped password cannot be replaced: `up` stops with the named error, and starts nothing', async () => {
-    const install = await newInstall('cannot-replace');
-    // A real refusal from the server: every transaction of this role is
-    // read-only, so ALTER ROLE fails with SQLSTATE 25006.
-    await makeShippedCluster(install, 'ALTER ROLE nodalai SET default_transaction_read_only = on');
-    writeInstallConfig(install);
-
-    const run = await runUp(install);
-
-    expect(run.exitCode, run.output).not.toBe(0);
-    expect(run.exitCode, run.output).not.toBeNull();
-    expect(run.output).toContain('EMBEDDED_POSTGRES_PASSWORD_NOT_SET');
-    expect(run.output).toContain('read-only transaction');
-    // It stopped THERE: no migration was attempted, nothing went on with the
-    // shipped password.
-    expect(run.output).not.toContain('Applying database migrations');
-    expect(run.output).not.toContain('Migration');
-    // Nothing is left running: the cluster it started is stopped, and neither
-    // the runner nor the web listens on its port.
-    expect(livePostmasterPid(install.dataDir)).toBeNull();
-    expect(await isPortBindable(install.ports.runner)).toBe(true);
-    expect(await isPortBindable(install.ports.web)).toBe(true);
-    expect(await isPortBindable(install.ports.postgres)).toBe(true);
-  }, 300_000);
-});
+      expect(run.exitCode, run.output).not.toBe(0);
+      expect(run.exitCode, run.output).not.toBeNull();
+      expect(run.output).toContain('EMBEDDED_POSTGRES_PASSWORD_NOT_SET');
+      expect(run.output).toContain('read-only transaction');
+      // It stopped THERE: no migration was attempted, nothing went on with the
+      // shipped password.
+      expect(run.output).not.toContain('Applying database migrations');
+      expect(run.output).not.toContain('Migration');
+      // Nothing is left running: the cluster it started is stopped, and neither
+      // the runner nor the web listens on its port.
+      expect(livePostmasterPid(install.dataDir)).toBeNull();
+      expect(await isPortBindable(install.ports.runner)).toBe(true);
+      expect(await isPortBindable(install.ports.web)).toBe(true);
+      expect(await isPortBindable(install.ports.postgres)).toBe(true);
+    }, 300_000);
+  },
+);
 
 /**
  * Start the install's cluster again, in this process, with the password
