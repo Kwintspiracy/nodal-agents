@@ -339,7 +339,7 @@ describe('the writer of a start is one, and `up` calls it at the spawn @cap:inst
   it('up records the services before it starts waiting for them to be healthy', () => {
     const up = src('../commands/up.ts');
     const firstRecord = up.indexOf('recordServiceTree(');
-    const firstWait = up.indexOf('waitForHealth(runnerUrl');
+    const firstWait = up.indexOf('probes.waitForRunner(');
     expect(firstRecord).toBeGreaterThan(-1);
     expect(firstWait).toBeGreaterThan(-1);
     expect(firstRecord).toBeLessThan(firstWait);

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { projectKey } from '@nodal-agents/shared';
+import { ownServerUrl } from '@nodal-agents/shared/own-server';
 import { isExistingDirectory } from '@nodal-agents/tools';
 import { eq, and, designateChat } from '@nodal-agents/db';
 import { resolveTransportChannel } from '@nodal-agents/delivery';
@@ -100,13 +101,13 @@ export async function agentRoute(
   }
 
   // Resolve agentSlug → agentId (entity-scoped via caller — finding #4/#5).
-  // A trusted caller (web via WORKER_SECRET, local-trust) may or may not
+  // A trusted caller (web via WORKER_SECRET) may or may not
   // forward a session cookie — no cookie means a global caller (cron/
   // internal/Telegram dispatch has no entity to scope to), so it keeps the
   // pre-existing session-or-null fallback. An UNTRUSTED session bearer-token
   // caller is never allowed to fall through to that global (entityId=null,
   // cross-entity) slug resolution below — its entity is always its own
-  // session's, taken from the auth context requireRunnerAuth already
+  // session's, taken from the auth context the admission already
   // verified (never null, since that path requires a session to pass).
   //
   // P2a (F-6, audit #2 — resolved): agents.slug moved from a global unique
@@ -275,10 +276,14 @@ export async function agentRoute(
 /**
  * Fire-and-forget POST to /api/worker.
  * Exported so routes/telegram.ts and other callers can reuse it.
+ *
+ * The runner calls ITSELF, with the install's secret: on the address it
+ * listens on (`BIND`, `PORT`), never on a name (`@nodal-agents/shared/own-server`).
+ * `APP_URL` is the public address other uses accept requests under; a name
+ * there could resolve to something that is not this runner.
  */
 export async function triggerWorker(jobId: string, runnerEnv: RunnerEnv): Promise<void> {
-  const baseUrl = runnerEnv.APP_URL ?? 'http://localhost:3001';
-  const url = `${baseUrl}/api/worker`;
+  const url = `${ownServerUrl(runnerEnv.BIND, runnerEnv.PORT)}/api/worker`;
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (runnerEnv.WORKER_SECRET) {

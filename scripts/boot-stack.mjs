@@ -3,7 +3,7 @@
 // quand le dashboard répond. Utilisé par `ci.yml` (e2e-smoke) et `qa.yml`, qui
 // avaient chacun leur boucle d'attente aveugle (#514).
 //
-//   node scripts/boot-stack.mjs --log <fichier> [--url http://localhost:3000/] [--plafond-min 8]
+//   node scripts/boot-stack.mjs --log <fichier> [--url http://127.0.0.1:3000/] [--plafond-min 8]
 //
 // Sortie 0 : la stack répond et CONTINUE de tourner (les étapes suivantes la
 // testent). Sortie 1 : l'adresse était déjà prise, la stack est morte, ou le
@@ -26,6 +26,7 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { lancerEtAttendre, finDuJournal, refusSansBuild } from './lib/boot-stack.mjs';
+import { nodalHomeEntry } from './lib/nodal-home.mjs';
 
 if (process.platform === 'win32') {
   console.error(
@@ -37,7 +38,10 @@ if (process.platform === 'win32') {
 const { values } = parseArgs({
   options: {
     log: { type: 'string' },
-    url: { type: 'string', default: 'http://localhost:3000/' },
+    // L'adresse où le dashboard écoute, jamais un nom : la sonde porte le
+    // secret de l'installation, et `localhost` peut se résoudre en ::1, où
+    // le dashboard n'écoute pas (packages/shared/src/own-server.ts).
+    url: { type: 'string', default: 'http://127.0.0.1:3000/' },
     'plafond-min': { type: 'string', default: '8' },
   },
 });
@@ -74,6 +78,18 @@ const v = await lancerEtAttendre({
   // disputerait la machine avec les parcours.
   args: ['--filter', 'nodal-agents', 'exec', 'tsx', 'src/index.ts', '--skip-renderer-install'],
   url: values.url,
+  // Le secret de l'installation que le CLI démarre, lu dans SON config.json
+  // une fois écrit : la sonde le porte comme le font les programmes du produit.
+  preuve: () => {
+    try {
+      const { workerSecret } = JSON.parse(readFileSync(nodalHomeEntry('config.json'), 'utf8'));
+      return typeof workerSecret === 'string' && workerSecret !== ''
+        ? { authorization: `Bearer ${workerSecret}` }
+        : {};
+    } catch {
+      return {};
+    }
+  },
   journal: values.log,
   plafondMs: plafondMin * 60_000,
 });

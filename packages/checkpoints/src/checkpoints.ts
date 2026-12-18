@@ -30,7 +30,6 @@
 // evidence.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   link,
@@ -38,6 +37,7 @@ import {
   mkdir,
   open,
   readdir,
+  readFile,
   rename,
   rm,
   utimes,
@@ -46,12 +46,19 @@ import {
 } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Transform, Writable, type Readable } from 'node:stream';
+import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { createInflate } from 'node:zlib';
 
-import { resolveGitBinary } from '@nodal-agents/shared/git-binary';
+import {
+  GitBinaryMissingError,
+  hostProgramRunner,
+  runInternalGit,
+  spawnInternalGit,
+  type ProgramChild,
+  type ProgramLaunch,
+  type ProgramRunner,
+} from '@nodal-agents/shared/internal-git';
 
 import {
   CheckpointError,
@@ -63,8 +70,6 @@ import {
   type CheckpointFailureCause,
   type CheckpointOperation,
 } from './failure';
-
-const run = promisify(execFile);
 
 // ─── Qui lance git ───────────────────────────────────────────────────────────
 //
@@ -93,66 +98,34 @@ const run = promisify(execFile);
 //     jetable (`importObjects`), et relu son index contre l'arbre photographié
 //     (`adoptScratchIndex`) — par l'ARRIVÉE (`incoming`), que lui seul écrit.
 //
-// La forme des programmes est celle du `ProgramRunner` du bac à sable, par
-// structure : ce paquet n'en dépend pas (voir index.ts). Sans programmes
-// donnés, le git de l'arbre tourne sur l'hôte, par le même chemin.
+// La forme des programmes est celle du lanceur de git de Nodal
+// (`ProgramRunner`, @nodal-agents/shared/internal-git), que le bac à sable
+// fournit aussi : ce paquet ne dépend pas du bac à sable (voir index.ts). Sans
+// programmes donnés, le git de l'arbre tourne sur l'hôte, par le même lanceur.
+// Sur l'hôte comme dans le conteneur, ce qu'un dépôt imbriqué nomme dans sa
+// config fixe (`core.fsmonitor`, les hooks…) n'est pas exécuté : la
+// configuration fixe du lanceur passe par l'environnement, que le git enfant
+// hérite.
 
-/** Ce qu'un lancement de git reçoit. */
-export interface CheckpointProgramOptions {
-  readonly cwd?: string;
-  readonly env?: NodeJS.ProcessEnv;
+/** Ce qu'un lancement de git reçoit (la forme du lanceur, `ProgramLaunch`). */
+export type CheckpointProgramOptions = ProgramLaunch & {
   readonly timeout?: number;
   readonly maxBuffer?: number;
-  readonly writableRoots: readonly string[];
-  readonly readableRoots: readonly string[];
-}
+};
 
 /** Un git lancé en flux. */
-export interface CheckpointProgramChild {
-  readonly stdout: Readable;
-  readonly stderr: Readable;
-  kill(): void;
-  readonly closed: Promise<{ code: number | null }>;
-}
+export type CheckpointProgramChild = ProgramChild;
 
 /** Comment lancer git : `execFile` et `spawn`, sur l'hôte ou dans le bac à sable. */
-export interface CheckpointPrograms {
-  execFile(
-    file: string,
-    args: readonly string[],
-    opts: CheckpointProgramOptions,
-  ): Promise<{ stdout: string; stderr: string }>;
-  spawn(
-    file: string,
-    args: readonly string[],
-    opts: Omit<CheckpointProgramOptions, 'timeout' | 'maxBuffer'>,
-  ): Promise<CheckpointProgramChild>;
-}
+export type CheckpointPrograms = ProgramRunner;
 
-/** Git sur l'hôte : `execFile` / `spawn` de Node, exactement comme avant. */
-const hostGit: CheckpointPrograms = {
-  execFile: (file, args, opts) =>
-    run(file, [...args], {
-      ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
-      ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
-      windowsHide: true,
-      env: opts.env,
-    }),
-  spawn: (file, args, opts) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(file, [...args], { windowsHide: true, env: opts.env });
-      const closed = new Promise<{ code: number | null }>((r) =>
-        child.on('close', (code) => r({ code })),
-      );
-      child.once('error', reject);
-      child.once('spawn', () => {
-        child.off('error', reject);
-        child.on('error', () => undefined); // une erreur tardive finit par `close`
-        resolve({ stdout: child.stdout, stderr: child.stderr, kill: () => child.kill(), closed });
-      });
-    }),
-};
+/**
+ * Git sur l'hôte : celui du lanceur de git de Nodal. Tout git d'ici passe par
+ * `runInternalGit` / `spawnInternalGit` (@nodal-agents/shared/internal-git) :
+ * configuration fixe, ni configuration de l'utilisateur ni du système,
+ * environnement nettoyé, sur l'hôte comme dans le bac à sable.
+ */
+const hostGit: CheckpointPrograms = hostProgramRunner;
 
 /** Les programmes de l'opération en cours (posés par l'appel exporté). */
 const programsOfOperation = new AsyncLocalStorage<CheckpointPrograms>();
@@ -173,6 +146,11 @@ interface Scratch {
   readonly objects: string;
   /** La copie jetable de l'index du workspace. */
   readonly index: string;
+  /**
+   * `GIT_DIR` de ce git : le magasin (octets exacts), ou la VUE d'un ancien
+   * checkpoint (voir « Le régime d'un checkpoint »).
+   */
+  readonly gitDir: string;
 }
 
 /** Où tourne un git : contre le magasin seul (hôte), ou sur l'arbre de travail. */
@@ -255,15 +233,176 @@ async function removeWorkDir(dir: string): Promise<void> {
   }
 }
 
-/** Ouvre un jetable sous le magasin ; `seed` y copie l'index du workspace. */
-async function openScratch(store: string, workspace: string, seed: boolean): Promise<Scratch> {
+// ─── Les octets exacts : les attributs du magasin ────────────────────────────
+//
+// Le git de l'arbre lit le workspace comme arbre de travail : les
+// `.gitattributes` qu'on y trouve, à toute profondeur, s'appliquent à lui. Six
+// attributs de gitattributes(5) (« EFFECTS ») changent les octets que git range
+// (`add`) ou réécrit (`checkout`), sans lancer aucun programme pour la plupart :
+// `text` (et `text=auto`), `eol`, l'ancien `crlf`, `working-tree-encoding`,
+// `ident`, et `filter`. `* text=auto` est dans une foule de dépôts ordinaires.
+// Mesuré avant ce correctif (git 2.55, Windows) : le magasin gardait des fins
+// de ligne converties et de l'UTF-8 à la place d'UTF-16, une restauration
+// écrivait d'autres octets que ceux photographiés (CRLF, `$Id: … $` développé),
+// un changement des seules fins de ligne n'était ni photographié ni montré par
+// `diffFile`, et un fichier qui contredisait son encodage déclaré faisait
+// échouer tout l'instantané.
+//
+// Le magasin le dit UNE fois, pour tout chemin, dans `$GIT_DIR/info/attributes` :
+// le fichier d'attributs de plus haute priorité, au-dessus de tout
+// `.gitattributes` de l'arbre et de leurs macros. La règle vaut donc pour tout
+// git qui lit l'arbre contre le magasin (instantané, restauration, diff contre
+// l'arbre, statut figé), sur tout OS, quoi que dise le workspace — sauf celui
+// qui lit l'arbre contre un ANCIEN checkpoint, qui n'ouvre pas le magasin mais
+// sa vue (voir « Le régime d'un checkpoint »).
+//
+// `-attr` (désactivé), jamais `!attr` (non spécifié) : non spécifié, `text`
+// laisse `core.autocrlf` / `core.eol` décider ; désactivé, rien ne dépend d'un
+// réglage. `-text` suffit déjà pour `eol` et `crlf` (git ne les lit que si
+// `text` n'est pas dit, mesuré) : ils sont posés quand même, pour que la ligne
+// ne dépende pas de cet ordre de lecture. Un `filter` est un programme, que
+// l'étape 3 du lanceur neutralise déjà ; ici, aucun ne s'applique au magasin.
+// Les attributs qui ne changent que l'AFFICHAGE d'un diff (`diff`) ne sont pas
+// touchés.
+const STORE_ATTRIBUTES = '* -text -eol -crlf -working-tree-encoding -ident -filter\n';
+
+/** Le nom d'un index de workspace sous `indexes/` (`workspaceKey`). */
+const WORKSPACE_INDEX_NAME = /^[0-9a-f]{16}$/;
+
+async function readTextOrNull(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Pose les attributs du magasin, s'ils n'y sont pas déjà tels quels. Appelé à
+ * l'ouverture de CHAQUE jetable (`openScratch`), la seule porte du git de
+ * l'arbre : un magasin créé par une version d'avant est réparé à sa première
+ * utilisation, pas seulement un magasin neuf.
+ *
+ * Un index de workspace (`indexes/<clé>`) garde l'empreinte de chaque fichier
+ * calculée sous les attributs d'alors, et git le CROIT tant que la date et la
+ * taille n'ont pas bougé : gardé, il ferait reprendre les octets convertis d'un
+ * fichier inchangé. Quand les attributs du magasin changent, ces index sont
+ * donc retirés AVANT d'écrire la nouvelle ligne (un arrêt entre les deux refait
+ * les deux) ; l'instantané suivant relit tout le dossier une fois. Les copies
+ * figées du constat (`<clé>.constat-…`) ne sont pas touchées : une lecture en
+ * cours s'en sert.
+ */
+async function pinStoreAttributes(store: string): Promise<void> {
+  const file = join(store, 'store', 'info', 'attributes');
+  if ((await readTextOrNull(file)) === STORE_ATTRIBUTES) return;
+  const indexes = join(store, 'indexes');
+  let names: string[] = [];
+  try {
+    names = await readdir(indexes);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  for (const name of names) {
+    if (WORKSPACE_INDEX_NAME.test(name)) await rm(join(indexes, name), { force: true });
+  }
+  await mkdir(join(store, 'store', 'info'), { recursive: true });
+  const staged = `${file}.${randomBytes(8).toString('hex')}`;
+  await writeFile(staged, STORE_ATTRIBUTES, 'utf-8');
+  try {
+    await rename(staged, file);
+  } catch (err) {
+    await rm(staged, { force: true });
+    // Une autre opération vient de la poser : c'est l'état voulu. Sinon, l'échec
+    // est dit : aucun git ne lit l'arbre sans ces attributs.
+    if ((await readTextOrNull(file)) !== STORE_ATTRIBUTES) throw err;
+  }
+}
+
+// ─── Le régime d'un checkpoint ───────────────────────────────────────────────
+//
+// Un checkpoint pris AVANT les attributs du magasin garde des octets convertis
+// selon les `.gitattributes` du workspace (fins de ligne normalisées, UTF-8 au
+// lieu d'UTF-16, `$Id$` replié), et sa restauration les reconvertissait. Lu
+// sous les attributs du magasin, il changerait de sens : sa restauration
+// écrirait le blob tel quel, d'autres octets que ceux qu'elle rendait.
+//
+// Le régime est donc une propriété DU CHECKPOINT, écrite dans son commit : un
+// checkpoint en octets exacts porte la ligne `EXACT_BYTES_TRAILER` (un trailer
+// de git, après le sujet `<label> — <at>`, que `%s` ne lit pas). Un commit sans
+// elle est un ancien : jamais de date, jamais d'heuristique. Tout git qui lit
+// l'arbre CONTRE un checkpoint donné le fait sous le régime de ce checkpoint.
+//
+// L'ancien régime ne retire jamais l'épingle du magasin (d'autres jobs
+// photographient au même moment) : son git ouvre une VUE, un `GIT_DIR` dans le
+// jetable, copie de la configuration, du `HEAD` et des exclusions du magasin,
+// SANS `info/attributes`, les objets lus par le même `GIT_OBJECT_DIRECTORY` et
+// le même alternate. Il passe par le même lanceur : configuration fixe, pilotes
+// de filtre neutralisés, aucun programme lancé ; seules les conversions
+// intégrées de git s'appliquent, celles d'avant.
+type Regime = 'exact' | 'converted';
+
+const EXACT_BYTES_TRAILER_KEY = 'Nodal-Checkpoint-Bytes';
+const EXACT_BYTES_TRAILER = `${EXACT_BYTES_TRAILER_KEY}: exact`;
+
+/**
+ * Le régime d'un commit du magasin, lu dans son message (git lit les trailers :
+ * seul le DERNIER paragraphe en porte, et le sujet `<label> — <at>` d'un ancien
+ * commit finit toujours par la date, mesuré). Trois réponses et pas une de
+ * plus : aucun trailer de cette clé = un ancien ; exactement un, de valeur
+ * exactement `exact` = exact ; tout le reste (une valeur d'un autre format, un
+ * doublon, la sortie d'un git qui ne connaît pas ce format) est une ERREUR qui
+ * nomme le checkpoint et ce qui a été lu, jamais un ancien par défaut
+ * (invariant 4) : le restaurer avec conversions écrirait d'autres octets.
+ */
+async function regimeOf(store: string, workspace: string, sha: string): Promise<Regime> {
+  const read = await git(
+    store,
+    workspace,
+    ['log', '-1', `--format=%(trailers:key=${EXACT_BYTES_TRAILER_KEY},valueonly)`, sha],
+    STORE,
+  );
+  if (read === '') return 'converted';
+  if (read === 'exact') return 'exact';
+  throw new Error(
+    `CHECKPOINT_REGIME_UNREADABLE: checkpoint ${sha} carries ${EXACT_BYTES_TRAILER_KEY} ` +
+      `${JSON.stringify(read)}; expected one "exact" or none`,
+  );
+}
+
+/** Ce que la vue d'un ancien checkpoint reprend du magasin : tout sauf l'épingle. */
+const VIEW_FILES = ['config', 'HEAD', join('info', 'exclude')] as const;
+
+async function openView(store: string, dir: string): Promise<string> {
+  const view = join(dir, 'view');
+  await mkdir(join(view, 'refs'), { recursive: true });
+  await mkdir(join(view, 'info'), { recursive: true });
+  for (const name of VIEW_FILES) {
+    await writeFile(join(view, name), await readFile(join(store, 'store', name)));
+  }
+  return view;
+}
+
+/**
+ * Ouvre un jetable sous le magasin ; `seed` y copie l'index du workspace. Son
+ * git lit l'arbre sous `regime` : le magasin, ou la vue d'un ancien checkpoint.
+ */
+async function openScratch(
+  store: string,
+  workspace: string,
+  seed: boolean,
+  regime: Regime = 'exact',
+): Promise<Scratch> {
+  // Avant de copier l'index : un index d'avant les attributs est retiré ici.
+  await pinStoreAttributes(store);
   const dir = await openWorkDir(store, 'scratch');
   const objects = join(dir, 'objects');
   await mkdir(objects, { recursive: true });
   const index = join(dir, 'index');
   const source = join(store, 'indexes', workspaceKey(workspace));
   if (seed && existsSync(source)) await copyIndex(source, index);
-  return { dir, objects, index };
+  const gitDir = regime === 'exact' ? join(store, 'store') : await openView(store, dir);
+  return { dir, objects, index, gitDir };
 }
 
 async function closeScratch(scratch: Scratch): Promise<void> {
@@ -544,10 +683,11 @@ async function importObjects(
           );
         }
         try {
-          await run(await gitBinary(), ['verify-pack', `${staged}.idx`], {
+          await runInternalGit(hostGit, ['verify-pack', `${staged}.idx`], {
             timeout: deadline.remaining(),
-            windowsHide: true,
-            env: storeEnv(store),
+            gitEnv: storeEnv(store),
+            writableRoots: [],
+            readableRoots: [],
           });
         } catch (err) {
           throw deadline.explain(err);
@@ -671,9 +811,8 @@ async function treeEntries(
   tree: string,
   deadline: HostDeadline,
 ): Promise<Map<string, string>> {
-  const binaire = await gitBinary();
-  const child = await hostGit.spawn(binaire, ['ls-tree', '-r', '-z', '--full-tree', tree], {
-    env: gitEnv(store, workspace, STORE),
+  const child = await spawnInternalGit(hostGit, ['ls-tree', '-r', '-z', '--full-tree', tree], {
+    gitEnv: gitEnv(store, workspace, STORE),
     writableRoots: [],
     readableRoots: [],
   });
@@ -872,39 +1011,10 @@ function isTimeoutError(err: unknown): boolean {
 }
 
 /**
- * Il n'y a pas de git sur le PATH, dit AVANT d'avoir lancé quoi que ce soit.
- *
- * Une erreur à part, et non un `ENOENT` de spawn maquillé : c'est la résolution
- * qui a répondu « aucun », et confondre les deux ferait croire à un lecteur du
- * code qu'un processus a été lancé.
+ * Il n'y a pas de git sur le PATH, dit AVANT d'avoir lancé quoi que ce soit :
+ * `GitBinaryMissingError`, levée par le lanceur (jamais de repli sur le nom
+ * nu, et surtout aucun instantané « réussi » sans filet derrière, invariant #4).
  */
-class GitBinaryMissingError extends Error {
-  constructor() {
-    super(
-      'git is not on PATH: no checkpoint can be taken or read. ' +
-        'Install git, or make it reachable from the process PATH.',
-    );
-    this.name = 'GitBinaryMissingError';
-  }
-}
-
-/**
- * QUEL git est lancé — le chemin ABSOLU du git du système, jamais le nom nu
- * (issue #251).
- *
- * Toutes les commandes d'ici tournent avec `GIT_WORK_TREE` sur le workspace du
- * propriétaire, c'est-à-dire sur un dossier où l'agent écrit : c'est la même
- * famille de risque que le constat d'écritures (#227) et que `apps/web` (#244),
- * donc la même résolution, celle de `@nodal-agents/shared/git-binary`.
- *
- * Pas de git ⇒ ON LÈVE, fort et clair. Aucun repli sur le nom nu, et surtout
- * aucun instantané « réussi » sans filet derrière (invariant #4).
- */
-async function gitBinary(): Promise<string> {
-  const binaire = await resolveGitBinary();
-  if (binaire === null) throw new GitBinaryMissingError();
-  return binaire;
-}
 
 /**
  * `git` introuvable — soit la résolution l'a dit avant de lancer, soit un
@@ -1082,8 +1192,11 @@ export interface Checkpoint {
  *
  * Windows treats both separators and both cases as the same path, so the key
  * must too. A trailing separator is dropped for the same reason.
+ *
+ * Exported for its tests (they build a checkpoint the way an earlier version
+ * did, under this ref and this index); not part of the package's index.
  */
-function workspaceKey(workspace: string): string {
+export function workspaceKey(workspace: string): string {
   let norm = workspace;
   if (process.platform === 'win32') {
     norm = norm.toLowerCase().replace(/\//g, '\\');
@@ -1092,10 +1205,14 @@ function workspaceKey(workspace: string): string {
   return createHash('sha256').update(norm).digest('hex').slice(0, 16);
 }
 
-/** L'environnement d'un git qui ne lit QUE le magasin : pas d'arbre de travail. */
-function storeEnv(store: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+/**
+ * Ce que ce paquet dit à un git qui ne lit QUE le magasin : où est le magasin,
+ * et qui signe. Tout le reste (configuration fixe, aucune configuration de
+ * l'utilisateur ni du système, environnement nettoyé, ni gc ni maintenance
+ * automatiques) est posé par le lanceur, pour tout git de Nodal.
+ */
+function storeEnv(store: string): Record<string, string> {
+  return {
     GIT_DIR: join(store, 'store'),
     // A checkpoint is machinery, not authorship. Identity is fixed so it can
     // never depend on — or leak — the owner's git config.
@@ -1103,22 +1220,7 @@ function storeEnv(store: string): NodeJS.ProcessEnv {
     GIT_AUTHOR_EMAIL: 'checkpoints@nodal.local',
     GIT_COMMITTER_NAME: 'Nodal checkpoints',
     GIT_COMMITTER_EMAIL: 'checkpoints@nodal.local',
-    // The owner's global config must not change what we store or how.
-    GIT_CONFIG_GLOBAL: join(store, 'gitconfig'),
-    GIT_CONFIG_SYSTEM: join(store, 'gitconfig'),
-    // Aucune maintenance automatique : elle réécrirait le magasin depuis un git
-    // qui n'a pas à l'écrire (et échouerait, en lecture seule, dans le conteneur).
-    GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_0: 'gc.auto',
-    GIT_CONFIG_VALUE_0: '0',
-    GIT_CONFIG_KEY_1: 'maintenance.auto',
-    GIT_CONFIG_VALUE_1: 'false',
   };
-  delete env['GIT_WORK_TREE'];
-  delete env['GIT_INDEX_FILE'];
-  delete env['GIT_OBJECT_DIRECTORY'];
-  delete env['GIT_ALTERNATE_OBJECT_DIRECTORIES'];
-  return env;
 }
 
 /**
@@ -1131,10 +1233,11 @@ function gitEnv(
   workspace: string,
   where: Where,
   indexFile?: string,
-): NodeJS.ProcessEnv {
+): Record<string, string> {
   if (where.kind === 'store') return storeEnv(store);
   return {
     ...storeEnv(store),
+    GIT_DIR: where.scratch.gitDir,
     GIT_WORK_TREE: workspace,
     GIT_INDEX_FILE: indexFile ?? where.scratch.index,
     GIT_OBJECT_DIRECTORY: where.scratch.objects,
@@ -1156,23 +1259,19 @@ function runGit(
     indexFile?: string;
     timeout: number;
     maxBuffer?: number;
-    extraEnv?: Readonly<Record<string, string>>;
   },
 ): Promise<{ stdout: string; stderr: string }> {
-  return gitBinary().then((binaire) => {
-    const env = { ...gitEnv(store, workspace, where, opts.indexFile), ...opts.extraEnv };
-    const common = {
-      timeout: opts.timeout,
-      ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
-      env,
-    };
-    return where.kind === 'store'
-      ? hostGit.execFile(binaire, args, { ...common, writableRoots: [], readableRoots: [] })
-      : programs().execFile(binaire, args, {
-          ...common,
-          ...worktreeRoots(store, workspace, where.scratch),
-        });
-  });
+  const common = {
+    timeout: opts.timeout,
+    ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
+    gitEnv: gitEnv(store, workspace, where, opts.indexFile),
+  };
+  return where.kind === 'store'
+    ? runInternalGit(hostGit, args, { ...common, writableRoots: [], readableRoots: [] })
+    : runInternalGit(programs(), args, {
+        ...common,
+        ...worktreeRoots(store, workspace, where.scratch),
+      });
 }
 
 async function git(
@@ -1243,18 +1342,16 @@ async function gitRawCapped(
   maxBytes: number,
   where: Where,
 ): Promise<{ text: string; truncated: boolean }> {
-  // Résolu AVANT d'ouvrir la promesse : `spawn` ne sait pas attendre, et un
-  // `git` nu laisserait le système chercher le programme (#251).
-  const binaire = await gitBinary();
-  // Rejette si git ne peut pas démarrer (l'erreur du système, ou celle du bac
-  // à sable) — l'équivalent de l'événement `error` d'avant. Le magasin seul :
-  // sur l'hôte ; l'arbre : avec les programmes de l'opération.
+  // Rejette si git ne peut pas démarrer (pas de git sur le PATH, l'erreur du
+  // système, ou celle du bac à sable) — l'équivalent de l'événement `error`
+  // d'avant. Le magasin seul : sur l'hôte ; l'arbre : avec les programmes de
+  // l'opération.
   const env = gitEnv(store, workspace, where);
   const child =
     where.kind === 'store'
-      ? await hostGit.spawn(binaire, args, { env, writableRoots: [], readableRoots: [] })
-      : await programs().spawn(binaire, args, {
-          env,
+      ? await spawnInternalGit(hostGit, args, { gitEnv: env, writableRoots: [], readableRoots: [] })
+      : await spawnInternalGit(programs(), args, {
+          gitEnv: env,
           ...worktreeRoots(store, workspace, where.scratch),
         });
   const chunks: Buffer[] = [];
@@ -1294,18 +1391,19 @@ async function gitRawCapped(
 export async function ensureStore(store: string): Promise<void> {
   const gitDir = join(store, 'store');
   await mkdir(join(store, 'indexes'), { recursive: true });
-  await writeFile(join(store, 'gitconfig'), '', { flag: 'a' });
   if (!existsSync(join(gitDir, 'HEAD'))) {
     await mkdir(gitDir, { recursive: true });
     // LA CONSTANTE, pas la borne surchargeable : créer un dépôt nu vide ne
     // dépend d'aucun arbre, donc rien ne justifie qu'une borne serrée posée
     // pour un gros dossier empêche le magasin d'exister (#262, passe 2).
-    await run(await gitBinary(), ['init', '--bare', '--quiet', gitDir], {
+    await runInternalGit(hostGit, ['init', '--bare', '--quiet', gitDir], {
       timeout: GIT_TIMEOUT_MS,
-      windowsHide: true,
+      writableRoots: [],
+      readableRoots: [],
     });
     // Excludes live in the store, not in the user's workspace: a checkpoint
-    // must never add a file to a project it is protecting.
+    // must never add a file to a project it is protecting. Its attributes
+    // (`info/attributes`) are pinned by `openScratch`, for new and old stores.
     await mkdir(join(gitDir, 'info'), { recursive: true });
     await writeFile(join(gitDir, 'info', 'exclude'), EXCLUDES.join('\n') + '\n', 'utf-8');
   }
@@ -1413,7 +1511,9 @@ async function takeSnapshot(
     }
 
     const at = new Date().toISOString();
-    const args = ['commit-tree', tree, '-m', `${label} — ${at}`];
+    // Le second paragraphe dit le régime de ce checkpoint (voir « Le régime
+    // d'un checkpoint ») ; le sujet reste `<label> — <at>`.
+    const args = ['commit-tree', tree, '-m', `${label} — ${at}`, '-m', EXACT_BYTES_TRAILER];
     if (parent) args.push('-p', parent);
     const sha = await git(store, workspace, args, STORE, undefined, limitMs);
     await git(store, workspace, ['update-ref', ref, sha], STORE, undefined, limitMs);
@@ -1542,7 +1642,6 @@ export async function statusAgainstFrozenIndex(
         indexFile,
         timeout: storeTimeoutMs(),
         maxBuffer: FROZEN_STATUS_MAX_BUFFER,
-        extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
       }),
     );
     return { kind: 'status', stdout };
@@ -1683,7 +1782,11 @@ async function readFileDiff(
   // Le JETABLE de cette lecture — index vide, objets neufs : jamais l'index du
   // dossier, jamais le magasin. Seul le diff contre l'ARBRE en a besoin (voir
   // « Qui lance git ») ; deux instantanés se comparent dans le magasin seul.
-  const scratch = toSha === null ? await openScratch(store, workspace, false) : undefined;
+  // Contre l'arbre, la lecture se fait sous le régime du checkpoint d'avant.
+  const scratch =
+    toSha === null
+      ? await openScratch(store, workspace, false, await regimeOf(store, workspace, fromSha))
+      : undefined;
   const where: Where = scratch !== undefined ? onWorktree(scratch) : STORE;
   try {
     let inTo: boolean;
@@ -1805,7 +1908,14 @@ export async function restoreCheckpoint(
     // 6, P1) : celui du magasin reste celui de l'instantané de sûreté, pris
     // juste avant. Les fichiers que la restauration réécrit n'y ont plus leurs
     // stats, donc la photo suivante les relit ; les autres n'ont pas bougé.
-    const scratch = await openScratch(store, workspace, true);
+    // Sous le régime de CE checkpoint : un ancien rend les octets que sa
+    // restauration rendait (voir « Le régime d'un checkpoint »).
+    const scratch = await openScratch(
+      store,
+      workspace,
+      true,
+      await regimeOf(store, workspace, sha),
+    );
     try {
       // -f: the working tree is expected to differ, that is the point.
       await git(store, workspace, ['checkout', '-f', sha, '--', '.'], onWorktree(scratch));

@@ -132,13 +132,20 @@ export function assertStudioPort(port, stackPorts) {
   return port;
 }
 
-/** L'environnement du processus Next du studio : le mode studio et ses deux jetons. */
-export function studioEnv(base, port, gate, csrf) {
+/**
+ * L'environnement du processus Next du studio : le mode studio, ses deux
+ * jetons, et le secret de ses liens de lancement (un par session du studio).
+ * Les liens déjà utilisés sont notés là où tout tableau de bord les note,
+ * sous le dossier de Nodal (apps/web/src/lib/launch-ledger.ts) : le studio
+ * n'a rien à déclarer de plus.
+ */
+export function studioEnv(base, port, gate, csrf, launchSecret) {
   return {
     ...base,
     [STUDIO_ENV]: '1',
     [STUDIO_GATE_ENV]: gate,
     [STUDIO_CSRF_ENV]: csrf,
+    WORKER_SECRET: launchSecret,
     PORT: String(port),
     NODE_ENV: 'development',
   };

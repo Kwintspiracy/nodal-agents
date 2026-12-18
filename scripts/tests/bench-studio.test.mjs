@@ -9,7 +9,7 @@
 //      port ne sert que Bench Studio ;
 //   3. il ne prend ni le port ni le dossier de build de la stack.
 
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as createNetServer, connect } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -345,14 +345,48 @@ describe('Bench Studio never touches the running stack', () => {
     const config = await import('../../apps/web/next.config.ts');
     expect(config.BENCH_STUDIO_DIST_DIR).toBe(STUDIO_DIST_DIR);
     expect(config.BENCH_STUDIO_ENV).toBe('NODAL_BENCH_STUDIO');
-    const env = studioEnv({ PATH: 'p', PORT: '3000' }, 4320, GATE, CSRF);
+    const env = studioEnv(
+      { PATH: 'p', PORT: '3000', WORKER_SECRET: 'inherited' },
+      4320,
+      GATE,
+      CSRF,
+      'k'.repeat(64),
+    );
     expect(env).toMatchObject({
       NODAL_BENCH_STUDIO_CSRF: CSRF,
       NODAL_BENCH_STUDIO: '1',
       NODAL_BENCH_STUDIO_GATE: GATE,
       PORT: '4320',
       PATH: 'p',
+      // Its own secret, made for this session, never the one it inherits.
+      WORKER_SECRET: 'k'.repeat(64),
     });
+    // Nothing else is declared about that secret: where its used links are
+    // recorded does not depend on who started the dashboard.
+    expect(Object.keys(env).sort()).toEqual(
+      [
+        'NODAL_BENCH_STUDIO',
+        'NODAL_BENCH_STUDIO_CSRF',
+        'NODAL_BENCH_STUDIO_GATE',
+        'NODE_ENV',
+        'PATH',
+        'PORT',
+        'WORKER_SECRET',
+      ].sort(),
+    );
+  });
+
+  it('its used launch links are recorded where every dashboard records them: under the Nodal folder of its environment, across a restart', async () => {
+    // The studio's real environment, from the shell `pnpm bench:studio` runs
+    // in: whatever the parent carries, the links of the studio's own secret
+    // go to `launch-claims` under that Nodal folder, which is created.
+    const { launchLedger } = await import('../../apps/web/src/lib/launch-ledger.ts');
+    const home = join(mkdtempSync(join(tmpdir(), 'studio-claims-')), '.nodalai');
+    const env = studioEnv({ PATH: 'p', NODALAI_HOME: home }, 4320, GATE, CSRF, 'k'.repeat(64));
+    expect(await launchLedger(env).claim('studio-nonce')).toBe(true);
+    expect(readdirSync(join(home, 'launch-claims'))).toHaveLength(1);
+    // A restarted studio process: a new ledger, nothing kept in memory.
+    expect(await launchLedger({ ...env }).claim('studio-nonce')).toBe(false);
   });
 
   it('outside studio mode the config is the ordinary one: studio files are no route, even on a LAN dev stack', async () => {
