@@ -25,7 +25,8 @@ you" first: a script of your own that calls the runner needs one more header.
 
 - **Next.js 16.3.0 to 16.5.3.** The dashboard and the docs site move to the
   maintenance and security releases of Next.js between the two. The release
-  notes of Next.js 16.5.2 list the advisories it fixes. The build settings of
+  notes of Next.js 16.3.3, 16.4.1, 16.4.5 and 16.5.2 list the security
+  advisories those releases fix. The build settings of
   the dashboard work unchanged. (#1239)
 - **One admission rule for every request, on both servers.** The runner and the
   dashboard now apply the same rules to every request, in the same order. The
@@ -143,11 +144,12 @@ you" first: a script of your own that calls the runner needs one more header.
 
 **Windows sandbox, not changed by this release**
 
-On at least one Windows 11 build (26300.10251), the Windows Firewall blocks the
-sandbox container's path to Nodal's proxy, and the whole sandbox turns off for
-the life of the runner: the dashboard says "The sandbox is unavailable: its
-network proxy cannot be reached. Commands run without confinement." This
-release does not change that. It is tracked in #1243.
+On at least one Windows 11 build (26300.10251), the sandbox does not start: its
+container cannot reach Nodal's proxy, and the whole sandbox turns off for the
+life of the runner. The dashboard says "The sandbox is unavailable: its network
+proxy cannot be reached. Commands run without confinement." The cause is in the
+network settings Nodal gives the container, not in Windows. This release does
+not change that. The correction is in progress and tracked in #1243.
 
 **Docs, tests and CI**
 
