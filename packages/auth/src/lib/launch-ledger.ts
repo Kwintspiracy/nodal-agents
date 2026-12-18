@@ -7,9 +7,20 @@
 //
 // One place for claims, whatever secret signs the link and whoever started
 // the dashboard: one empty file per used link under a folder, named by a hash
-// of the link's nonce and created exclusively (`wx`, atomic on every OS,
-// across processes). Nothing about the secret's lifetime has to be declared,
-// so nothing can be declared wrong or inherited.
+// of the link's nonce and created exclusively (`wx`, O_CREAT | O_EXCL).
+// Nothing about the secret's lifetime has to be declared, so nothing can be
+// declared wrong or inherited.
+//
+// WHAT THE GUARANTEE RESTS ON: the file system of the Nodal folder must honour
+// exclusive creation. Every local file system does, and so do SMB and NFS
+// version 3 or later; Node's documentation warns that some network file
+// systems do not. The embedded Postgres of the same folder relies on the same
+// primitive for its own lock (`postmaster.pid`). Where it is not honoured, two
+// processes that receive the SAME link at the same instant may both accept
+// it. The reach of that is narrow: it takes holding the link before it was
+// used, which already lets one use it first; what is lost is that the other
+// side is not told "already used". This is a requirement of the platform
+// (docs: reference/cli, "Data directory"), not something this file detects.
 //
 // An entry is NEVER removed. Removing one has to be decided by the clock
 // (has its link expired?), and the clock can be wrong in both directions:
@@ -58,7 +69,8 @@ export class FileLaunchLedger {
     await mkdir(this.dir, { recursive: true });
     try {
       // `wx`: created only if nothing is there. Two processes claiming the
-      // same link race on this one call, and exactly one wins.
+      // same link race on this one call, and exactly one wins (on a file
+      // system that honours exclusive creation, see above).
       await writeFile(join(this.dir, launchClaimName(nonce)), '', { flag: 'wx' });
       return true;
     } catch (err) {

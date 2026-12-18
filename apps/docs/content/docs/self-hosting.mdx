@@ -51,7 +51,10 @@ All persistent data lives at `~/.nodalai/`, or in the folder the `NODALAI_HOME` 
   logs/postgres/   # The cluster's own log, one subdirectory per data directory
   workspaces/      # One subtree per workspace: shared files, community skills
   checkpoints/     # Shadow git store — snapshots taken before an agent writes
+  launch-claims/   # One empty file per dashboard link already used
 ```
+
+This folder must live on a file system that honours exclusive file creation (every local file system does, and so do SMB and NFS version 3 or later): the embedded database's lock file and the one-time dashboard links depend on it.
 
 To wipe everything and start fresh:
 

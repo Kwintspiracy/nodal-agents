@@ -263,7 +263,10 @@ All persistent state lives under Nodal's home folder: `~/.nodalai/` by default, 
   workspaces/     # one subtree per workspace: shared/, skills/<slug>/, channel media
   checkpoints/    # the shadow git store: store/, indexes/, gitconfig
   renderer/       # the page renderer render_pdf drives (chrome-headless-shell)
+  launch-claims/  # one empty file per dashboard link already used
 ```
+
+The home folder must live on a file system that honours exclusive file creation. Every local file system does, and so do SMB and NFS version 3 or later. The embedded database's lock file and the one-time dashboard links depend on it.
 
 To wipe everything, use `nodal-agents reset` (preferred — it stops services first) rather than deleting the folder by hand.
 
