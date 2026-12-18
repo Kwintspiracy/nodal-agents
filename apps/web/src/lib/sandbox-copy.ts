@@ -16,6 +16,7 @@ import type {
   SandboxAgent,
   SandboxState,
 } from '@nodal-agents/shared';
+import { isSandboxWeakness, sandboxLimitCode } from '@nodal-agents/shared/sandbox-settings';
 import { CLI_RUNTIME_LABELS, isCliRuntimeValue } from './cli-runtimes.ts';
 
 // ─── Le système, le moteur ───────────────────────────────────────────────────
@@ -196,10 +197,12 @@ export function perimeterWords(
 
 /**
  * Ce que le bac à sable n'arrête pas, une phrase par code de limite. Deux
- * sortes : celles de la FORME (le réseau, le dossier de données), vraies sur
- * toute machine, et les FAIBLESSES que la sonde a mesurées sur CETTE machine
- * (`SandboxWeaknessCode` du paquet sandbox) : une faiblesse ne coupe jamais le
- * bac à sable, elle se dit ici (#1243).
+ * sortes : les limites de FONCTIONNEMENT (le réseau, le dossier de données,
+ * un serveur que la machine laisse ou non ouvrir depuis le navigateur, mesuré
+ * au démarrage), et les FAIBLESSES que la sonde a trouvées sur CETTE machine
+ * (`SANDBOX_WEAKNESS_CODES` de @nodal-agents/shared, le seul endroit qui les
+ * distingue) : une faiblesse ne coupe jamais le bac à sable ; elle se dit ici,
+ * et dans le bandeau (#1243).
  */
 const LIMIT_WORDS: Record<string, string> = {
   SANDBOX_EGRESS_OPEN:
@@ -219,7 +222,9 @@ const LIMIT_WORDS: Record<string, string> = {
   SANDBOX_NETWORK_INTERNET_PROXY_ONLY:
     'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
   SANDBOX_NETWORK_SERVER_SAME_JOB:
-    'A server a command starts is reached by the same run only, not by another run or your browser.',
+    'A server started by a command cannot be opened from your browser on this computer. Later commands of the same run can reach it.',
+  SANDBOX_NETWORK_SERVER_UNVERIFIED:
+    'Nodal could not check whether a server started by a command can be opened from your browser. Restart Nodal to check again.',
 };
 
 /**
@@ -230,7 +235,7 @@ const LIMIT_WORDS: Record<string, string> = {
  */
 export function limitWords(limit: string): { code: string; words: string; detail: string } {
   const at = limit.indexOf(':');
-  const code = at > 0 ? limit.slice(0, at) : limit;
+  const code = sandboxLimitCode(limit);
   const detail = at > 0 ? limit.slice(at + 1).trim() : '';
   return {
     code,
@@ -239,8 +244,12 @@ export function limitWords(limit: string): { code: string; words: string; detail
   };
 }
 
-export function limitsToggleWords(n: number): string {
-  return `${n} known limit${n === 1 ? '' : 's'}`;
+/** Le bouton qui déplie les limites : leur nombre, et celui des faiblesses parmi elles. */
+export function limitsToggleWords(limits: readonly string[]): string {
+  const n = limits.length;
+  const weak = limits.filter(isSandboxWeakness).length;
+  const all = `${n} known limit${n === 1 ? '' : 's'}`;
+  return weak === 0 ? all : `${all}, ${weak} weakness${weak === 1 ? '' : 'es'}`;
 }
 
 export const LIMITS_TITLE = 'What the sandbox does not stop';
@@ -412,7 +421,20 @@ export function sandboxBannerWords(state: SandboxState | null): string | null {
     return 'The sandbox state could not be read. Commands may run without confinement.';
   }
   const regime = sandboxRegime(state);
-  if (regime === 'active') return null;
+  if (regime === 'active') {
+    // Actif, il confine. Il ne parle que d'une FAIBLESSE trouvée sur cette
+    // machine (#1243), jamais d'une limite de fonctionnement.
+    const weaknesses =
+      state.status.state === 'available'
+        ? (state.status.limits ?? []).filter(isSandboxWeakness)
+        : [];
+    if (weaknesses.length === 0) return null;
+    if (weaknesses.length > 1) {
+      return `The sandbox is on, with ${weaknesses.length} weaknesses on this computer. See Sandbox settings.`;
+    }
+    const words = limitWords(weaknesses[0]!).words.replace(/\.$/, '');
+    return `The sandbox is on, with a weakness on this computer: ${words.charAt(0).toLowerCase()}${words.slice(1)}. See Sandbox settings.`;
+  }
   if (regime === 'off') {
     return 'The sandbox is off for this workspace. Commands run without confinement.';
   }

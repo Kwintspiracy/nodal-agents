@@ -9,6 +9,7 @@ import {
   broadFolderWords,
   folderTag,
   limitWords,
+  limitsToggleWords,
   outsideSandboxWords,
   perimeterWords,
   sandboxBannerWords,
@@ -88,20 +89,77 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
       });
       // Not a reason for the sandbox to be unavailable: the banner has no words of its own for it.
       expect(unavailableWords(code)).toBe(code);
-      // An active sandbox with that weakness is still confining.
+      // An active sandbox with that weakness still confines, and the banner says the weakness.
       expect(
         sandboxBannerWords(
           state({
             status: {
               state: 'available',
               backend: 'mxc-processcontainer',
-              limits: [`${code}: x`],
+              limits: [`${code}: x`, 'SANDBOX_NETWORK_LOCAL_OPEN: y'],
             },
           }),
         ),
-      ).toBeNull();
+      ).toBe(
+        `The sandbox is on, with a weakness on this computer: ${words.charAt(0).toLowerCase()}${words.slice(1, -1)}. See Sandbox settings.`,
+      );
     },
   );
+
+  it('two weaknesses: the banner gives their number; limits of operation only: no banner (#1243)', () => {
+    const active = (limits: string[]): SandboxState =>
+      state({ status: { state: 'available', backend: 'mxc-processcontainer', limits } });
+    expect(
+      sandboxBannerWords(
+        active([
+          'SANDBOX_EGRESS_UNVERIFIED: x',
+          'SANDBOX_DATABASE_PASSWORD_KNOWN: y',
+          'SANDBOX_NETWORK_SERVER_SAME_JOB: z',
+        ]),
+      ),
+    ).toBe('The sandbox is on, with 2 weaknesses on this computer. See Sandbox settings.');
+    expect(
+      sandboxBannerWords(
+        active([
+          'SANDBOX_DATA_DIR_NEW_CHILD: a',
+          'SANDBOX_NETWORK_LOCAL_OPEN: b',
+          'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: c',
+          'SANDBOX_NETWORK_SERVER_SAME_JOB: d',
+          'SANDBOX_NETWORK_SERVER_UNVERIFIED: e',
+        ]),
+      ),
+    ).toBeNull();
+    // Turned off by the user: the banner says that, whatever the probe found.
+    expect(
+      sandboxBannerWords(
+        state({
+          enabled: false,
+          status: {
+            state: 'available',
+            backend: 'mxc-processcontainer',
+            limits: ['SANDBOX_EGRESS_OPEN: x'],
+          },
+        }),
+      ),
+    ).toBe('The sandbox is off for this workspace. Commands run without confinement.');
+  });
+
+  it('the toggle of the limits counts the weaknesses among them (#1243)', () => {
+    expect(
+      limitsToggleWords(['SANDBOX_NETWORK_LOCAL_OPEN: a', 'SANDBOX_DATA_DIR_NEW_CHILD: b']),
+    ).toBe('2 known limits');
+    expect(limitsToggleWords(['SANDBOX_NETWORK_LOCAL_OPEN: a'])).toBe('1 known limit');
+    expect(
+      limitsToggleWords([
+        'SANDBOX_EGRESS_OPEN: x',
+        'SANDBOX_NETWORK_LOCAL_OPEN: a',
+        'SANDBOX_DATA_DIR_NEW_CHILD: b',
+      ]),
+    ).toBe('3 known limits, 1 weakness');
+    expect(
+      limitsToggleWords(['SANDBOX_EGRESS_OPEN: x', 'SANDBOX_NODAL_SECRETS_UNVERIFIED: y']),
+    ).toBe('2 known limits, 2 weaknesses');
+  });
 
   it('the network limits say what the engine applies: this machine open, the internet through the proxy, a server for its own run (#1243)', () => {
     expect(limitWords('SANDBOX_NETWORK_LOCAL_OPEN: what the backend said')).toEqual({
@@ -113,8 +171,12 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
     expect(limitWords('SANDBOX_NETWORK_INTERNET_PROXY_ONLY: x').words).toBe(
       'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
     );
+    // Measured at start, where this computer refuses the connection (#1243).
     expect(limitWords('SANDBOX_NETWORK_SERVER_SAME_JOB: x').words).toBe(
-      'A server a command starts is reached by the same run only, not by another run or your browser.',
+      'A server started by a command cannot be opened from your browser on this computer. Later commands of the same run can reach it.',
+    );
+    expect(limitWords('SANDBOX_NETWORK_SERVER_UNVERIFIED: x').words).toBe(
+      'Nodal could not check whether a server started by a command can be opened from your browser. Restart Nodal to check again.',
     );
     // They no longer hold, so this version no longer describes them.
     for (const gone of [
