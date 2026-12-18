@@ -649,6 +649,53 @@ describe('runInternalGit — fails loud, never runs half-configured @cap:execute
     await expect(git(['status', '--porcelain'])).rejects.toBeInstanceOf(GitConfigUnreadableError);
     expect(fired()).toBe('');
   });
+
+  it('a failed read returns only once every git the call started has ended', async () => {
+    // `status` reads the repository's names AND lists its nested repositories,
+    // two gits at once. The first fails (an unreadable configuration); the
+    // second is held open here, standing for a git still running in the
+    // folder. Under Windows a folder in use cannot be removed: a call that
+    // returned before its children ended left the caller unable to clean up.
+    writeFileSync(
+      join(repo, '.git', 'config'),
+      readFileSync(join(repo, '.git', 'config'), 'utf8') + '\n[broken\n',
+    );
+    const events: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let configEnded!: () => void;
+    const configRead = new Promise<void>((r) => (configEnded = r));
+    const runner: ProgramRunner = {
+      async execFile(file, args, opts) {
+        try {
+          return await hostProgramRunner.execFile(file, args, opts);
+        } finally {
+          if (args[0] === 'config') configEnded();
+          if (args[0] === 'ls-files') {
+            await held;
+            events.push('ls-files ended');
+          }
+        }
+      },
+      spawn: (file, args, opts) => hostProgramRunner.spawn(file, args, opts),
+    };
+    const call = runInternalGit(runner, ['status', '--porcelain'], {
+      cwd: repo,
+      timeout: 30_000,
+      writableRoots: [],
+      readableRoots: [],
+    }).then(
+      () => events.push('call resolved'),
+      (err: unknown) =>
+        events.push(err instanceof GitConfigUnreadableError ? 'call rejected' : String(err)),
+    );
+    await configRead;
+    // A macrotask: every microtask of the failed read has run by now.
+    await new Promise((r) => setImmediate(r));
+    release();
+    await call;
+    expect(events).toEqual(['ls-files ended', 'call rejected']);
+  });
 });
 
 describe('overridesForDeclaredKeys — every name a repository declares is neutralised @cap:executer-une-commande/moteur', () => {

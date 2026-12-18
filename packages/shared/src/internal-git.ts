@@ -647,15 +647,25 @@ async function prepare(
   // the repository's own names and, for a command that enters them, those of
   // every nested repository it will check.
   const readLaunch: ReadLaunch = { ...base, timeout: opts.timeout ?? DISCOVERY_TIMEOUT_MS };
-  const [mine, theirs] = await Promise.all([
+  // The two reads run at once, and the call waits for BOTH to end before it
+  // answers, a failure included: a call that returned while one of its gits
+  // still ran left that git working in the caller's folder (measured under
+  // Windows: the folder could then not be removed, EPERM). The error raised is
+  // the first in this order, whatever ended first.
+  const reads = await Promise.allSettled([
     declaredIn(runner, binary, readLaunch, gitEnv),
     ENTERS_NESTED_REPOSITORIES.has(command)
       ? declaredInNested(runner, binary, readLaunch, gitEnv)
       : Promise.resolve([]),
   ]);
+  const found: Array<readonly [string, string]> = [];
+  for (const outcome of reads) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    found.push(...outcome.value);
+  }
   const declared: Array<readonly [string, string]> = [];
   const keys = new Set<string>();
-  for (const [key, value] of [...mine, ...theirs]) {
+  for (const [key, value] of found) {
     if (keys.has(key)) continue;
     keys.add(key);
     declared.push([key, value]);
