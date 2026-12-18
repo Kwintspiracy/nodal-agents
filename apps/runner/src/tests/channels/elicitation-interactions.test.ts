@@ -49,7 +49,12 @@ const FORM = {
   type: 'object',
   properties: { duplex: { type: 'boolean', title: 'Two-sided' } },
 };
-const env = { WORKER_SECRET: 's', APP_URL: 'http://x' } as unknown as RunnerEnv;
+const env = {
+  WORKER_SECRET: 's',
+  APP_URL: 'http://x',
+  PORT: 1,
+  BIND: '127.0.0.1',
+} as unknown as RunnerEnv;
 
 let db: TestDb;
 let deps: RunnerDeps;

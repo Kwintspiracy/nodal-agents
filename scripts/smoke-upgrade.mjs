@@ -38,6 +38,7 @@ import { execFileSync, execSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fetchInstall, waitForInstall } from './lib/install-probe.mjs';
 import { isolatedNodalEnv } from './lib/nodal-home.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -61,21 +62,6 @@ function warn(msg) {
   console.log(`  ⚠ ${msg}`);
 }
 
-/** Wait for a URL to answer 2xx, or give up. Returns true on success. */
-async function waitForHttp(url, budgetMs) {
-  const deadline = Date.now() + budgetMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(2_000) });
-      if (res.ok) return true;
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 1_000));
-  }
-  return false;
-}
-
 /**
  * Boot an install and wait for the dashboard. Returns the child so the caller
  * can stop it. Never throws on boot failure — the caller decides what a failure
@@ -87,7 +73,16 @@ async function boot(cli, env, label) {
     env,
     stdio: ['ignore', 'inherit', 'inherit'],
   });
-  const healthy = await waitForHttp(`http://localhost:${PORTS.web}/api/health`, 300_000);
+  // With the install's proof, on the address the dashboard listens on
+  // (lib/install-probe.mjs). The proof is read from the home at each probe:
+  // the old version and the new one share it (`workerSecret`, written by
+  // `init` and kept by every later version).
+  const healthy = await waitForInstall({
+    port: PORTS.web,
+    path: '/api/health',
+    configPath: join(env.NODALAI_HOME, 'config.json'),
+    budgetMs: 300_000,
+  });
   return { child, healthy };
 }
 
@@ -196,9 +191,7 @@ try {
   // /api/health alone proved nothing in 0.8.0: every page 500'd while it stayed
   // green. Fetch a real page.
   step('Fetching a real dashboard page');
-  const pageRes = await fetch(`http://localhost:${PORTS.web}/`, {
-    signal: AbortSignal.timeout(30_000),
-  });
+  const pageRes = await fetchInstall({ port: PORTS.web, path: '/', configPath });
   const html = await pageRes.text();
   if (!pageRes.ok || !html.includes('<h1')) {
     throw new Error(`the dashboard did not render after upgrade (HTTP ${pageRes.status})`);

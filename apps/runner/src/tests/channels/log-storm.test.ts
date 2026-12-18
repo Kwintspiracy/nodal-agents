@@ -17,7 +17,12 @@ import { _resetRepeatLogForTests } from '../../lib/repeat-log.ts';
 import type { RunnerDeps } from '../../deps.ts';
 import type { RunnerEnv } from '../../env.ts';
 
-const testEnv = { WORKER_SECRET: 's', APP_URL: 'http://localhost:3099' } as unknown as RunnerEnv;
+const testEnv = {
+  WORKER_SECRET: 's',
+  APP_URL: 'http://localhost:3099',
+  PORT: 3099,
+  BIND: '127.0.0.1',
+} as unknown as RunnerEnv;
 
 /** A db whose every query rejects — what the managers see when Postgres is gone. */
 function makeDeadDb(): RunnerDeps['db'] {

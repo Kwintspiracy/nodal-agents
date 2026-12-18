@@ -341,6 +341,34 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
 }
 
 /**
+ * A program of the install calls the install's own servers on the address
+ * they listen on, never on a name: `@nodal-agents/shared/own-server`
+ * (`ownServerUrl`, `installServerUrl`). Such a call carries the install's
+ * secret, and `localhost` may resolve to `::1` first, where Nodal's servers
+ * do not listen in the default mode: whatever else answers there gets it.
+ *
+ * The fingerprint is an address built from the name `localhost` and a port
+ * held in a variable (a template placeholder right after `localhost:`): the
+ * form every copy took (the
+ * runner's self-call, the CLI's dashboard probes, the release smokes). A
+ * literal port (`localhost:11434`) is a third-party default (a local model
+ * server), not one of the install's ports, and is not aimed at.
+ *
+ * The addresses a BROWSER is given (launch links, the address printed for a
+ * person, the dashboard's public address) are built from the name on
+ * purpose: changing them changes the OAuth redirect addresses registered at
+ * providers. The caller lists each such LINE, so that a probe added next to
+ * one is still seen. Not caught: an address assembled at run time from a
+ * variable holding the name.
+ */
+export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
+  return scanForPattern(
+    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
+    { pattern: /\/\/localhost:\$\{/, rule: 'own-server-by-name' },
+  );
+}
+
+/**
  * The MCP tool prefix (`my-server` → `my_server`) lives in ONE place:
  * `packages/shared/src/mcp-tool-prefix.ts` (#661).
  *

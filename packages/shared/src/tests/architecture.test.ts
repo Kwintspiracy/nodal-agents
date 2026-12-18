@@ -5,7 +5,7 @@
 // of them, so nothing looked at it. Wiring it up is the point of
 // @nodal-agents/test-kit — one scanner, every package, no local copies to drift.
 
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,6 +17,7 @@ import {
   scanForProjectKeyCopies,
   scanForMcpToolPrefixCopies,
   scanForNodalHomeCopies,
+  scanForOwnServerByName,
   scanForGitSpawnOutsideLauncher,
 } from '@nodal-agents/test-kit';
 
@@ -89,6 +90,66 @@ describe('architecture invariants', () => {
       }),
     );
     assertNoViolations('git lancé hors du lanceur', violations);
+  });
+
+  it('hosts the ONE address of the install’s own servers — none built from the name `localhost` in apps/, packages/ or scripts/', () => {
+    // A program of the install calls its servers with the install's secret:
+    // on the address they listen on (own-server.ts), never on a name. The
+    // lines below are the addresses a BROWSER is given, built from the name
+    // on purpose (OAuth redirect addresses registered at providers depend on
+    // them): listed by line, so that a probe added beside one is still seen.
+    const BROWSER_ADDRESSES: readonly { file: string; line: string }[] = [
+      // The launch link `up` and `open` hand to a browser.
+      {
+        file: 'apps/cli/src/lib/dashboard-link.ts',
+        line: 'return `http://localhost:${config.ports.web}/`;',
+      },
+      // The address `up` prints and logs for a person.
+      {
+        file: 'apps/cli/src/commands/up.ts',
+        line: 'const webUrl = `http://localhost:${config.ports.web}`;',
+      },
+      // The dashboard's public address (better-auth's base URL, the Origin
+      // and Host rules of the dashboard).
+      {
+        file: 'apps/cli/src/lib/env.ts',
+        line: 'NEXT_PUBLIC_APP_URL: `http://localhost:${config.ports.web}`,',
+      },
+      // The runner's public address (the Host and Origin rules of its
+      // admission). It calls itself on BIND:PORT.
+      {
+        file: 'apps/cli/src/lib/env.ts',
+        line: 'APP_URL: `http://localhost:${config.ports.runner}`,',
+      },
+      // The quality portal (a tool of this repository) prints its address.
+      {
+        file: 'apps/qa/serve.mjs',
+        line: 'console.log(`Quality portal → http://localhost:${PORT}`);',
+      },
+      // Bench Studio's link to a run, opened by a person.
+      {
+        file: 'packages/bench/src/workflows/stack.ts',
+        line: 'return `http://localhost:${cfg.ports?.web ?? 3000}`;',
+      },
+    ];
+    const repo = join(srcDir, '..', '..', '..');
+    const found = ['apps', 'packages', 'scripts'].flatMap((root) =>
+      scanForOwnServerByName({ srcDir: join(repo, root), skipDirs: ['tests', '__tests__'] }),
+    );
+    const isBrowserAddress = (v: { file: string; text: string }): boolean =>
+      BROWSER_ADDRESSES.some(
+        (b) => v.file.split('\\').join('/').endsWith(b.file) && v.text === b.line,
+      );
+    assertNoViolations(
+      'adresse d’un serveur de l’installation construite sur le nom localhost',
+      found.filter((v) => !isBrowserAddress(v)),
+    );
+    // An entry that no longer matches anything is a stale exemption: removed,
+    // or the line moved and a new one would go unseen under its old name.
+    const stale = BROWSER_ADDRESSES.filter(
+      (b) => !found.some((v) => v.file.split('\\').join('/').endsWith(b.file) && v.text === b.line),
+    );
+    expect(stale).toEqual([]);
   });
 
   it('hosts the ONE path identity rule — no second copy even inside this package', () => {

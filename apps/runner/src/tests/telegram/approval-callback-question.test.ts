@@ -51,6 +51,8 @@ const OPTIONS = ['The repo README', 'A new file in notes'];
 const env = {
   WORKER_SECRET: 'test-secret',
   APP_URL: 'http://localhost:3099',
+  PORT: 3099,
+  BIND: '127.0.0.1',
 } as unknown as RunnerEnv;
 
 let db: TestDb;

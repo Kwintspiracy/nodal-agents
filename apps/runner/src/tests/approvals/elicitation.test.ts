@@ -23,12 +23,16 @@ import { reclaimJobsOfDeadRunners, RUNNER_LIVENESS_WINDOW_MS } from '../../cron/
 import { reviveJobIfApprovalResolvedDuringSuspend } from '../../job/execute.ts';
 import type { RunnerDeps } from '../../deps.ts';
 import type { RunnerEnv } from '../../env.ts';
+import { seedResponder } from './workspace-responder.ts';
 
 let db: TestDb;
 let seed: { entityId: string; agentId: string; jobId: string };
 
 const testEnv = {
   NODALAI_APPROVAL_GRACE_MS: 0,
+  // Where a resumed job wakes the worker (`triggerWorker`): a port nothing serves.
+  PORT: 1,
+  BIND: '127.0.0.1',
 } as unknown as RunnerEnv;
 
 function makeDeps(): RunnerDeps {
@@ -141,6 +145,7 @@ beforeAll(async () => {
   db = result.db;
   const minimal = await seedMinimal(db);
   seed = { entityId: minimal.entityId, agentId: minimal.agentId, jobId: minimal.jobId };
+  await seedResponder(db, seed.entityId);
 });
 
 beforeEach(async () => {
