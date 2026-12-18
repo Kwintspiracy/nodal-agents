@@ -55,6 +55,10 @@ export const EXCLUSIVE_CREATE_SUBSTITUTED = 'EXCLUSIVE_CREATE_SUBSTITUTED';
 /**
  * Écrit `data` dans un NOUVEAU fichier à `staged` (création exclusive) et rend
  * sa poignée, OUVERTE : elle est gardée jusqu'après la vérification d'identité.
+ * Contrat : créer `staged` sans jamais suivre ni écraser ce qui y serait (`wx`),
+ * écrire tout `data`, et rendre la poignée de CE fichier ; en cas d'échec, lever
+ * en ayant fermé la poignée. `createFileExclusive` ferme la poignée rendue et
+ * retire `staged` dans tous les cas : le rédacteur n'a rien à nettoyer.
  */
 export type StagedWriter = (staged: string, data: string | Uint8Array) => number;
 
