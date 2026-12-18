@@ -11,8 +11,9 @@
 //
 // Called where the key starts being used: by the runner at boot, before its
 // migrations encrypt anything (apps/runner/src/bootstrap/secrets-at-boot.ts),
-// and by `up` before it spawns the runner and the dashboard, to say the error
-// early. One function, both places.
+// by the dashboard when it starts (apps/web/src/instrumentation-node.ts), and
+// by `up` before it spawns either of them, to say the error early. One
+// function, three places.
 
 import { credentials } from '../schema/credentials.ts';
 import { entityLlmKeys } from '../schema/llm_keys.ts';
@@ -152,9 +153,10 @@ function judge(keyPath: string, key: Buffer, values: readonly EncryptedValue[]):
 }
 
 /**
- * The master key file and the database must belong together. Called by the
- * runner at boot before anything encrypts, and by `up` before it spawns
- * anything (see the head of this file). The ONLY place a key file is created.
+ * The master key file and the database must belong together. Called by `up`
+ * before it spawns anything, and by the runner and the dashboard when they
+ * start, before anything encrypts (see the head of this file); a refusal stops
+ * each of them. The ONLY place a key file is created.
  *
  *   - No key file: refused when the database holds an encrypted value
  *     (a new key would leave them unreadable, I-6); otherwise the key is
@@ -192,8 +194,9 @@ export async function assertMasterKeyRestorable(
 }
 
 /**
- * The same judgement, for a program that is not the start (the dashboard, the
- * bench): it never creates a key. Accepts
+ * The same judgement, for a program that writes into an install it did not
+ * start (the bench, into its campaign instance): it never creates a key, since
+ * the key belongs to the install. Accepts
  * the key on disk for encryption in this process when the start would, and
  * returns the same report; throws `MasterKeyError` `MASTER_KEY_ABSENT` when
  * there is no key file, and the start's refusals otherwise.
