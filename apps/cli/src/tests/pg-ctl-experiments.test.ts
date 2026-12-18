@@ -31,7 +31,9 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -45,6 +47,7 @@ import {
   importEmbeddedPostgres,
   importEmbeddedPostgresBinaries,
 } from '../lib/embedded-postgres-module.ts';
+import { applyPostgresLoggingConfig } from '../lib/pg-logging.ts';
 import { startEmbeddedPostgres, stopOrphanPostgres } from '../lib/postgres.ts';
 import { runWindowsPowerShell } from '../lib/windows-powershell.ts';
 import { consolesUnder, read } from './console-probe.ts';
@@ -1045,8 +1048,8 @@ for (const sf of ['a3', 'w'] as const) {
         }, 600_000);
       }
 
-      it.runIf(WIN)(
-        'the installation in a folder named with ! while cmd has delayed expansion on',
+      it.runIf(WIN && sf === 'w')(
+        'the installation in a folder named with !, with cmd delayed expansion at its default and set in each hive',
         async () => {
           const b = await binaries();
           const nativeDir = dirname(dirname(b.pgCtl));
@@ -1055,42 +1058,78 @@ for (const sf of ['a3', 'w'] as const) {
           const installation = join(base, `q ${folder}`, 'pg');
           cpSync(nativeDir, installation, { recursive: true });
           const bin = join(installation, 'bin');
-          const data = join(base, 'data');
-          const logs = join(base, 'logs');
-          mkdirSync(logs, { recursive: true });
-          const failed = await initCluster(b.initdb, data);
-          if (failed !== null) throw new Error(failed);
-          clusters.push({ pgCtl: join(bin, 'pg_ctl.exe'), data });
-          // The registry value cmd reads at every start (`cmd /?`: "/V:ON ...
-          // can also be enabled by the DelayedExpansion registry value"), set for
-          // this runner's account and removed afterwards.
-          const key = 'HKCU\\Software\\Microsoft\\Command Processor';
-          const set = await execa(
-            'reg',
-            ['add', key, '/v', 'DelayedExpansion', '/t', 'REG_DWORD', '/d', '1', '/f'],
-            {
+          // cmd reads DelayedExpansion from HKLM, then from HKCU (`cmd /?`:
+          // "... can also be enabled by the DelayedExpansion registry value").
+          // Both are read first, set one at a time, and put back as they were.
+          const HIVES = {
+            HKLM: 'HKLM\\Software\\Microsoft\\Command Processor',
+            HKCU: 'HKCU\\Software\\Microsoft\\Command Processor',
+          } as const;
+          const query = async (key: string): Promise<string> => {
+            const r = await execa('reg', ['query', key, '/v', 'DelayedExpansion'], {
               reject: false,
-            },
-          );
-          let line: string;
-          try {
-            const port = await pickFreePort();
-            const log = join(logs, 'postgres.log');
-            const started = await startA3(bin, data, log, `-p ${port}`, 'console', sf);
-            const ok = started.pgCtl?.code === 0;
-            const stop = ok ? await stopA3(bin, data) : 'not started';
-            line = neutral(
-              `${sf}, delayed expansion on (reg add exit ${String(set.exitCode)}), installation folder: ` +
-                `${describeStart(started)}, ${stop}; log ${JSON.stringify(tail(log, 1200))}`,
-              folder,
+            });
+            return r.exitCode === 0
+              ? (String(r.stdout).trim().split(/\s+/).pop() ?? '?')
+              : 'absent';
+          };
+          const original = { HKLM: await query(HIVES.HKLM), HKCU: await query(HIVES.HKCU) };
+          say(`w, delayed expansion as found on the runner: ${JSON.stringify(original)}`);
+          const put = async (hive: keyof typeof HIVES, value: string): Promise<void> => {
+            if (value === 'absent') {
+              await execa('reg', ['delete', HIVES[hive], '/v', 'DelayedExpansion', '/f'], {
+                reject: false,
+              });
+              return;
+            }
+            const r = await execa(
+              'reg',
+              ['add', HIVES[hive], '/v', 'DelayedExpansion', '/t', 'REG_DWORD', '/d', value, '/f'],
+              { reject: false },
             );
+            if (r.exitCode !== 0) {
+              throw new Error(`reg add ${hive} exit ${String(r.exitCode)}: ${String(r.stderr)}`);
+            }
+          };
+          const lines: string[] = [];
+          try {
+            for (const setting of ['default', 'HKLM = 1', 'HKCU = 1'] as const) {
+              await put('HKLM', setting === 'HKLM = 1' ? '1' : 'absent');
+              await put('HKCU', setting === 'HKCU = 1' ? '1' : 'absent');
+              // a3 gives pg_ctl the constant `.\postgres`: the only line
+              // carrying the installation is then the postmaster's own popen.
+              // w adds pg_ctl's own lookup, which takes the same popen.
+              for (const form of ['a3', 'w'] as const) {
+                const data = join(base, `data-${lines.length}`);
+                const logs = join(base, `logs-${lines.length}`);
+                mkdirSync(logs, { recursive: true });
+                const failed = await initCluster(b.initdb, data);
+                if (failed !== null) throw new Error(failed);
+                clusters.push({ pgCtl: join(bin, 'pg_ctl.exe'), data });
+                const port = await pickFreePort();
+                const log = join(logs, 'postgres.log');
+                const started = await startA3(bin, data, log, `-p ${port}`, 'console', form);
+                const ok = started.pgCtl?.code === 0;
+                const stop = ok ? await stopA3(bin, data) : 'not started';
+                const line = neutral(
+                  `w, delayed expansion ${setting}, form ${form}, installation folder: ` +
+                    `${describeStart(started)}, ${stop}; log ${JSON.stringify(tail(log, 900))}`,
+                  folder,
+                );
+                lines.push(line);
+                say(line);
+              }
+            }
           } finally {
-            await execa('reg', ['delete', key, '/v', 'DelayedExpansion', '/f'], { reject: false });
+            // Put back as found: a value read as 0x1 / 0x0 is written back as 1 / 0.
+            for (const hive of ['HKLM', 'HKCU'] as const) {
+              const v = original[hive];
+              await put(hive, v === 'absent' ? 'absent' : String(Number(v)));
+            }
           }
-          say(line);
-          expect(line).toContain('delayed expansion');
+          expect(lines).toHaveLength(6);
         },
-        300_000,
+        900_000,
       );
 
       it.runIf(WIN)(
@@ -1122,3 +1161,75 @@ for (const sf of ['a3', 'w'] as const) {
     },
   );
 }
+
+// ── log ────────────────────────────────────────────────────────────────────
+//
+// The log given to pg_ctl is opened in APPEND (a3: the launcher opens it with
+// 'a'; w: pg_ctl's `-l`). What is in it after several starts, one failing
+// before the collector takes over (an unknown setting) and one failing after
+// (the startup process without pg_wal), with Nodal's own logging settings
+// (`applyPostgresLoggingConfig`): which lines belong to which start, and where
+// the late failure is written.
+
+describe.runIf(want('log') && !ROOT)(
+  'EXPERIMENT log: what the start log holds after several starts @cap:installer-et-demarrer/moteur',
+  () => {
+    it('one start that works, one that fails before the collector, one that fails after it', async () => {
+      const sf: StartForm = WIN ? 'w' : 'a3';
+      const b = await binaries();
+      const bin = dirname(b.pgCtl);
+      const base = scratch();
+      const data = join(base, 'data');
+      const logs = join(base, 'logs');
+      mkdirSync(logs, { recursive: true });
+      const failed = await initCluster(b.initdb, data);
+      if (failed !== null) throw new Error(failed);
+      clusters.push({ pgCtl: b.pgCtl, data });
+      applyPostgresLoggingConfig(data, logs);
+      const log = join(logs, 'postgres.log');
+      const conf = join(data, 'postgresql.conf');
+      const original = readFileSync(conf, 'utf8');
+      const size = (f: string): number => (existsSync(f) ? statSync(f).size : 0);
+      const since = (f: string, from: number): string =>
+        existsSync(f) ? readFileSync(f).subarray(from).toString('utf8') : '(no file)';
+      const collectorFiles = (): string[] => readdirSync(logs).filter((f) => f !== 'postgres.log');
+      const steps: Array<[string, () => void]> = [
+        ['works', () => {}],
+        [
+          'unknown setting',
+          () => writeFileSync(conf, `${original}\nnodal_probe_unknown_setting = on\n`),
+        ],
+        [
+          'no pg_wal',
+          () => {
+            writeFileSync(conf, original);
+            renameSync(join(data, 'pg_wal'), join(data, 'pg_wal.away'));
+          },
+        ],
+      ];
+      const report: string[] = [];
+      for (const [name, prepare] of steps) {
+        prepare();
+        const from = size(log);
+        const fromCollector = new Map(collectorFiles().map((f) => [f, size(join(logs, f))]));
+        const port = await pickFreePort();
+        const started = await startA3(bin, data, log, `-p ${port}`, 'console', sf);
+        if (started.pgCtl?.code === 0) await stopA3(bin, data);
+        const collector = collectorFiles()
+          .map(
+            (f) =>
+              `${f}: ${JSON.stringify(since(join(logs, f), fromCollector.get(f) ?? 0).slice(-1500))}`,
+          )
+          .join(' | ');
+        const line =
+          `log, ${sf}, start "${name}": pg_ctl ${JSON.stringify(started.pgCtl)}; ` +
+          `the start log grew from ${from} to ${size(log)} bytes, this start's part ` +
+          `${JSON.stringify(since(log, from).slice(-2000))}; the collector's files, this start's part: ${collector || '(none)'}`;
+        report.push(line);
+        say(line);
+      }
+      say(`log, ${sf}, the whole start log after three starts: ${JSON.stringify(tail(log, 6000))}`);
+      expect(report).toHaveLength(3);
+    }, 600_000);
+  },
+);
