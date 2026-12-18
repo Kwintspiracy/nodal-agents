@@ -125,7 +125,7 @@ describe('openNodalHome makes the folder private', () => {
     openNodalHome({ NODALAI_HOME: dir }, user);
     expect(nodalHomeNotPrivate(dir)).toBeNull();
     if (process.platform === 'win32') {
-      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;S-1-5-[0-9-]+\)$/);
+      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;(S-1-5-[0-9-]+|LA)\)$/);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
@@ -141,7 +141,7 @@ describe('openNodalHome makes the folder private', () => {
     _forgetPrivateFoldersForTests();
     openNodalHome({ NODALAI_HOME: dir }, user);
     if (process.platform === 'win32') {
-      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;S-1-5-[0-9-]+\)$/);
+      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;(S-1-5-[0-9-]+|LA)\)$/);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }

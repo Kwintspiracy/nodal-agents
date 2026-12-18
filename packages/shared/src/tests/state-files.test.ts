@@ -310,7 +310,7 @@ function windowsTool(name: string): string {
   return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
 }
 
-/** Owner and access list of `path`, in SDDL, with this account's SID written `<me>`. */
+/** Owner and access list of `path`, in SDDL, with this account written `<me>`. */
 function sddlOf(path: string): string {
   const sid = /"(S-1-[0-9-]+)"\s*$/.exec(
     execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
@@ -322,7 +322,10 @@ function sddlOf(path: string): string {
     ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:SDDL_OF).Sddl'],
     { encoding: 'utf-8', env: { ...process.env, SDDL_OF: path } },
   );
-  return out.trim().split(sid).join('<me>');
+  // SDDL writes some accounts by an alias (the built-in Administrator, RID 500,
+  // is `LA`: the CI Windows runner): `<me>` too.
+  const mine = out.trim().split(sid).join('<me>');
+  return /-500$/.test(sid) ? mine.replace(/;;;LA\)/g, ';;;<me>)') : mine;
 }
 
 /** Make `folder` readable by others, the way a disk that keeps no per-user permissions leaves it. */
