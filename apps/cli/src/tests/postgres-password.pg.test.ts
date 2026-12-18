@@ -129,12 +129,13 @@ async function stopCluster(install: Install): Promise<boolean> {
 }
 
 // Ports drawn by the test kit (`pickFreePort`, `test-ports.ts`): out of the
-// system's ephemeral ranges, so no passing outgoing connection of any program
-// can hold one; never one another test process holds, nor one this file has
-// already been given; never one of the local install's.
+// system's ephemeral ranges, where the ports the system picks itself (an
+// outgoing connection's) come from; never one another live test process has
+// reserved, nor one this file has already been given; never one of the local
+// install's.
 //
-// Released before use, so a program LISTENING in the test range can still take
-// one in between (review of #1251, pass 2). It is answered on its own signal,
+// Released before use, so a program that binds a port of the test range
+// itself can still take one in between (review of #1251, pass 2). It is answered on its own signal,
 // and on nothing else — no general retry that would hide a real failure:
 //   - `up` refuses a port by name ("Port conflict with a process that is not
 //     ours", naming the port) AND that port is still held once what the test

@@ -246,9 +246,9 @@ async function startRealPostgresLocked(): Promise<RealPostgres> {
   // TROIS ESSAIS, chacun sur un port neuf.
   //
   // `pickFreePort` vérifie le port libre puis le relâche : entre ce moment et
-  // le `listen` du postmaster, un programme qui ÉCOUTE dans la plage de test
-  // peut le prendre (ni une connexion sortante, ni un autre processus de test :
-  // voir `test-ports.ts`). L'échec observé sur le runner GitHub Windows
+  // le `listen` du postmaster, un programme qui lie lui-même un port de la
+  // plage de test peut le prendre (pas un port que le système choisit, ni un
+  // port réservé par un autre processus de test : voir `test-ports.ts`). L'échec observé sur le runner GitHub Windows
   // (PR #46), où trois suites ont lâché en même temps, n'est pas expliqué :
   // c'est pourquoi l'erreur finale rapporte chaque essai, son étape et les
   // logs du postmaster — un prochain rouge tranchera sans avoir à

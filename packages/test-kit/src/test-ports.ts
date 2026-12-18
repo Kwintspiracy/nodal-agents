@@ -2,24 +2,26 @@
 //
 // Deux promesses, et ce qui tient chacune :
 //
-// 1. Une connexion SORTANTE de passage, de n'importe quel programme, ne peut
-//    pas prendre ce port. Le système donne à une connexion sortante un port
-//    de sa plage ÉPHÉMÈRE, et de nulle part ailleurs ; on tire donc dans
+// 1. Le port que le système choisit lui-même, pour une connexion sortante ou
+//    un bind sur 0, vient de sa plage ÉPHÉMÈRE ; on tire donc dans
 //    `TEST_PORT_RANGE`, moins les plages éphémères que CE système déclare,
 //    lues et non supposées (Linux `ip_local_port_range`, Windows `netsh … show
 //    dynamicport` pour IPv4 et IPv6, macOS `net.inet.ip.portrange`). Avant,
 //    le port venait d'un bind sur 0, c'est-à-dire du milieu de cette plage :
 //    une connexion sortante pouvait le tenir une seconde, et un test qui
 //    jugeait « tenu par un étranger » le trouvait libre l'instant d'après.
-//    Ce qui reste : un programme qui ÉCOUTE dans la plage de test. Le port est
-//    vérifié libre sur les deux adresses locales (127.0.0.1 et ::1) au tirage.
+//    Ce qui reste : tout programme qui lie lui-même un port de la plage de
+//    test (qu'il écoute ou non) entre le tirage et l'écoute du test. Le port
+//    est vérifié libre sur les deux adresses locales (127.0.0.1 et ::1) au
+//    tirage.
 //
 // 2. Deux processus de test ne reçoivent jamais le même port. Une réservation
 //    par port et par processus, `<port>.<pid>` dans un dossier commun, créée
 //    exclusivement AVANT de regarder celles des autres : de deux processus qui
 //    réservent le même port, le second voit le premier et renonce (s'ils se
-//    croisent, les deux renoncent). Une réservation dont le processus ne tourne
-//    plus ne compte pas. Personne ne retire celle d'un autre : un processus
+//    croisent, les deux renoncent). Une réservation dont le pid ne tourne plus
+//    ne compte pas ; si ce pid a été redonné à un autre processus, elle compte
+//    (le port est alors sauté). Personne ne retire celle d'un autre : un processus
 //    retire les siennes en sortant, et celles d'un processus tué restent sans
 //    effet (quelques octets), plutôt que d'ouvrir une course sur leur retrait.
 //    Dans un même processus (fils d'exécution vitest compris, ils partagent le
