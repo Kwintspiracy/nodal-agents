@@ -27,11 +27,12 @@
 // ## What keeps this honest
 //
 //   1. Where a real cluster is REQUIRED, a failed start is an error, not a
-//      skip: the CI sets `NODAL_REAL_POSTGRES=1` on the Linux jobs that run
-//      the CLI's tests, and there a start that fails turns this module, and
-//      every file importing it, red with the reason the start gave
-//      (`decideClusterProbe`, `cluster-probe.ts`). A regression that breaks
-//      the start cannot hide the proofs behind a skip.
+//      skip: `NODAL_REAL_POSTGRES=1` is set wherever a Linux workflow runs
+//      the CLI's test files (ci.yml, its unit-test step; qa.yml, its
+//      per-package coverage step), and there a start that fails turns this
+//      module, and every file importing it, red with the reason the start
+//      gave (`decideClusterProbe`, `cluster-probe.ts`). A regression that
+//      breaks the start cannot hide the proofs behind a skip.
 //   2. The SETTINGS are proven unconditionally and everywhere, by
 //      `pg-logging.test.ts` — nothing there skips.
 //   3. Elsewhere the skip announces itself, with the reason the start

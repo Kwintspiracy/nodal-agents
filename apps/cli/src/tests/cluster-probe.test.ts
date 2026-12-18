@@ -47,7 +47,7 @@ function shape(outcome: ClusterProbeOutcome<FakeCluster>) {
   return 'handle' in outcome ? { handle: outcome.handle.state } : outcome;
 }
 
-describe('the real-cluster probe never loses the cluster it started @cap:installer-et-demarrer/moteur', () => {
+describe('the real-cluster probe never loses the cluster it started', () => {
   it('a start that succeeds: the cluster is handed over, running and registered', async () => {
     const m = machine();
     const outcome = await probeCluster(m.deps, '/tmp/probe');
@@ -97,7 +97,7 @@ describe('the real-cluster probe never loses the cluster it started @cap:install
   });
 });
 
-describe('what a file does with the probe, where a real cluster is required and elsewhere @cap:installer-et-demarrer/moteur', () => {
+describe('what a file does with the probe, where a real cluster is required and elsewhere', () => {
   const started: ClusterProbeOutcome<string> = { handle: 'cluster' };
   const failed: ClusterProbeOutcome<string> = {
     reason: 'Postgres init+start failed: the postmaster exited during startup',

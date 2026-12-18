@@ -9,8 +9,9 @@
 //     cannot be stopped is not an answer about the machine: it throws, naming
 //     its folder.
 //   - `decideClusterProbe`: what a file does with the answer. Where a real
-//     cluster is REQUIRED (`NODAL_REAL_POSTGRES=1`, set by the CI on the
-//     machines that start one), a failed start is an error, with the reason
+//     cluster is REQUIRED (`NODAL_REAL_POSTGRES=1`, set wherever a Linux
+//     workflow runs the CLI's test files: ci.yml's unit-test step, qa.yml's
+//     per-package coverage step), a failed start is an error, with the reason
 //     the start gave: a regression that breaks the start turns the run red
 //     instead of skipping the proof. Elsewhere a failed start is a skip, with
 //     that reason in it (CI Windows today, #1260; a contributor's machine).
