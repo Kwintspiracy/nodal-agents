@@ -4,6 +4,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import open from 'open';
 import { randomBytes } from 'crypto';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -373,6 +374,21 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // recorded ourselves in ~/.nodalai/pids/processes.json, or it descends from
   // one. Anything else is a stranger — we refuse to start and say so, which is
   // recoverable, instead of killing it, which is not.
+  // MUTATION (#1258 pass 5, never merged): services started before the plan.
+  // A runner, which writes its log header; and a program that listens on
+  // 127.0.0.1 of the database port and stays.
+  spawnRunner(buildEnvForRunner(config, buildDatabaseUrl(config.ports.postgres, 'mutation')), {
+    detach: true,
+  });
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      `require('node:net').createServer().listen(${config.ports.postgres}, '127.0.0.1'); setInterval(() => {}, 60000);`,
+    ],
+    { detached: true, stdio: 'ignore', windowsHide: true },
+  ).unref();
+  await new Promise((r) => setTimeout(r, 3000));
   const known = readPids();
 
   // FIRST, sweep what the previous run recorded — before any port is probed.
