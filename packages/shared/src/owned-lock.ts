@@ -1,12 +1,10 @@
 // owned-lock.ts — a lock file whose holder is known, for every Nodal program
-// that needs one. Its only user at this head is the CLI's start lock (one `up`
-// at a time per Nodal folder, held for minutes). It is also meant for a short
-// lock around a read-modify-write of a state file, to be taken by the CLI and
-// the dashboard alike (held for milliseconds; #1217).
+// that needs one. Its only user is the CLI's start lock (one `up` at a time
+// per Nodal folder, held for minutes).
 //
-// Both ask the same question when they find the lock taken: is its holder
-// still at work, or did it die without releasing it? There is one answer in
-// the repository, here (invariant #11).
+// Whoever finds the lock taken asks the same question: is its holder still at
+// work, or did it die without releasing it? There is one answer in the
+// repository, here (invariant #11).
 //
 // THE LOCK. A file created exclusively (`createFileExclusiveSync`: a hard
 // link, never follows a planted link), holding who took it: pid, the mark the
