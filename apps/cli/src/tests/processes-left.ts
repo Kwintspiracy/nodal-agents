@@ -110,8 +110,9 @@ export interface StopDeps {
   reread: (pids: number[]) => Promise<Map<number, string>>;
 }
 
-/** What became of the processes read. */
+/** What became of the processes read. One that ended on its own is in neither list. */
 export interface StopResult {
+  /** The processes the signal reached. */
   stopped: number[];
   notStopped: Array<{ pid: number; why: string }>;
 }
@@ -157,8 +158,9 @@ export async function stopConfirmed(
           });
           continue;
         }
-        hold.kill('SIGKILL');
-        result.stopped.push(proc.pid);
+        // `kill` answers false when no signal left: the process ended between
+        // `alive()` and the signal, on its own. Nothing was stopped.
+        if (hold.kill('SIGKILL')) result.stopped.push(proc.pid);
       } catch (err) {
         result.notStopped.push({ pid: proc.pid, why: messageOf(err) });
       }

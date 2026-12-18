@@ -75,24 +75,35 @@ function machine(procs: Record<number, string>) {
   const running = new Map<number, string>(Object.entries(procs).map(([k, v]) => [Number(k), v]));
   const failHold = new Set<number>();
   const failKill = new Set<number>();
+  /** These end on their own between `alive()` and the signal. */
+  const endBeforeSignal = new Set<number>();
+  /** The numbers held right now, and those held when the second reading ran. */
+  const heldNow = new Set<number>();
+  let heldAtReread: number[] | null = null;
   let rereadFails = false;
   /** Between the reading and the hold, `pid` ends and its number goes to a process `identity`. */
   const reuse = (pid: number, identity: string) => running.set(pid, identity);
   const hold = async (pid: number): Promise<ProcessHold> => {
     if (failHold.has(pid)) throw new Error(`OpenProcess error 5 on ${pid}`);
     const heldIdentity = running.get(pid);
+    heldNow.add(pid);
     return {
       alive: () => heldIdentity !== undefined && running.get(pid) === heldIdentity,
       kill: () => {
         if (failKill.has(pid)) throw new Error(`TerminateProcess failed on ${pid}`);
+        if (endBeforeSignal.has(pid)) {
+          running.delete(pid); // it ended on its own: no signal left
+          return false;
+        }
         running.delete(pid);
         return true;
       },
-      release: () => undefined,
+      release: () => heldNow.delete(pid),
     };
   };
   const reread = async (pids: number[]) => {
     if (rereadFails) throw new Error('Get-CimInstance timed out after 6000 ms');
+    heldAtReread = [...heldNow].sort((a, b) => a - b);
     return new Map(
       pids.filter((p) => running.has(p)).map((p) => [p, running.get(p) as string] as const),
     );
@@ -103,6 +114,9 @@ function machine(procs: Record<number, string>) {
     reuse,
     failHold,
     failKill,
+    endBeforeSignal,
+    heldNow,
+    heldAtReread: () => heldAtReread,
     failReread: () => (rereadFails = true),
   };
 }
@@ -178,6 +192,67 @@ describe('the processes a test child left are stopped only through a hold, once 
         ],
       },
       running: [300, 301],
+    });
+  });
+
+  it('the second reading runs while every process read is held, and every hold is released after', async () => {
+    const m = machine({ 300: '1000', 301: '1300' });
+    const result = await stopConfirmed(
+      [
+        { pid: 300, identity: '1000' },
+        { pid: 301, identity: '1300' },
+      ],
+      m.deps,
+    );
+    expect({ result, heldAtReread: m.heldAtReread(), heldAfter: [...m.heldNow] }).toEqual({
+      result: { stopped: [300, 301], notStopped: [] },
+      heldAtReread: [300, 301],
+      heldAfter: [],
+    });
+  });
+
+  it('a process that ends on its own between the check and the signal is not counted as stopped', async () => {
+    const m = machine({ 300: '1000', 301: '1300' });
+    m.endBeforeSignal.add(300);
+    const result = await stopConfirmed(
+      [
+        { pid: 300, identity: '1000' },
+        { pid: 301, identity: '1300' },
+      ],
+      m.deps,
+    );
+    expect({ result, running: [...m.running] }).toEqual({
+      result: { stopped: [301], notStopped: [] },
+      running: [],
+    });
+  });
+
+  it('one number missing from a second reading that succeeded: that one said, the others stopped', async () => {
+    const m = machine({ 300: '1000', 301: '1300', 302: '1400' });
+    // 301 still runs (held) but the second reading does not list it.
+    const reread = m.deps.reread;
+    const deps = {
+      hold: m.deps.hold,
+      reread: async (pids: number[]) => {
+        const now = await reread(pids);
+        now.delete(301);
+        return now;
+      },
+    };
+    const result = await stopConfirmed(
+      [
+        { pid: 300, identity: '1000' },
+        { pid: 301, identity: '1300' },
+        { pid: 302, identity: '1400' },
+      ],
+      deps,
+    );
+    expect({ result, running: [...m.running] }).toEqual({
+      result: {
+        stopped: [300, 302],
+        notStopped: [{ pid: 301, why: 'not found when read again' }],
+      },
+      running: [[301, '1300']],
     });
   });
 });
