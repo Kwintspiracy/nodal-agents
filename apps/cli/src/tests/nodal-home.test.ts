@@ -124,6 +124,7 @@ describe('the CLI entry point refuses a bad NODALAI_HOME @cap:installer-et-demar
       env: { ...process.env, USERPROFILE: user, HOME: user, ...env },
       encoding: 'utf8',
       timeout: 60_000,
+      windowsHide: true,
     });
     return { status: r.status, stderr: r.stderr };
   }

@@ -229,6 +229,7 @@ describe('event 2: a save cut short @cap:installer-et-demarrer/moteur', () => {
     const child = spawn(process.execPath, ['--import', 'tsx', script], {
       cwd: cliDir,
       stdio: 'ignore',
+      windowsHide: true,
     });
     const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
     const deadline = Date.now() + 60_000;
