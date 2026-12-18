@@ -269,7 +269,7 @@ const SHELL_FOLDERS: Array<[string, string]> = WIN
       ['an undefined %NAME%', 'a%NODAL_PROBE_UNDEFINED%b'],
       ['exclamation', 'a!PATH!b'],
       ['caret', 'a^b'],
-      ['a command after &', `a&mkdir ${WITNESS}&b`],
+      ['a name the shell would interpret (1)', `a&mkdir ${WITNESS}&b`],
     ]
   : [
       ['space, &, parentheses, non-ASCII', 'a b&c(d) é字'],
@@ -277,10 +277,19 @@ const SHELL_FOLDERS: Array<[string, string]> = WIN
       ['double quote', 'a"b'],
       ['backslash', 'a\\b'],
       ['single quote', "a'b"],
-      ['a command in $()', `a$(touch ${WITNESS})b`],
-      ['a command in backticks', `a\`touch ${WITNESS}\`b`],
-      ['a command after ;', `a;touch ${WITNESS};b`],
+      ['a name the shell would interpret (1)', `a$(touch ${WITNESS})b`],
+      ['a name the shell would interpret (2)', `a\`touch ${WITNESS}\`b`],
+      ['a name the shell would interpret (3)', `a;touch ${WITNESS};b`],
     ];
+
+/**
+ * A line for the public log: the folder's own name is replaced by `<folder>`,
+ * so a name the shell would interpret is never written out (#1279 wording).
+ */
+function neutral(line: string, folder: string): string {
+  const escaped = JSON.stringify(folder).slice(1, -1);
+  return line.split(folder).join('<folder>').split(escaped).join('<folder>');
+}
 
 /** Every file or folder named like the witness under `root`, and in the working folder. */
 function witnesses(root: string): string[] {
@@ -313,8 +322,8 @@ describe.runIf(want('a2') && !ROOT)(
           const failed = await initCluster(b.initdb, data);
           if (failed !== null) {
             const line = `a2, ${name}, ${placement}: ${failed}; witnesses ${JSON.stringify(witnesses(base))}`;
-            results.push(line);
-            say(line);
+            results.push(neutral(line, folder));
+            say(neutral(line, folder));
             continue;
           }
           clusters.push({ pgCtl: b.pgCtl, data });
@@ -336,8 +345,13 @@ describe.runIf(want('a2') && !ROOT)(
             `carried ${String(samePath(read, data))} (${JSON.stringify(read)}), ` +
             `log in the working folder ${String(/ready to accept connections/.test(tail(log, 20_000)))}, ` +
             `witnesses ${JSON.stringify(witnesses(base))}`;
-          results.push(line);
-          say(start.exitCode === 0 ? line : `${line}; log ${JSON.stringify(tail(log, 600))}`);
+          results.push(neutral(line, folder));
+          say(
+            neutral(
+              start.exitCode === 0 ? line : `${line}; log ${JSON.stringify(tail(log, 600))}`,
+              folder,
+            ),
+          );
         }
       }
       // A measurement, one line per case above.
@@ -899,8 +913,8 @@ describe.runIf(want('a3') && !ROOT)(
           const failed = await initCluster(b.initdb, data);
           if (failed !== null) {
             const line = `a3, ${name}, ${placement}: ${failed}; witnesses ${JSON.stringify(witnesses(base))}`;
-            results.push(line);
-            say(line);
+            results.push(neutral(line, folder));
+            say(neutral(line, folder));
             continue;
           }
           // Then the installation is copied AFTER creation into the odd folder.
@@ -921,8 +935,8 @@ describe.runIf(want('a3') && !ROOT)(
             `log ready ${String(/ready to accept connections/.test(text))}, ` +
             `pg_ctl saw it ready ${String(/server started/.test(text))}, ` +
             `witnesses ${JSON.stringify(witnesses(base))}`;
-          results.push(line);
-          say(ok ? line : `${line}; log ${JSON.stringify(tail(log, 800))}`);
+          results.push(neutral(line, folder));
+          say(neutral(ok ? line : `${line}; log ${JSON.stringify(tail(log, 800))}`, folder));
         }
       }
       // A measurement, one line per case above.
