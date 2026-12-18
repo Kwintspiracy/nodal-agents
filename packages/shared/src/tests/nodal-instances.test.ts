@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
+  privateFileFault,
   privateFolderFault,
 } from '../private-folder';
 import {
@@ -474,13 +475,18 @@ describe('a change of permissions that does not finish says what it was changing
     // Really half done: the folder is private, the config is not yet.
     if (process.platform === 'win32') {
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+      expect(privateFileFault(folderSddl(config), currentSid())).not.toBeNull();
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
       expect(statSync(config).mode & 0o777).toBe(0o644);
     }
-    // The next opening sets what is missing.
+    // Once the write goes through, the next opening sets what is missing.
     openNodalHome({ NODALAI_HOME: dir }, user);
-    if (process.platform !== 'win32') expect(statSync(config).mode & 0o777).toBe(0o600);
+    if (process.platform === 'win32') {
+      expect(privateFileFault(folderSddl(config), currentSid())).toBeNull();
+    } else {
+      expect(statSync(config).mode & 0o777).toBe(0o600);
+    }
   });
 
   it('a write that leaves a path as it was: the reading after names it, with what was being changed', () => {
@@ -493,7 +499,7 @@ describe('a change of permissions that does not finish says what it was changing
   });
 
   it.skipIf(process.platform !== 'win32')(
-    'a write cut at its bound: it says it could not finish setting, never that it could not check',
+    'Windows: a write cut at its bound: it says it could not finish setting, never that it could not check',
     () => {
       const { dir, config } = wideHome();
       const err = refusalWith('hang', dir);
