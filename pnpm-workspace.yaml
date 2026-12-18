@@ -34,7 +34,7 @@ overrides:
 # fichier ajouté par le patch ; la porte qui empêche le retour est
 # scripts/lib/next-trace-scope.mjs.
 patchedDependencies:
-  next@16.3.0: patches/next@16.3.0.patch
+  next@16.5.3: patches/next@16.5.3.patch
 allowBuilds:
   '@embedded-postgres/windows-x64': true
   '@embedded-postgres/linux-x64': true

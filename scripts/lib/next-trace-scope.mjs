@@ -11,7 +11,7 @@
 // entier. Son garde « hors de la base » ne regarde que les chemins relatifs qui
 // commencent par `..` ; entre deux lecteurs Windows, `path.relative` rend un
 // chemin ABSOLU, et le garde ne le voit pas. Le correctif est dans
-// patches/next@16.3.0.patch ; cette porte est ce qui empêche le défaut de
+// patches/next@16.5.3.patch ; cette porte est ce qui empêche le défaut de
 // revenir sans bruit, par ce chemin-là ou par un autre.
 //
 // Elle lit les manifestes `.nft.json` du build — la liste des fichiers que

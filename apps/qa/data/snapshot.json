@@ -1,11 +1,11 @@
 {
-  "genereLe": "2026-11-27T12:50:27.868Z",
-  "tableauLe": "2026-11-27T12:50:27.868Z",
+  "genereLe": "2026-12-17T10:24:19.962Z",
+  "tableauLe": "2026-12-17T10:24:19.962Z",
   "execution": {
-    "id": "45997297445",
-    "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/45997297445"
+    "id": "50024229372",
+    "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/50024229372"
   },
-  "commit": "0a400798",
+  "commit": "e2a4886c",
   "branche": "main",
   "paquets": [
     {
@@ -836,11 +836,11 @@
         "casE2e": 316
       },
       "couverture": {
-        "instructions": 74.45,
+        "instructions": 74.44,
         "branches": 68.22,
         "fonctions": 71.81,
-        "lignes": 76.33,
-        "lignesCouvertes": 11971,
+        "lignes": 76.32,
+        "lignesCouvertes": 11970,
         "lignesTotal": 15682,
         "fichiersMesures": 406
       },
@@ -883,15 +883,15 @@
     "paquetsMesures": 36,
     "paquetsExclus": 0,
     "paquetsSansMesure": 2,
-    "lignesCouvertes": 42958,
+    "lignesCouvertes": 42957,
     "lignesTotal": 51462,
-    "couvertureLignes": 83.48,
+    "couvertureLignes": 83.47,
     "capacites": 24,
-    "capacitesVerifiees": 23,
+    "capacitesVerifiees": 22,
     "capacitesSansMoteur": 0,
     "capacitesSansPreuve": 0,
     "testsEnMemoire": 17366,
-    "testsInstables": 21,
+    "testsInstables": 9,
     "testsCasses": 23
   },
   "capacites": {
@@ -960,6 +960,34 @@
               "niveau": "ecran",
               "origine": "apps/web/tests/e2e/smoke.spec.ts",
               "titre": "settings pages render without runtime errors @cap:installer-et-demarrer/ecran les routes à paramètre rendent, atteintes par les liens de l’app",
+              "sort": "vert"
+            },
+            {
+              "capacite": "installer-et-demarrer",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran ne demande plus de langue, et ne range aucune langue préférée",
+              "sort": "vert"
+            },
+            {
+              "capacite": "installer-et-demarrer",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran autant de questions que de mémoires, numérotées 1 à N, et le compte dit en toutes lettres",
+              "sort": "vert"
+            },
+            {
+              "capacite": "installer-et-demarrer",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran chaque réponse tombe dans la mémoire de SA question",
+              "sort": "vert"
+            },
+            {
+              "capacite": "installer-et-demarrer",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran la dernière réponse, celle de l’autonomie, est celle de la question d’autonomie",
               "sort": "vert"
             },
             {
@@ -1247,34 +1275,6 @@
               "niveau": "ecran",
               "origine": "apps/web/src/components/__tests__/Sidebar.test.tsx",
               "titre": "toutes les lignes du panneau ont la MÊME forme @cap:installer-et-demarrer/ecran coupe un nom long au lieu d’élargir le panneau",
-              "sort": "vert"
-            },
-            {
-              "capacite": "installer-et-demarrer",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran ne demande plus de langue, et ne range aucune langue préférée",
-              "sort": "vert"
-            },
-            {
-              "capacite": "installer-et-demarrer",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran autant de questions que de mémoires, numérotées 1 à N, et le compte dit en toutes lettres",
-              "sort": "vert"
-            },
-            {
-              "capacite": "installer-et-demarrer",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran chaque réponse tombe dans la mémoire de SA question",
-              "sort": "vert"
-            },
-            {
-              "capacite": "installer-et-demarrer",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-              "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran la dernière réponse, celle de l’autonomie, est celle de la question d’autonomie",
               "sort": "vert"
             },
             {
@@ -3823,6 +3823,34 @@
           {
             "capacite": "installer-et-demarrer",
             "niveau": "ecran",
+            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran ne demande plus de langue, et ne range aucune langue préférée",
+            "sort": "vert"
+          },
+          {
+            "capacite": "installer-et-demarrer",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran autant de questions que de mémoires, numérotées 1 à N, et le compte dit en toutes lettres",
+            "sort": "vert"
+          },
+          {
+            "capacite": "installer-et-demarrer",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran chaque réponse tombe dans la mémoire de SA question",
+            "sort": "vert"
+          },
+          {
+            "capacite": "installer-et-demarrer",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
+            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran la dernière réponse, celle de l’autonomie, est celle de la question d’autonomie",
+            "sort": "vert"
+          },
+          {
+            "capacite": "installer-et-demarrer",
+            "niveau": "ecran",
             "origine": "apps/web/src/components/__tests__/Sidebar.test.tsx",
             "titre": "le rail porte cinq destinations @cap:installer-et-demarrer/ecran rend Work, Agents, Scheduled, Approvals, Settings, puis Runs et Help",
             "sort": "vert"
@@ -4105,34 +4133,6 @@
             "niveau": "ecran",
             "origine": "apps/web/src/components/__tests__/Sidebar.test.tsx",
             "titre": "toutes les lignes du panneau ont la MÊME forme @cap:installer-et-demarrer/ecran coupe un nom long au lieu d’élargir le panneau",
-            "sort": "vert"
-          },
-          {
-            "capacite": "installer-et-demarrer",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran ne demande plus de langue, et ne range aucune langue préférée",
-            "sort": "vert"
-          },
-          {
-            "capacite": "installer-et-demarrer",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran autant de questions que de mémoires, numérotées 1 à N, et le compte dit en toutes lettres",
-            "sort": "vert"
-          },
-          {
-            "capacite": "installer-et-demarrer",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran chaque réponse tombe dans la mémoire de SA question",
-            "sort": "vert"
-          },
-          {
-            "capacite": "installer-et-demarrer",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/__tests__/onboarding-interview.test.ts",
-            "titre": "l’entretien d’accueil @cap:installer-et-demarrer/ecran la dernière réponse, celle de l’autonomie, est celle de la question d’autonomie",
             "sort": "vert"
           },
           {
@@ -21790,48 +21790,6 @@
             {
               "capacite": "suivre-execution",
               "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran listens to THIS conversation's events, through the web proxy",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.requested puts the card on screen at once, with no poll having run",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.resolved takes the card away once the rows say so",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a job.finished, a job.failed or a resync re-reads the thread; ready does not",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a replayed burst is read once, not once per event",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran leaving the conversation closes its stream",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
               "origine": "apps/web/src/app/(dashboard)/code/__tests__/CodeProcessDetail.files.test.tsx",
               "titre": "CodeProcessDetail — la section Files @cap:suivre-execution/ecran nomme chaque fichier, son geste et son churn",
               "sort": "vert"
@@ -22091,6 +22049,48 @@
             {
               "capacite": "suivre-execution",
               "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran listens to THIS conversation's events, through the web proxy",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.requested puts the card on screen at once, with no poll having run",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.resolved takes the card away once the rows say so",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a job.finished, a job.failed or a resync re-reads the thread; ready does not",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a replayed burst is read once, not once per event",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+              "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran leaving the conversation closes its stream",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
               "origine": "apps/web/src/app/(dashboard)/logs/__tests__/RunRow.test.tsx",
               "titre": "RunRow — la ligne repliée @cap:suivre-execution/ecran porte les sept éléments du run, et rien de ses appels",
               "sort": "vert"
@@ -22170,6 +22170,13 @@
               "niveau": "ecran",
               "origine": "apps/web/src/app/(dashboard)/logs/__tests__/page-title.test.tsx",
               "titre": "la page de /logs porte le nom de sa case @cap:suivre-execution/ecran s’appelle encore « Runs » quand la lecture ÉCHOUE",
+              "sort": "vert"
+            },
+            {
+              "capacite": "suivre-execution",
+              "niveau": "ecran",
+              "origine": "apps/web/src/app/(dashboard)/scheduled/__tests__/scheduled-run-redirect.test.tsx",
+              "titre": "/scheduled/<id> @cap:suivre-execution/ecran redirige vers /runs/<id>, qui range le run dans SA section",
               "sort": "vert"
             },
             {
@@ -22667,13 +22674,6 @@
               "niveau": "ecran",
               "origine": "apps/web/src/app/(dashboard)/settings/__tests__/RunBudgetSection.test.tsx",
               "titre": "Run budget, à l’écran @cap:suivre-execution/ecran un tiers voit les plafonds sans pouvoir les changer",
-              "sort": "vert"
-            },
-            {
-              "capacite": "suivre-execution",
-              "niveau": "ecran",
-              "origine": "apps/web/src/app/(dashboard)/scheduled/__tests__/scheduled-run-redirect.test.tsx",
-              "titre": "/scheduled/<id> @cap:suivre-execution/ecran redirige vers /runs/<id>, qui range le run dans SA section",
               "sort": "vert"
             },
             {
@@ -27315,48 +27315,6 @@
           {
             "capacite": "suivre-execution",
             "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran listens to THIS conversation's events, through the web proxy",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.requested puts the card on screen at once, with no poll having run",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.resolved takes the card away once the rows say so",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a job.finished, a job.failed or a resync re-reads the thread; ready does not",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a replayed burst is read once, not once per event",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
-            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran leaving the conversation closes its stream",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
             "origine": "apps/web/src/app/(dashboard)/code/__tests__/CodeProcessDetail.files.test.tsx",
             "titre": "CodeProcessDetail — la section Files @cap:suivre-execution/ecran nomme chaque fichier, son geste et son churn",
             "sort": "vert"
@@ -27616,6 +27574,48 @@
           {
             "capacite": "suivre-execution",
             "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran listens to THIS conversation's events, through the web proxy",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.requested puts the card on screen at once, with no poll having run",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran an approval.resolved takes the card away once the rows say so",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a job.finished, a job.failed or a resync re-reads the thread; ready does not",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran a replayed burst is read once, not once per event",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/chat/__tests__/ConversationEvents.test.tsx",
+            "titre": "the conversation follows the push stream (#944) @cap:suivre-execution/ecran leaving the conversation closes its stream",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
             "origine": "apps/web/src/app/(dashboard)/logs/__tests__/RunRow.test.tsx",
             "titre": "RunRow — la ligne repliée @cap:suivre-execution/ecran porte les sept éléments du run, et rien de ses appels",
             "sort": "vert"
@@ -27695,6 +27695,13 @@
             "niveau": "ecran",
             "origine": "apps/web/src/app/(dashboard)/logs/__tests__/page-title.test.tsx",
             "titre": "la page de /logs porte le nom de sa case @cap:suivre-execution/ecran s’appelle encore « Runs » quand la lecture ÉCHOUE",
+            "sort": "vert"
+          },
+          {
+            "capacite": "suivre-execution",
+            "niveau": "ecran",
+            "origine": "apps/web/src/app/(dashboard)/scheduled/__tests__/scheduled-run-redirect.test.tsx",
+            "titre": "/scheduled/<id> @cap:suivre-execution/ecran redirige vers /runs/<id>, qui range le run dans SA section",
             "sort": "vert"
           },
           {
@@ -28192,13 +28199,6 @@
             "niveau": "ecran",
             "origine": "apps/web/src/app/(dashboard)/settings/__tests__/RunBudgetSection.test.tsx",
             "titre": "Run budget, à l’écran @cap:suivre-execution/ecran un tiers voit les plafonds sans pouvoir les changer",
-            "sort": "vert"
-          },
-          {
-            "capacite": "suivre-execution",
-            "niveau": "ecran",
-            "origine": "apps/web/src/app/(dashboard)/scheduled/__tests__/scheduled-run-redirect.test.tsx",
-            "titre": "/scheduled/<id> @cap:suivre-execution/ecran redirige vers /runs/<id>, qui range le run dans SA section",
             "sort": "vert"
           },
           {
@@ -44871,7 +44871,7 @@
         "exigee": true,
         "nonDit": [],
         "ecran": {
-          "etat": "passee",
+          "etat": "instable",
           "preuves": [
             {
               "capacite": "connecter-un-service",
@@ -44913,7 +44913,7 @@
               "niveau": "ecran",
               "origine": "apps/web/tests/e2e/oauth-flow.spec.ts",
               "titre": "Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
-              "sort": "vert"
+              "sort": "instable"
             },
             {
               "capacite": "connecter-un-service",
@@ -45818,7 +45818,7 @@
             }
           ]
         },
-        "phrase": "screen passed · engine passed",
+        "phrase": "screen flaky · engine passed",
         "preuves": [
           {
             "capacite": "connecter-un-service",
@@ -45860,7 +45860,7 @@
             "niveau": "ecran",
             "origine": "apps/web/tests/e2e/oauth-flow.spec.ts",
             "titre": "Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
-            "sort": "vert"
+            "sort": "instable"
           },
           {
             "capacite": "connecter-un-service",
@@ -51846,27 +51846,6 @@
             {
               "capacite": "approuver-une-action",
               "niveau": "moteur",
-              "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
-              "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur un appui, ✏️, une réponse tapée, Send : la demande est tranchée et aucun job ne naît",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "moteur",
-              "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
-              "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une réponse à un AUTRE message reste un message : un tour de conversation",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "moteur",
-              "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
-              "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une valeur refusée est dite dans la conversation, et rien n’est pris",
-              "sort": "vert"
-            },
-            {
-              "capacite": "approuver-une-action",
-              "niveau": "moteur",
               "origine": "apps/runner/src/tests/routes/approve.test.ts",
               "titre": "POST /api/approve — la question d’un serveur MCP (0145) @cap:approuver-une-action/moteur transporte le formulaire jusqu’à la ligne, sans relancer le job",
               "sort": "vert"
@@ -51883,6 +51862,27 @@
               "niveau": "moteur",
               "origine": "apps/runner/src/tests/routes/approve.test.ts",
               "titre": "POST /api/approve — la question d’un serveur MCP (0145) @cap:approuver-une-action/moteur envoyer sans contenu : 400 content_required",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "moteur",
+              "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
+              "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur un appui, ✏️, une réponse tapée, Send : la demande est tranchée et aucun job ne naît",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "moteur",
+              "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
+              "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une réponse à un AUTRE message reste un message : un tour de conversation",
+              "sort": "vert"
+            },
+            {
+              "capacite": "approuver-une-action",
+              "niveau": "moteur",
+              "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
+              "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une valeur refusée est dite dans la conversation, et rien n’est pris",
               "sort": "vert"
             },
             {
@@ -55014,27 +55014,6 @@
           {
             "capacite": "approuver-une-action",
             "niveau": "moteur",
-            "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
-            "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur un appui, ✏️, une réponse tapée, Send : la demande est tranchée et aucun job ne naît",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "moteur",
-            "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
-            "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une réponse à un AUTRE message reste un message : un tour de conversation",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "moteur",
-            "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
-            "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une valeur refusée est dite dans la conversation, et rien n’est pris",
-            "sort": "vert"
-          },
-          {
-            "capacite": "approuver-une-action",
-            "niveau": "moteur",
             "origine": "apps/runner/src/tests/routes/approve.test.ts",
             "titre": "POST /api/approve — la question d’un serveur MCP (0145) @cap:approuver-une-action/moteur transporte le formulaire jusqu’à la ligne, sans relancer le job",
             "sort": "vert"
@@ -55051,6 +55030,27 @@
             "niveau": "moteur",
             "origine": "apps/runner/src/tests/routes/approve.test.ts",
             "titre": "POST /api/approve — la question d’un serveur MCP (0145) @cap:approuver-une-action/moteur envoyer sans contenu : 400 content_required",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "moteur",
+            "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
+            "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur un appui, ✏️, une réponse tapée, Send : la demande est tranchée et aucun job ne naît",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "moteur",
+            "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
+            "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une réponse à un AUTRE message reste un message : un tour de conversation",
+            "sort": "vert"
+          },
+          {
+            "capacite": "approuver-une-action",
+            "niveau": "moteur",
+            "origine": "apps/runner/src/tests/telegram/elicitation-poller.test.ts",
+            "titre": "la question d’un serveur MCP remplie depuis Telegram @cap:approuver-une-action/moteur une valeur refusée est dite dans la conversation, et rien n’est pris",
             "sort": "vert"
           },
           {
@@ -94595,7 +94595,7 @@
       "mediane": 2.68
     },
     "joues": 16134,
-    "instables": 21,
+    "instables": 9,
     "casses": 23,
     "pires": [
       {
@@ -94617,26 +94617,6 @@
         "fenetre": 10,
         "rouges": 9,
         "verts": 1
-      },
-      {
-        "cle": "apps/web/tests/e2e/agent-recipes.spec.ts::agent recipes @cap:configurer-agent/ecran a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
-        "fichier": "apps/web/tests/e2e/agent-recipes.spec.ts",
-        "titre": "agent recipes @cap:configurer-agent/ecran a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
-        "tours": 85,
-        "echecs": 17,
-        "recents": "vvrrrrrrrrrrrrrrrrvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-11-15T11:28:20.359Z",
-        "rougeDepuis": null,
-        "dernierRougeDepuis": "2026-10-31T10:24:12.385Z",
-        "repareLe": "2026-11-16T11:49:23.870Z",
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/43706092541",
-        "dureeMs": 1341,
-        "verdict": "instable",
-        "tauxEchec": 53.3,
-        "fenetre": 30,
-        "rouges": 16,
-        "verts": 14
       },
       {
         "cle": "apps/web/tests/e2e/connector-scope-disclosure.spec.ts::Connector scope disclosure Google Drive states it reaches the ENTIRE Drive",
@@ -94679,82 +94659,6 @@
         "verts": 11
       },
       {
-        "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
-        "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
-        "titre": "A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
-        "tours": 85,
-        "echecs": 7,
-        "recents": "iiiiirrrrrrrvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-11-09T12:21:25.284Z",
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
-        "dureeMs": 391,
-        "verdict": "instable",
-        "tauxEchec": 28,
-        "fenetre": 25,
-        "rouges": 7,
-        "verts": 18
-      },
-      {
-        "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
-        "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
-        "titre": "B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
-        "tours": 85,
-        "echecs": 7,
-        "recents": "iiiiirrrrrrrvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-11-09T12:21:25.284Z",
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
-        "dureeMs": 3764,
-        "verdict": "instable",
-        "tauxEchec": 28,
-        "fenetre": 25,
-        "rouges": 7,
-        "verts": 18
-      },
-      {
-        "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
-        "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
-        "titre": "C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
-        "tours": 90,
-        "echecs": 7,
-        "recents": "iiiiirrrrrrrvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-11-09T12:21:25.284Z",
-        "rougeDepuis": null,
-        "dureeMs": 991,
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
-        "verdict": "instable",
-        "tauxEchec": 28,
-        "fenetre": 25,
-        "rouges": 7,
-        "verts": 18
-      },
-      {
-        "cle": "apps/web/tests/e2e/thread-autoscroll.spec.ts::D — remonter PENDANT qu’un défilement automatique est en vol",
-        "fichier": "apps/web/tests/e2e/thread-autoscroll.spec.ts",
-        "titre": "D — remonter PENDANT qu’un défilement automatique est en vol",
-        "tours": 90,
-        "echecs": 7,
-        "recents": "iiiiirrrrrrrvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-11-09T12:21:25.284Z",
-        "rougeDepuis": null,
-        "dureeMs": 1007,
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/42609438939",
-        "verdict": "instable",
-        "tauxEchec": 28,
-        "fenetre": 25,
-        "rouges": 7,
-        "verts": 18
-      },
-      {
         "cle": "apps/web/tests/e2e/telegram-allowlist.spec.ts::A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke",
         "fichier": "apps/web/tests/e2e/telegram-allowlist.spec.ts",
         "titre": "A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke",
@@ -94772,170 +94676,76 @@
         "verts": 8
       },
       {
+        "cle": "apps/web/tests/e2e/chat-live-reattach.spec.ts::revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
+        "fichier": "apps/web/tests/e2e/chat-live-reattach.spec.ts",
+        "titre": "revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
+        "tours": 82,
+        "echecs": 0,
+        "recents": "vvvvvvvvvvvvvvvvfvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-17T10:24:19.962Z",
+        "dernierEchecLe": null,
+        "rougeDepuis": null,
+        "dernierRougeDepuis": null,
+        "repareLe": null,
+        "dernierRougeExecution": null,
+        "dureeMs": 700,
+        "verdict": "instable",
+        "tauxEchec": 0,
+        "fenetre": 30,
+        "rouges": 0,
+        "verts": 29
+      },
+      {
         "cle": "apps/web/tests/e2e/credentials-reuse.spec.ts::Credential reuse — Drive + Gmail share one Google credential connect Drive via wizard → reuse credential for Gmail via dropdown",
         "fichier": "apps/web/tests/e2e/credentials-reuse.spec.ts",
         "titre": "Credential reuse — Drive + Gmail share one Google credential connect Drive via wizard → reuse credential for Gmail via dropdown",
-        "tours": 90,
+        "tours": 109,
         "echecs": 6,
-        "recents": "rvvvvvvvvfvvvvvvvvvvvvfvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
+        "recents": "vvvfvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "dernierTourLe": "2026-12-17T10:24:19.962Z",
         "dernierEchecLe": "2026-10-28T10:09:51.190Z",
         "rougeDepuis": null,
-        "dureeMs": 5627,
+        "dureeMs": 5684,
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/40665860754",
         "dernierRougeDepuis": "2026-10-28T10:09:51.190Z",
         "repareLe": "2026-10-30T10:32:15.079Z",
         "verdict": "instable",
-        "tauxEchec": 3.3,
-        "fenetre": 30,
-        "rouges": 1,
-        "verts": 27
-      },
-      {
-        "cle": "apps/web/tests/e2e/agent-budget.spec.ts::Agent budget @cap:voir-le-cout/ecran shows what the agent spent, sets a ceiling, warns, then says the pause",
-        "fichier": "apps/web/tests/e2e/agent-budget.spec.ts",
-        "titre": "Agent budget @cap:voir-le-cout/ecran shows what the agent spent, sets a ceiling, warns, then says the pause",
-        "tours": 64,
-        "echecs": 0,
-        "recents": "vvvvvvvvvvvvfvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": null,
-        "dureeMs": 722,
-        "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
         "rouges": 0,
         "verts": 29
-      },
-      {
-        "cle": "apps/web/tests/e2e/airtable-oauth.spec.ts::Airtable OAuth flow (wizard-driven) connect via wizard → callback → connected status",
-        "fichier": "apps/web/tests/e2e/airtable-oauth.spec.ts",
-        "titre": "Airtable OAuth flow (wizard-driven) connect via wizard → callback → connected status",
-        "tours": 90,
-        "echecs": 5,
-        "recents": "vvvvvvvvvvfvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-09-13T08:45:37.417Z",
-        "rougeDepuis": null,
-        "dureeMs": 2325,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 29
-      },
-      {
-        "cle": "apps/web/tests/e2e/automations-notify-runnow.spec.ts::Scenario A — Garde-fou: Telegram notify warning for bot-less agent shows warning when notify checked + bot-less agent; hides on uncheck",
-        "fichier": "apps/web/tests/e2e/automations-notify-runnow.spec.ts",
-        "titre": "Scenario A — Garde-fou: Telegram notify warning for bot-less agent shows warning when notify checked + bot-less agent; hides on uncheck",
-        "tours": 90,
-        "echecs": 0,
-        "recents": "vvvvvvvvvvvvvvfvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
-        "rougeDepuis": null,
-        "dureeMs": 1243,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 29
-      },
-      {
-        "cle": "apps/web/tests/e2e/chat-live-reattach.spec.ts::revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
-        "fichier": "apps/web/tests/e2e/chat-live-reattach.spec.ts",
-        "titre": "revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
-        "tours": 63,
-        "echecs": 0,
-        "recents": "vvvvvvvvvvvvvvvvvvfvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": null,
-        "dureeMs": 684,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 29
-      },
-      {
-        "cle": "apps/web/tests/e2e/code-verification.spec.ts::Proof commands — la page du projet @cap:verifier-un-livrable/ecran A — configurer puis approuver, hash écrit EN BASE",
-        "fichier": "apps/web/tests/e2e/code-verification.spec.ts",
-        "titre": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran A — configurer puis approuver, hash écrit EN BASE",
-        "tours": 70,
-        "echecs": 0,
-        "recents": "vvfvfffffvvffffvfvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": null,
-        "dureeMs": 855,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 19
       },
       {
         "cle": "apps/web/tests/e2e/notify-channel.spec.ts::Scenario 3 — Agent switch: \"no channel connected\" warning for a channel-less agent warns for a channel-less agent, clears when switching to a connected one",
         "fichier": "apps/web/tests/e2e/notify-channel.spec.ts",
         "titre": "Scenario 3 — Agent switch: \"no channel connected\" warning for a channel-less agent warns for a channel-less agent, clears when switching to a connected one",
-        "tours": 90,
+        "tours": 109,
         "echecs": 0,
-        "recents": "vvvvvvvvvvvvvvvvvvffvvfvfvfvfv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
+        "recents": "fvvfvfvfvfvfvffvvffvfvvvfvvvff",
+        "dernierTourLe": "2026-12-17T10:24:19.962Z",
         "dernierEchecLe": null,
         "rougeDepuis": null,
-        "dureeMs": 1295,
+        "dureeMs": 7765,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
         "rouges": 0,
-        "verts": 24
-      },
-      {
-        "cle": "apps/web/tests/e2e/notion-oauth.spec.ts::Notion OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status (no Refresh button)",
-        "fichier": "apps/web/tests/e2e/notion-oauth.spec.ts",
-        "titre": "Notion OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status (no Refresh button)",
-        "tours": 85,
-        "echecs": 0,
-        "recents": "vvvvvvvvvvvvfvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": null,
-        "dureeMs": 2279,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 29
+        "verts": 16
       },
       {
         "cle": "apps/web/tests/e2e/oauth-flow.spec.ts::Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
         "fichier": "apps/web/tests/e2e/oauth-flow.spec.ts",
         "titre": "Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
-        "tours": 85,
+        "tours": 104,
         "echecs": 3,
-        "recents": "vvvvvvvvvvvvfvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
+        "recents": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvf",
+        "dernierTourLe": "2026-12-17T10:24:19.962Z",
         "dernierEchecLe": "2026-09-15T16:50:11.180Z",
         "rougeDepuis": null,
         "dernierRougeDepuis": "2026-09-14T09:10:31.227Z",
         "repareLe": "2026-09-16T08:14:49.335Z",
         "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/34995269564",
-        "dureeMs": 2305,
+        "dureeMs": 19686,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
@@ -94943,44 +94753,24 @@
         "verts": 29
       },
       {
-        "cle": "apps/web/tests/e2e/run-budget.spec.ts::Run budget @cap:suivre-execution/ecran an agent gets its own wait for the first word, and gives it back",
-        "fichier": "apps/web/tests/e2e/run-budget.spec.ts",
-        "titre": "Run budget @cap:suivre-execution/ecran an agent gets its own wait for the first word, and gives it back",
-        "tours": 64,
-        "echecs": 0,
-        "recents": "vvvvvvvfvvvvvvvvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
+        "cle": "apps/web/tests/e2e/thread-unfold-keeps-scroll.spec.ts::déplier un bloc du fil @cap:parler-a-un-agent/ecran C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
+        "fichier": "apps/web/tests/e2e/thread-unfold-keeps-scroll.spec.ts",
+        "titre": "déplier un bloc du fil @cap:parler-a-un-agent/ecran C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
+        "tours": 93,
+        "echecs": 3,
+        "recents": "vvvfvvvvvvvvvvvvvvvfvvvvvvfvvv",
+        "dernierTourLe": "2026-12-17T10:24:19.962Z",
+        "dernierEchecLe": "2026-09-19T08:26:53.733Z",
         "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": null,
-        "dureeMs": 728,
+        "dernierRougeDepuis": "2026-09-18T20:38:47.430Z",
+        "repareLe": "2026-09-20T08:57:57.372Z",
+        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/35430921122",
+        "dureeMs": 447,
         "verdict": "instable",
         "tauxEchec": 0,
         "fenetre": 30,
         "rouges": 0,
-        "verts": 29
-      },
-      {
-        "cle": "apps/web/tests/e2e/smoke.spec.ts::agent → task → job flow @cap:creer-agent/ecran @cap:parler-a-un-agent/ecran creates an agent, sends a task, and shows the job in the list",
-        "fichier": "apps/web/tests/e2e/smoke.spec.ts",
-        "titre": "agent → task → job flow @cap:creer-agent/ecran @cap:parler-a-un-agent/ecran creates an agent, sends a task, and shows the job in the list",
-        "tours": 85,
-        "echecs": 0,
-        "recents": "vvfvfffvfvvvvffvvvvvvvvvvvvvvv",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": null,
-        "rougeDepuis": null,
-        "dernierRougeDepuis": null,
-        "repareLe": null,
-        "dernierRougeExecution": null,
-        "dureeMs": 1681,
-        "verdict": "instable",
-        "tauxEchec": 0,
-        "fenetre": 30,
-        "rouges": 0,
-        "verts": 23
+        "verts": 27
       }
     ],
     "regressions": [
@@ -95231,18 +95021,18 @@
         "cle": "apps/web/tests/e2e/notify-channel.spec.ts::Scenario 1 — Schedule form: Notify via lists only the agent's real active channels create with explicit Telegram channel, persists across reload + edit",
         "fichier": "apps/web/tests/e2e/notify-channel.spec.ts",
         "titre": "Scenario 1 — Schedule form: Notify via lists only the agent's real active channels create with explicit Telegram channel, persists across reload + edit",
-        "tours": 90,
-        "echecs": 5,
-        "recents": "iiiiiiiiiiiiiiiiiirriiiirirrii",
-        "dernierTourLe": "2026-11-27T12:50:27.868Z",
-        "dernierEchecLe": "2026-11-25T13:28:39.504Z",
+        "tours": 109,
+        "echecs": 15,
+        "recents": "riiiirirriiriiiirirrirrrririir",
+        "dernierTourLe": "2026-12-17T10:24:19.962Z",
+        "dernierEchecLe": "2026-12-17T10:24:19.962Z",
         "rougeDepuis": null,
-        "dureeMs": 1849,
-        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/45617996699",
+        "dureeMs": 8839,
+        "dernierRougeExecution": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/50024229372",
         "verdict": "cassé",
         "tauxEchec": 100,
-        "fenetre": 5,
-        "rouges": 5,
+        "fenetre": 14,
+        "rouges": 14,
         "verts": 0
       },
       {
@@ -95650,8 +95440,8 @@
     ],
     "dernierRun": {
       "run": {
-        "startedAt": "2026-11-27T12:46:23.030Z",
-        "gitSha": "0a400798",
+        "startedAt": "2026-12-17T10:18:02.716Z",
+        "gitSha": "e2a4886c",
         "sections": [
           {
             "sectionId": "architecture",
@@ -95728,7 +95518,7 @@
                 "detail": []
               }
             ],
-            "durationMs": 1687
+            "durationMs": 1742
           },
           {
             "sectionId": "gate",
@@ -95786,7 +95576,7 @@
                 "direction": "exact"
               }
             ],
-            "durationMs": 20
+            "durationMs": 26
           },
           {
             "sectionId": "trust-boundary",
@@ -96397,97 +96187,97 @@
     "runs": 21,
     "serie": [
       {
-        "le": "2026-11-15T06:24:19Z",
-        "valeur": 43.1
+        "le": "2026-11-27T23:21:41Z",
+        "valeur": 11.7
       },
       {
-        "le": "2026-11-15T06:44:40Z",
-        "valeur": 7.9
+        "le": "2026-11-27T23:27:31Z",
+        "valeur": 13.4
       },
       {
-        "le": "2026-11-15T08:08:13Z",
-        "valeur": 7.7
+        "le": "2026-11-27T23:27:55Z",
+        "valeur": 15.3
       },
       {
-        "le": "2026-11-15T09:15:40Z",
-        "valeur": 8.1
-      },
-      {
-        "le": "2026-11-15T09:52:58Z",
-        "valeur": 47.6
-      },
-      {
-        "le": "2026-11-15T10:52:39Z",
-        "valeur": 8.6
-      },
-      {
-        "le": "2026-11-15T11:06:45Z",
-        "valeur": 18.7
-      },
-      {
-        "le": "2026-11-15T11:19:51Z",
-        "valeur": 26.9
-      },
-      {
-        "le": "2026-11-15T11:41:52Z",
-        "valeur": 23.9
-      },
-      {
-        "le": "2026-11-15T12:28:23Z",
-        "valeur": 30.1
-      },
-      {
-        "le": "2026-11-15T13:31:51Z",
+        "le": "2026-11-28T00:04:26Z",
         "valeur": 8.4
       },
       {
-        "le": "2026-11-15T13:32:42Z",
-        "valeur": 14
+        "le": "2026-11-28T00:04:44Z",
+        "valeur": 13.5
       },
       {
-        "le": "2026-11-15T14:15:29Z",
-        "valeur": 26.2
+        "le": "2026-11-28T00:17:44Z",
+        "valeur": 8.1
       },
       {
-        "le": "2026-11-15T15:03:08Z",
-        "valeur": 29.4
+        "le": "2026-11-28T00:32:53Z",
+        "valeur": 9.9
       },
       {
-        "le": "2026-11-16T00:09:49Z",
-        "valeur": 10.4
+        "le": "2026-11-28T01:05:54Z",
+        "valeur": 8.4
       },
       {
-        "le": "2026-11-16T00:23:06Z",
-        "valeur": 7.9
+        "le": "2026-11-28T01:07:16Z",
+        "valeur": 9.7
       },
       {
-        "le": "2026-11-16T00:33:14Z",
-        "valeur": 10.3
-      },
-      {
-        "le": "2026-11-16T07:10:14Z",
+        "le": "2026-11-28T01:23:52Z",
         "valeur": 7.5
       },
       {
-        "le": "2026-11-16T07:25:17Z",
+        "le": "2026-11-28T01:49:01Z",
+        "valeur": 7.1
+      },
+      {
+        "le": "2026-11-28T01:52:11Z",
+        "valeur": 9
+      },
+      {
+        "le": "2026-11-28T02:33:48Z",
         "valeur": 7.4
       },
       {
-        "le": "2026-11-16T08:23:54Z",
-        "valeur": 114.6
+        "le": "2026-11-28T02:40:44Z",
+        "valeur": 7.9
       },
       {
-        "le": "2026-11-27T10:50:35Z",
-        "valeur": 11
+        "le": "2026-11-28T02:43:06Z",
+        "valeur": 9.7
+      },
+      {
+        "le": "2026-11-28T02:47:05Z",
+        "valeur": 10.2
+      },
+      {
+        "le": "2026-11-28T02:49:58Z",
+        "valeur": 13
+      },
+      {
+        "le": "2026-11-28T03:09:38Z",
+        "valeur": 11.1
+      },
+      {
+        "le": "2026-11-28T03:14:35Z",
+        "valeur": 8.4
+      },
+      {
+        "le": "2026-11-28T04:22:58Z",
+        "valeur": 10.6
+      },
+      {
+        "le": "2026-11-28T04:59:04Z",
+        "valeur": 9.7
       }
     ],
-    "mediane": 11,
-    "medianeRecente": 10.7,
-    "dernier": 11,
-    "pire": 114.6,
-    "hausse": -49.8,
-    "deltaMin": -10.6,
-    "tendance": "descend"
+    "mediane": 9.7,
+    "medianeRecente": 9.7,
+    "dernier": 9.7,
+    "pire": 15.3,
+    "hausse": -1,
+    "deltaMin": -0.1,
+    "tendance": "stable"
   },
   "parcours": [
     {
@@ -96503,19 +96293,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1741,
+        "dureeMs": 1765,
         "cas": [
           {
             "titre": "a run is one row, unfolded into its calls @cap:suivre-execution/ecran",
             "titreComplet": "a run is one row, unfolded into its calls @cap:suivre-execution/ecran",
             "sort": "vert",
-            "dureeMs": 1048
+            "dureeMs": 1105
           },
           {
             "titre": "the old Runs page has left the menu and /jobs lands on Activity @cap:suivre-execution/ecran",
             "titreComplet": "the old Runs page has left the menu and /jobs lands on Activity @cap:suivre-execution/ecran",
             "sort": "vert",
-            "dureeMs": 693
+            "dureeMs": 660
           }
         ]
       },
@@ -96534,13 +96324,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 722,
+        "dureeMs": 806,
         "cas": [
           {
             "titre": "shows what the agent spent, sets a ceiling, warns, then says the pause",
             "titreComplet": "Agent budget @cap:voir-le-cout/ecran shows what the agent spent, sets a ceiling, warns, then says the pause",
             "sort": "vert",
-            "dureeMs": 722
+            "dureeMs": 806
           }
         ]
       },
@@ -96559,13 +96349,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1579,
+        "dureeMs": 1638,
         "cas": [
           {
             "titre": "choisir un dossier dans Browse… l’ajoute ; un libellé pris se dit et se corrige",
             "titreComplet": "Dossiers d’un agent @cap:travailler-sur-des-fichiers/ecran choisir un dossier dans Browse… l’ajoute ; un libellé pris se dit et se corrige",
             "sort": "vert",
-            "dureeMs": 1579
+            "dureeMs": 1638
           }
         ]
       },
@@ -96584,19 +96374,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2203,
+        "dureeMs": 2101,
         "cas": [
           {
             "titre": "a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
             "titreComplet": "agent recipes @cap:configurer-agent/ecran a profile shows what it sets, then creates ONE ordinary agent with skills and read-only rules",
             "sort": "vert",
-            "dureeMs": 1341
+            "dureeMs": 1190
           },
           {
             "titre": "\"Customize a new agent\" is selected by default and Next opens the empty form",
             "titreComplet": "agent recipes @cap:configurer-agent/ecran \"Customize a new agent\" is selected by default and Next opens the empty form",
             "sort": "vert",
-            "dureeMs": 862
+            "dureeMs": 911
           }
         ]
       },
@@ -96615,31 +96405,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 7152,
+        "dureeMs": 7131,
         "cas": [
           {
             "titre": "Scenario A — Tools & Connectors section renders with the test connector",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario A — Tools & Connectors section renders with the test connector",
             "sort": "vert",
-            "dureeMs": 1012
+            "dureeMs": 959
           },
           {
             "titre": "Scenario B — checking connector checkbox creates assignment row in DB",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario B — checking connector checkbox creates assignment row in DB",
             "sort": "vert",
-            "dureeMs": 1817
+            "dureeMs": 1784
           },
           {
             "titre": "Scenario C — unchecking connector removes assignment from DB",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario C — unchecking connector removes assignment from DB",
             "sort": "vert",
-            "dureeMs": 1529
+            "dureeMs": 1528
           },
           {
             "titre": "Scenario D — Enable all button keeps enabledOperations=null in DB",
             "titreComplet": "Agent edit page — Tools & Connectors section @cap:assigner-outils/ecran Scenario D — Enable all button keeps enabledOperations=null in DB",
             "sort": "vert",
-            "dureeMs": 2794
+            "dureeMs": 2860
           }
         ]
       },
@@ -96658,13 +96448,13 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 331,
+        "dureeMs": 346,
         "cas": [
           {
             "titre": "render, dark mode, add-worker modal, keyboard drag round-trip",
             "titreComplet": "Agents page redesign @cap:organiser-equipe/ecran render, dark mode, add-worker modal, keyboard drag round-trip",
             "sort": "ignoré",
-            "dureeMs": 331
+            "dureeMs": 346
           }
         ]
       },
@@ -96683,13 +96473,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2325,
+        "dureeMs": 2566,
         "cas": [
           {
             "titre": "connect via wizard → callback → connected status",
             "titreComplet": "Airtable OAuth flow (wizard-driven) connect via wizard → callback → connected status",
             "sort": "vert",
-            "dureeMs": 2325
+            "dureeMs": 2566
           }
         ]
       },
@@ -96708,13 +96498,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2796,
+        "dureeMs": 2842,
         "cas": [
           {
             "titre": "marketplace card opens modal; connect with name + apiKey creates active instance",
             "titreComplet": "Apify api_key connector smoke test marketplace card opens modal; connect with name + apiKey creates active instance",
             "sort": "vert",
-            "dureeMs": 2796
+            "dureeMs": 2842
           }
         ]
       },
@@ -96733,25 +96523,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 7515,
+        "dureeMs": 7273,
         "cas": [
           {
             "titre": "shows warning when notify checked + bot-less agent; hides on uncheck",
             "titreComplet": "Scenario A — Garde-fou: Telegram notify warning for bot-less agent shows warning when notify checked + bot-less agent; hides on uncheck",
             "sort": "vert",
-            "dureeMs": 1243
+            "dureeMs": 1285
           },
           {
             "titre": "creates a schedule then clicks Run now and sees success toast",
             "titreComplet": "Scenario B — Run now button shows success toast creates a schedule then clicks Run now and sees success toast",
             "sort": "vert",
-            "dureeMs": 2995
+            "dureeMs": 2694
           },
           {
             "titre": "creates schedule, edits to check notify, re-opens edit form, notify is still checked",
             "titreComplet": "Scenario C — Notify persistence: checkbox survives edit + save creates schedule, edits to check notify, re-opens edit form, notify is still checked",
             "sort": "vert",
-            "dureeMs": 3277
+            "dureeMs": 3294
           }
         ]
       },
@@ -96770,37 +96560,37 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 4622,
+        "dureeMs": 4712,
         "cas": [
           {
             "titre": "find an existing agent to navigate to",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran find an existing agent to navigate to",
             "sort": "vert",
-            "dureeMs": 878
+            "dureeMs": 876
           },
           {
             "titre": "Autonomy tab is visible in the agent editor",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran Autonomy tab is visible in the agent editor",
             "sort": "vert",
-            "dureeMs": 934
+            "dureeMs": 980
           },
           {
             "titre": "Autonomy tab renders without errors (empty state or tool list)",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran Autonomy tab renders without errors (empty state or tool list)",
             "sort": "vert",
-            "dureeMs": 1025
+            "dureeMs": 1061
           },
           {
             "titre": "3-way control is present and interactive when write tools exist",
             "titreComplet": "Approvals tab @cap:regler-autonomie/ecran 3-way control is present and interactive when write tools exist",
             "sort": "ignoré",
-            "dureeMs": 1033
+            "dureeMs": 1068
           },
           {
             "titre": "opening the tab writes a row per tool, each control shows its row, and the shared-file setting is one of them",
             "titreComplet": "every tool has its row, and the tab shows it (#917) @cap:regler-autonomie/ecran opening the tab writes a row per tool, each control shows its row, and the shared-file setting is one of them",
             "sort": "vert",
-            "dureeMs": 752
+            "dureeMs": 727
           }
         ]
       },
@@ -96819,37 +96609,37 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 2852,
+        "dureeMs": 3089,
         "cas": [
           {
             "titre": "navigate to /llm-providers, add a provider, test connection, save, row appears",
             "titreComplet": "Test A — LLM key add + test connection + save navigate to /llm-providers, add a provider, test connection, save, row appears",
             "sort": "vert",
-            "dureeMs": 445
+            "dureeMs": 480
           },
           {
             "titre": "change LLM provider dropdown on agent edit → model field updates → save → toast",
             "titreComplet": "Test B — Agent edit picks LLM provider @cap:choisir-modele/ecran change LLM provider dropdown on agent edit → model field updates → save → toast",
             "sort": "vert",
-            "dureeMs": 1190
+            "dureeMs": 1231
           },
           {
             "titre": "job row has chatId set + task is pristine when Telegram checkbox is ticked",
             "titreComplet": "Test C — Send-task with Telegram checkbox (Brique 31 acceptance) job row has chatId set + task is pristine when Telegram checkbox is ticked",
             "sort": "ignoré",
-            "dureeMs": 83
+            "dureeMs": 99
           },
           {
             "titre": "navigate to skill edit page, modify content, save, toast Skill updated",
             "titreComplet": "Test D — Skill edit flow navigate to skill edit page, modify content, save, toast Skill updated",
             "sort": "vert",
-            "dureeMs": 478
+            "dureeMs": 524
           },
           {
             "titre": "Delete button opens ConfirmDialog (not native browser dialog), Cancel keeps skill, Confirm deletes it",
             "titreComplet": "Test E — Skill delete with ConfirmDialog (invariant #10) Delete button opens ConfirmDialog (not native browser dialog), Cancel keeps skill, Confirm deletes it",
             "sort": "vert",
-            "dureeMs": 656
+            "dureeMs": 755
           }
         ]
       },
@@ -96868,19 +96658,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1043,
+        "dureeMs": 1033,
         "cas": [
           {
             "titre": "a delegate's pending approval is answered from the conversation",
             "titreComplet": "approvals in the conversation @cap:approuver-une-action/ecran a delegate's pending approval is answered from the conversation",
             "sort": "vert",
-            "dureeMs": 434
+            "dureeMs": 453
           },
           {
             "titre": "confirming sets the kind of action to Never for that agent",
             "titreComplet": "Never for this agent, from the conversation @cap:regler-autonomie/ecran confirming sets the kind of action to Never for that agent",
             "sort": "vert",
-            "dureeMs": 609
+            "dureeMs": 580
           }
         ]
       },
@@ -96899,19 +96689,19 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 963,
+        "dureeMs": 824,
         "cas": [
           {
             "titre": "sur un fil existant",
             "titreComplet": "Saisie ancrée pendant une réponse @cap:parler-a-un-agent/ecran sur un fil existant",
             "sort": "ignoré",
-            "dureeMs": 290
+            "dureeMs": 322
           },
           {
             "titre": "sur une conversation neuve (l’écran où Quentin l’a vu)",
             "titreComplet": "Saisie ancrée pendant une réponse @cap:parler-a-un-agent/ecran sur une conversation neuve (l’écran où Quentin l’a vu)",
             "sort": "vert",
-            "dureeMs": 673
+            "dureeMs": 502
           }
         ]
       },
@@ -96930,13 +96720,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 684,
+        "dureeMs": 700,
         "cas": [
           {
             "titre": "la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
             "titreComplet": "revenir pendant la réponse @cap:parler-a-un-agent/ecran la page rouverte montre ce qui est déjà écrit, et Stop arrête ce tour",
             "sort": "vert",
-            "dureeMs": 684
+            "dureeMs": 700
           }
         ]
       },
@@ -96955,13 +96745,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 542,
+        "dureeMs": 546,
         "cas": [
           {
             "titre": "Envoyer devient Stop pendant la réponse, et Stop arrête CETTE conversation",
             "titreComplet": "Stop dans le chat @cap:parler-a-un-agent/ecran Envoyer devient Stop pendant la réponse, et Stop arrête CETTE conversation",
             "sort": "vert",
-            "dureeMs": 542
+            "dureeMs": 546
           }
         ]
       },
@@ -96980,25 +96770,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2616,
+        "dureeMs": 2773,
         "cas": [
           {
             "titre": "hold, speak, release: chunks while held, the transcript \"Spoken\", the reply plays",
             "titreComplet": "the chat microphone @cap:parler-a-un-agent/ecran hold, speak, release: chunks while held, the transcript \"Spoken\", the reply plays",
             "sort": "vert",
-            "dureeMs": 1501
+            "dureeMs": 1602
           },
           {
             "titre": "slide away and release: \"Cancelled. Nothing was sent.\" and a DELETE, no end",
             "titreComplet": "the chat microphone @cap:parler-a-un-agent/ecran slide away and release: \"Cancelled. Nothing was sent.\" and a DELETE, no end",
             "sort": "vert",
-            "dureeMs": 768
+            "dureeMs": 783
           },
           {
             "titre": "microphone refused by the browser: \"Microphone blocked…\", no dialog, nothing sent",
             "titreComplet": "the chat microphone @cap:parler-a-un-agent/ecran microphone refused by the browser: \"Microphone blocked…\", no dialog, nothing sent",
             "sort": "vert",
-            "dureeMs": 347
+            "dureeMs": 388
           }
         ]
       },
@@ -97017,49 +96807,49 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 5848,
+        "dureeMs": 5785,
         "cas": [
           {
             "titre": "A — configurer puis approuver, hash écrit EN BASE",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran A — configurer puis approuver, hash écrit EN BASE",
             "sort": "vert",
-            "dureeMs": 855
+            "dureeMs": 842
           },
           {
             "titre": "B — éditer une commande approuvée retire l’approbation",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran B — éditer une commande approuvée retire l’approbation",
             "sort": "vert",
-            "dureeMs": 1746
+            "dureeMs": 1752
           },
           {
             "titre": "C — le cap de cinq est visible : l’ajout disparaît",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran C — le cap de cinq est visible : l’ajout disparaît",
             "sort": "vert",
-            "dureeMs": 656
+            "dureeMs": 668
           },
           {
             "titre": "D — non-owner : champs désactivés, pilule owner only, pas d’approbation",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran D — non-owner : champs désactivés, pilule owner only, pas d’approbation",
             "sort": "ignoré",
-            "dureeMs": 411
+            "dureeMs": 503
           },
           {
             "titre": "E — un échec serveur ne ment pas",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran E — un échec serveur ne ment pas",
             "sort": "vert",
-            "dureeMs": 695
+            "dureeMs": 637
           },
           {
             "titre": "G — RIEN ne déborde du panneau, chemin long et commande longue comprises",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran G — RIEN ne déborde du panneau, chemin long et commande longue comprises",
             "sort": "vert",
-            "dureeMs": 558
+            "dureeMs": 566
           },
           {
             "titre": "F — /code mène à Projects : la liste a disparu, le panneau est sur le projet",
             "titreComplet": "Proof commands — la page du projet @cap:verifier-un-livrable/ecran F — /code mène à Projects : la liste a disparu, le panneau est sur le projet",
             "sort": "vert",
-            "dureeMs": 927
+            "dureeMs": 817
           }
         ]
       },
@@ -97078,25 +96868,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2433,
+        "dureeMs": 2674,
         "cas": [
           {
             "titre": "an owner names two commands, reads them back, then removes the list @cap:assigner-outils/ecran",
             "titreComplet": "an owner names two commands, reads them back, then removes the list @cap:assigner-outils/ecran",
             "sort": "vert",
-            "dureeMs": 1075
+            "dureeMs": 1235
           },
           {
             "titre": "\"Block all commands\" saves an empty list, which is not the same as no list",
             "titreComplet": "\"Block all commands\" saves an empty list, which is not the same as no list",
             "sort": "vert",
-            "dureeMs": 792
+            "dureeMs": 860
           },
           {
             "titre": "a shell on the list is refused, and the reason is shown next to the field",
             "titreComplet": "a shell on the list is refused, and the reason is shown next to the field",
             "sort": "vert",
-            "dureeMs": 566
+            "dureeMs": 579
           }
         ]
       },
@@ -97115,13 +96905,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1575,
+        "dureeMs": 1734,
         "cas": [
           {
             "titre": "Run commands: its row is lit, Block reads back, and the floor is said @cap:executer-une-commande/ecran",
             "titreComplet": "Run commands: its row is lit, Block reads back, and the floor is said @cap:executer-une-commande/ecran",
             "sort": "vert",
-            "dureeMs": 1575
+            "dureeMs": 1734
           }
         ]
       },
@@ -97140,13 +96930,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6645,
+        "dureeMs": 6705,
         "cas": [
           {
             "titre": "can create two instances of the same api_key connector and both appear in Active Connectors",
             "titreComplet": "Connector multi-instance can create two instances of the same api_key connector and both appear in Active Connectors",
             "sort": "vert",
-            "dureeMs": 6645
+            "dureeMs": 6705
           }
         ]
       },
@@ -97165,31 +96955,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 5302,
+        "dureeMs": 5328,
         "cas": [
           {
             "titre": "Google Drive states it reaches the ENTIRE Drive",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran Google Drive states it reaches the ENTIRE Drive",
             "sort": "vert",
-            "dureeMs": 1102
+            "dureeMs": 1018
           },
           {
             "titre": "Google Sheets and Docs disclose their reach too",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran Google Sheets and Docs disclose their reach too",
             "sort": "vert",
-            "dureeMs": 2229
+            "dureeMs": 2293
           },
           {
             "titre": "a connector whose reach matches its name shows NO disclosure",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran a connector whose reach matches its name shows NO disclosure",
             "sort": "vert",
-            "dureeMs": 995
+            "dureeMs": 998
           },
           {
             "titre": "la PREMIÈRE connexion est un chemin à part, et il est éprouvé",
             "titreComplet": "Connector scope disclosure @cap:connecter-un-service/ecran la PREMIÈRE connexion est un chemin à part, et il est éprouvé",
             "sort": "vert",
-            "dureeMs": 976
+            "dureeMs": 1019
           }
         ]
       },
@@ -97208,13 +96998,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 5627,
+        "dureeMs": 5684,
         "cas": [
           {
             "titre": "connect Drive via wizard → reuse credential for Gmail via dropdown",
             "titreComplet": "Credential reuse — Drive + Gmail share one Google credential connect Drive via wizard → reuse credential for Gmail via dropdown",
             "sort": "vert",
-            "dureeMs": 5627
+            "dureeMs": 5684
           }
         ]
       },
@@ -97233,19 +97023,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 844,
+        "dureeMs": 914,
         "cas": [
           {
             "titre": "a delegation that produced nothing shows its reason, never a promise",
             "titreComplet": "what the thread says when a delegation ends @cap:organiser-equipe/ecran a delegation that produced nothing shows its reason, never a promise",
             "sort": "vert",
-            "dureeMs": 433
+            "dureeMs": 471
           },
           {
             "titre": "a delegation that delivered puts the specialist’s own work in the thread",
             "titreComplet": "what the thread says when a delegation ends @cap:organiser-equipe/ecran a delegation that delivered puts the specialist’s own work in the thread",
             "sort": "vert",
-            "dureeMs": 411
+            "dureeMs": 443
           }
         ]
       },
@@ -97264,25 +97054,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 777,
+        "dureeMs": 794,
         "cas": [
           {
             "titre": "dans une carte de 294 px, la méta est SOUS le nom",
             "titreComplet": "EdRow dans une grille étroite dans une carte de 294 px, la méta est SOUS le nom",
             "sort": "vert",
-            "dureeMs": 588
+            "dureeMs": 605
           },
           {
             "titre": "dans 400 px, rien ne se recouvre",
             "titreComplet": "EdRow dans une grille étroite dans 400 px, rien ne se recouvre",
             "sort": "vert",
-            "dureeMs": 94
+            "dureeMs": 95
           },
           {
             "titre": "large, tout reste sur UNE ligne",
             "titreComplet": "EdRow dans une grille étroite large, tout reste sur UNE ligne",
             "sort": "vert",
-            "dureeMs": 95
+            "dureeMs": 94
           }
         ]
       },
@@ -97301,19 +97091,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2473,
+        "dureeMs": 2493,
         "cas": [
           {
             "titre": "wizard shows 4 Google API links and format hint",
             "titreComplet": "Help guides — OAuth wizard (Google Drive) @cap:consulter-l-aide/ecran wizard shows 4 Google API links and format hint",
             "sort": "vert",
-            "dureeMs": 1258
+            "dureeMs": 1263
           },
           {
             "titre": "\"Where do I get this?\" expander reveals console.apify.com link",
             "titreComplet": "Help guides — api_key connector (Apify) @cap:consulter-l-aide/ecran \"Where do I get this?\" expander reveals console.apify.com link",
             "sort": "vert",
-            "dureeMs": 1215
+            "dureeMs": 1230
           }
         ]
       },
@@ -97332,31 +97122,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 8728,
+        "dureeMs": 8802,
         "cas": [
           {
             "titre": "the section lists the built-in tools, always — no fixtures needed",
             "titreComplet": "Built-in tools — per-tool controls the section lists the built-in tools, always — no fixtures needed",
             "sort": "vert",
-            "dureeMs": 1746
+            "dureeMs": 1793
           },
           {
             "titre": "return_result is shown but locked, with the reason",
             "titreComplet": "Built-in tools — per-tool controls return_result is shown but locked, with the reason",
             "sort": "vert",
-            "dureeMs": 1777
+            "dureeMs": 1744
           },
           {
             "titre": "blocking a built-in tool persists across a reload",
             "titreComplet": "Built-in tools — per-tool controls blocking a built-in tool persists across a reload",
             "sort": "vert",
-            "dureeMs": 2628
+            "dureeMs": 2614
           },
           {
             "titre": "and can be handed back — the restriction is reversible",
             "titreComplet": "Built-in tools — per-tool controls and can be handed back — the restriction is reversible",
             "sort": "vert",
-            "dureeMs": 2577
+            "dureeMs": 2651
           }
         ]
       },
@@ -97375,19 +97165,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1298,
+        "dureeMs": 1333,
         "cas": [
           {
             "titre": "renders the Learned Skills page at /learned-skills",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran renders the Learned Skills page at /learned-skills",
             "sort": "vert",
-            "dureeMs": 285
+            "dureeMs": 288
           },
           {
             "titre": "toggle switches the reflection_enabled flag (UI responds)",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran toggle switches the reflection_enabled flag (UI responds)",
             "sort": "vert",
-            "dureeMs": 340
+            "dureeMs": 353
           },
           {
             "titre": "no window.confirm / window.alert / window.prompt is called (dialog uses ConfirmDialog)",
@@ -97399,7 +97189,7 @@
             "titre": "assignment-mode control renders both options and is interactive",
             "titreComplet": "learned-skills page @cap:apprendre-une-skill/ecran assignment-mode control renders both options and is interactive",
             "sort": "vert",
-            "dureeMs": 416
+            "dureeMs": 435
           }
         ]
       },
@@ -97418,19 +97208,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1725,
+        "dureeMs": 1793,
         "cas": [
           {
             "titre": "Scenario A — /mcp renders the connected Cogni Cortex server",
             "titreComplet": "MCP Connectors page Scenario A — /mcp renders the connected Cogni Cortex server",
             "sort": "vert",
-            "dureeMs": 899
+            "dureeMs": 926
           },
           {
             "titre": "Scenario B — sidebar shows API Connectors and MCP Connectors",
             "titreComplet": "MCP Connectors page Scenario B — sidebar shows API Connectors and MCP Connectors",
             "sort": "vert",
-            "dureeMs": 826
+            "dureeMs": 867
           }
         ]
       },
@@ -97449,19 +97239,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2740,
+        "dureeMs": 2760,
         "cas": [
           {
             "titre": "it is written, it survives a reload, and the search finds it again",
             "titreComplet": "a fact taught on the screen is kept @cap:se-souvenir/ecran it is written, it survives a reload, and the search finds it again",
             "sort": "vert",
-            "dureeMs": 1947
+            "dureeMs": 1963
           },
           {
             "titre": "archiving a fact takes it out of what the agent is given",
             "titreComplet": "a fact taught on the screen is kept @cap:se-souvenir/ecran archiving a fact takes it out of what the agent is given",
             "sort": "vert",
-            "dureeMs": 793
+            "dureeMs": 797
           }
         ]
       },
@@ -97476,35 +97266,35 @@
       "ciIllisible": false,
       "resultat": {
         "total": 4,
-        "vert": 3,
-        "rouge": 0,
-        "ignoré": 1,
-        "instable": 0,
-        "dureeMs": 8198,
+        "vert": 2,
+        "rouge": 1,
+        "ignoré": 0,
+        "instable": 1,
+        "dureeMs": 21732,
         "cas": [
           {
             "titre": "create with explicit Telegram channel, persists across reload + edit",
             "titreComplet": "Scenario 1 — Schedule form: Notify via lists only the agent's real active channels create with explicit Telegram channel, persists across reload + edit",
-            "sort": "ignoré",
-            "dureeMs": 1849
+            "sort": "rouge",
+            "dureeMs": 8839
           },
           {
             "titre": "create with notify ON, channel Auto, badge appears, then delete (never POST)",
             "titreComplet": "Scenario 2 — Webhook form: Notify via + Auto persists, badge on the row create with notify ON, channel Auto, badge appears, then delete (never POST)",
             "sort": "vert",
-            "dureeMs": 3375
+            "dureeMs": 3392
           },
           {
             "titre": "warns for a channel-less agent, clears when switching to a connected one",
             "titreComplet": "Scenario 3 — Agent switch: \"no channel connected\" warning for a channel-less agent warns for a channel-less agent, clears when switching to a connected one",
-            "sort": "vert",
-            "dureeMs": 1295
+            "sort": "instable",
+            "dureeMs": 7765
           },
           {
             "titre": "schedule form notify controls render correctly in both themes",
             "titreComplet": "Scenario 4 — Dark mode: notify controls stay theme-aware schedule form notify controls render correctly in both themes",
             "sort": "vert",
-            "dureeMs": 1679
+            "dureeMs": 1736
           }
         ]
       },
@@ -97523,13 +97313,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 3502,
+        "dureeMs": 3679,
         "cas": [
           {
             "titre": "connect with api_key shows connected status and persists",
             "titreComplet": "Notion Internal Integration (api_key) — regression connect with api_key shows connected status and persists",
             "sort": "vert",
-            "dureeMs": 3502
+            "dureeMs": 3679
           }
         ]
       },
@@ -97548,13 +97338,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2279,
+        "dureeMs": 2373,
         "cas": [
           {
             "titre": "connect via wizard → callback → connected status (no Refresh button)",
             "titreComplet": "Notion OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status (no Refresh button)",
             "sort": "vert",
-            "dureeMs": 2279
+            "dureeMs": 2373
           }
         ]
       },
@@ -97569,17 +97359,17 @@
       "ciIllisible": false,
       "resultat": {
         "total": 1,
-        "vert": 1,
+        "vert": 0,
         "rouge": 0,
         "ignoré": 0,
-        "instable": 0,
-        "dureeMs": 2305,
+        "instable": 1,
+        "dureeMs": 19686,
         "cas": [
           {
             "titre": "connect via wizard → callback → connected status and toast",
             "titreComplet": "Google Drive OAuth flow (wizard-driven) @cap:connecter-un-service/ecran connect via wizard → callback → connected status and toast",
-            "sort": "vert",
-            "dureeMs": 2305
+            "sort": "instable",
+            "dureeMs": 19686
           }
         ]
       },
@@ -97598,19 +97388,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1561,
+        "dureeMs": 1680,
         "cas": [
           {
             "titre": "the workspace sets what a run may cost and how long it may work",
             "titreComplet": "Run budget @cap:suivre-execution/ecran the workspace sets what a run may cost and how long it may work",
             "sort": "vert",
-            "dureeMs": 833
+            "dureeMs": 895
           },
           {
             "titre": "an agent gets its own wait for the first word, and gives it back",
             "titreComplet": "Run budget @cap:suivre-execution/ecran an agent gets its own wait for the first word, and gives it back",
             "sort": "vert",
-            "dureeMs": 728
+            "dureeMs": 785
           }
         ]
       },
@@ -97629,19 +97419,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 4056,
+        "dureeMs": 4096,
         "cas": [
           {
             "titre": "is present with a default of 5 on the New schedule form",
             "titreComplet": "Daily budget field on ScheduleForm @cap:planifier-une-tache/ecran is present with a default of 5 on the New schedule form",
             "sort": "vert",
-            "dureeMs": 1048
+            "dureeMs": 1087
           },
           {
             "titre": "persists a custom value on create, and an edit updates it",
             "titreComplet": "Daily budget field on ScheduleForm @cap:planifier-une-tache/ecran persists a custom value on create, and an edit updates it",
             "sort": "vert",
-            "dureeMs": 3008
+            "dureeMs": 3009
           }
         ]
       },
@@ -97660,13 +97450,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 13708,
+        "dureeMs": 13851,
         "cas": [
           {
             "titre": "a scripted device pairs, gets its key once, and loses it when removed",
             "titreComplet": "Settings → Devices: pair, confirm, remove @cap:parler-par-canal-externe/ecran a scripted device pairs, gets its key once, and loses it when removed",
             "sort": "vert",
-            "dureeMs": 13708
+            "dureeMs": 13851
           }
         ]
       },
@@ -97685,31 +97475,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6167,
+        "dureeMs": 6127,
         "cas": [
           {
             "titre": "Network section renders with radio buttons and read-only URL fields",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran Network section renders with radio buttons and read-only URL fields",
             "sort": "vert",
-            "dureeMs": 1205
+            "dureeMs": 1230
           },
           {
             "titre": "clicking LAN radio shows LAN addresses or \"No LAN interface detected\"",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran clicking LAN radio shows LAN addresses or \"No LAN interface detected\"",
             "sort": "vert",
-            "dureeMs": 699
+            "dureeMs": 721
           },
           {
             "titre": "re-saving the mode already in force reports no restart needed",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran re-saving the mode already in force reports no restart needed",
             "sort": "vert",
-            "dureeMs": 1479
+            "dureeMs": 1445
           },
           {
             "titre": "saving the other mode persists it, demands a restart, and is put back",
             "titreComplet": "NetworkForm — /settings @cap:se-connecter/ecran saving the other mode persists it, demands a restart, and is put back",
             "sort": "vert",
-            "dureeMs": 2784
+            "dureeMs": 2731
           }
         ]
       },
@@ -97728,25 +97518,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 3179,
+        "dureeMs": 3327,
         "cas": [
           {
             "titre": "la section rend ses quatre cases et la pilule owner only",
             "titreComplet": "Verification surfaces — /settings la section rend ses quatre cases et la pilule owner only",
             "sort": "vert",
-            "dureeMs": 688
+            "dureeMs": 719
           },
           {
             "titre": "décocher demande confirmation, annuler laisse la case cochée",
             "titreComplet": "Verification surfaces — /settings décocher demande confirmation, annuler laisse la case cochée",
             "sort": "vert",
-            "dureeMs": 786
+            "dureeMs": 812
           },
           {
             "titre": "décocher puis recocher : le second geste n’ouvre aucun dialogue",
             "titreComplet": "Verification surfaces — /settings décocher puis recocher : le second geste n’ouvre aucun dialogue",
             "sort": "vert",
-            "dureeMs": 1705
+            "dureeMs": 1796
           }
         ]
       },
@@ -97765,19 +97555,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 1758,
+        "dureeMs": 1814,
         "cas": [
           {
             "titre": "shows the stored voice and ear, tries another voice before saving it, and saves exactly that setting",
             "titreComplet": "the Voice setting @cap:parler-a-un-agent/ecran shows the stored voice and ear, tries another voice before saving it, and saves exactly that setting",
             "sort": "vert",
-            "dureeMs": 1034
+            "dureeMs": 1039
           },
           {
             "titre": "a source without a key says so, and what to do",
             "titreComplet": "the Voice setting @cap:parler-a-un-agent/ecran a source without a key says so, and what to do",
             "sort": "vert",
-            "dureeMs": 724
+            "dureeMs": 775
           }
         ]
       },
@@ -97796,13 +97586,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 734,
+        "dureeMs": 732,
         "cas": [
           {
             "titre": "a new agent downloads and runs inline code without asking, and asks for the rest; \"Never\" for deleting is saved and read back",
             "titreComplet": "the shell checklist @cap:regler-autonomie/ecran a new agent downloads and runs inline code without asking, and asks for the rest; \"Never\" for deleting is saved and read back",
             "sort": "vert",
-            "dureeMs": 734
+            "dureeMs": 732
           }
         ]
       },
@@ -97821,61 +97611,61 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 8758,
+        "dureeMs": 8872,
         "cas": [
           {
             "titre": "the root page IS a new conversation, with no login form and no redirect away",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the root page IS a new conversation, with no login form and no redirect away",
             "sort": "vert",
-            "dureeMs": 301
+            "dureeMs": 296
           },
           {
             "titre": "the dashboard moved to /dashboard, and nothing redirects back to the root",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the dashboard moved to /dashboard, and nothing redirects back to the root",
             "sort": "vert",
-            "dureeMs": 464
+            "dureeMs": 393
           },
           {
             "titre": "the rail carries the five destinations on every page",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the rail carries the five destinations on every page",
             "sort": "vert",
-            "dureeMs": 314
+            "dureeMs": 322
           },
           {
             "titre": "every dashboard section is one panel away",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran every dashboard section is one panel away",
             "sort": "vert",
-            "dureeMs": 1673
+            "dureeMs": 1783
           },
           {
             "titre": "the Work panel opens on Nodal chats, already unfolded",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran the Work panel opens on Nodal chats, already unfolded",
             "sort": "vert",
-            "dureeMs": 281
+            "dureeMs": 291
           },
           {
             "titre": "\"New Chat\" opens \"Nodal chats\" and leads to the empty conversation screen",
             "titreComplet": "dashboard navigation @cap:installer-et-demarrer/ecran \"New Chat\" opens \"Nodal chats\" and leads to the empty conversation screen",
             "sort": "vert",
-            "dureeMs": 404
+            "dureeMs": 401
           },
           {
             "titre": "creates an agent, sends a task, and shows the job in the list",
             "titreComplet": "agent → task → job flow @cap:creer-agent/ecran @cap:parler-a-un-agent/ecran creates an agent, sends a task, and shows the job in the list",
             "sort": "vert",
-            "dureeMs": 1681
+            "dureeMs": 1598
           },
           {
             "titre": "every (dashboard) route returns 200 and renders an h1",
             "titreComplet": "settings pages render without runtime errors @cap:installer-et-demarrer/ecran every (dashboard) route returns 200 and renders an h1",
             "sort": "vert",
-            "dureeMs": 2727
+            "dureeMs": 2764
           },
           {
             "titre": "les routes à paramètre rendent, atteintes par les liens de l’app",
             "titreComplet": "settings pages render without runtime errors @cap:installer-et-demarrer/ecran les routes à paramètre rendent, atteintes par les liens de l’app",
             "sort": "vert",
-            "dureeMs": 913
+            "dureeMs": 1024
           }
         ]
       },
@@ -97894,25 +97684,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 3281,
+        "dureeMs": 1477,
         "cas": [
           {
             "titre": "A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke @cap:parler-par-canal-externe/ecran",
             "titreComplet": "A — allowlist renders: owner badged, pending has Approve/Deny, member has Revoke @cap:parler-par-canal-externe/ecran",
             "sort": "vert",
-            "dureeMs": 391
+            "dureeMs": 455
           },
           {
             "titre": "B — Approve a pending chat activates it",
             "titreComplet": "B — Approve a pending chat activates it",
             "sort": "vert",
-            "dureeMs": 2410
+            "dureeMs": 447
           },
           {
             "titre": "C — Revoke a member deletes the row (via ConfirmDialog)",
             "titreComplet": "C — Revoke a member deletes the row (via ConfirmDialog)",
             "sort": "vert",
-            "dureeMs": 480
+            "dureeMs": 575
           }
         ]
       },
@@ -97931,31 +97721,31 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 6153,
+        "dureeMs": 6269,
         "cas": [
           {
             "titre": "A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
             "titreComplet": "A — un fil long s’ouvre sur son dernier message @cap:suivre-execution/ecran",
             "sort": "vert",
-            "dureeMs": 391
+            "dureeMs": 446
           },
           {
             "titre": "C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
             "titreComplet": "C — remonter APRÈS un fil déjà en bas : le geste du lecteur n’est pas avalé",
             "sort": "vert",
-            "dureeMs": 991
+            "dureeMs": 1020
           },
           {
             "titre": "D — remonter PENDANT qu’un défilement automatique est en vol",
             "titreComplet": "D — remonter PENDANT qu’un défilement automatique est en vol",
             "sort": "vert",
-            "dureeMs": 1007
+            "dureeMs": 995
           },
           {
             "titre": "B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
             "titreComplet": "B — remonter dans l’historique tient : on n’est pas ramené en bas @cap:reprendre-conversation/ecran",
             "sort": "vert",
-            "dureeMs": 3764
+            "dureeMs": 3808
           }
         ]
       },
@@ -97974,25 +97764,25 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 3008,
+        "dureeMs": 3070,
         "cas": [
           {
             "titre": "C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
             "titreComplet": "déplier un bloc du fil @cap:parler-a-un-agent/ecran C — déplier DEPUIS LE BAS ne fait pas filer la zone visible",
             "sort": "vert",
-            "dureeMs": 455
+            "dureeMs": 447
           },
           {
             "titre": "A — depuis le milieu du fil, le dépliage grandit SOUS la zone visible",
             "titreComplet": "déplier un bloc du fil @cap:parler-a-un-agent/ecran A — depuis le milieu du fil, le dépliage grandit SOUS la zone visible",
             "sort": "vert",
-            "dureeMs": 529
+            "dureeMs": 569
           },
           {
             "titre": "B — revenu en bas après un dépliage, le lecteur est de nouveau suivi",
             "titreComplet": "déplier un bloc du fil @cap:parler-a-un-agent/ecran B — revenu en bas après un dépliage, le lecteur est de nouveau suivi",
             "sort": "vert",
-            "dureeMs": 2024
+            "dureeMs": 2054
           }
         ]
       },
@@ -98011,19 +97801,19 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 8759,
+        "dureeMs": 8918,
         "cas": [
           {
             "titre": "A — une arrivée TARDIVE ne déplace pas le lecteur qui vient d’ouvrir",
             "titreComplet": "déplier une PETITE boîte @cap:parler-a-un-agent/ecran A — une arrivée TARDIVE ne déplace pas le lecteur qui vient d’ouvrir",
             "sort": "vert",
-            "dureeMs": 4398
+            "dureeMs": 4414
           },
           {
             "titre": "B — revenu en bas, le lecteur est de nouveau suivi",
             "titreComplet": "déplier une PETITE boîte @cap:parler-a-un-agent/ecran B — revenu en bas, le lecteur est de nouveau suivi",
             "sort": "vert",
-            "dureeMs": 4361
+            "dureeMs": 4504
           }
         ]
       },
@@ -98042,37 +97832,37 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 9953,
+        "dureeMs": 10416,
         "cas": [
           {
             "titre": "Tools tab lists every tool group the catalogue declares @cap:assigner-outils/ecran",
             "titreComplet": "Tools tab lists every tool group the catalogue declares @cap:assigner-outils/ecran",
             "sort": "vert",
-            "dureeMs": 1711
+            "dureeMs": 1834
           },
           {
             "titre": "disclosure expands to show the gated tool names as chips",
             "titreComplet": "disclosure expands to show the gated tool names as chips",
             "sort": "vert",
-            "dureeMs": 1794
+            "dureeMs": 1927
           },
           {
             "titre": "\"Includes guidance\" badge opens a read-only modal with the skill content",
             "titreComplet": "\"Includes guidance\" badge opens a read-only modal with the skill content",
             "sort": "vert",
-            "dureeMs": 2010
+            "dureeMs": 2077
           },
           {
             "titre": "tool groups are absent from the agent's Skills tab, command-execution is NOT",
             "titreComplet": "tool groups are absent from the agent's Skills tab, command-execution is NOT",
             "sort": "vert",
-            "dureeMs": 1797
+            "dureeMs": 1860
           },
           {
             "titre": "a tool group assigned to this agent is still absent from /skills Assigned",
             "titreComplet": "a tool group assigned to this agent is still absent from /skills Assigned",
             "sort": "vert",
-            "dureeMs": 2641
+            "dureeMs": 2718
           }
         ]
       },
@@ -98091,13 +97881,13 @@
         "rouge": 0,
         "ignoré": 1,
         "instable": 0,
-        "dureeMs": 203,
+        "dureeMs": 208,
         "cas": [
           {
             "titre": "shows email in sidebar, signs out, redirects to /login, re-logs in",
             "titreComplet": "UserMenu — sign-out + re-login round-trip @cap:se-connecter/ecran shows email in sidebar, signs out, redirects to /login, re-logs in",
             "sort": "ignoré",
-            "dureeMs": 203
+            "dureeMs": 208
           }
         ]
       },
@@ -98116,13 +97906,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 2587,
+        "dureeMs": 2751,
         "cas": [
           {
             "titre": "create, copy URL, toggle, rotate, delete, empty state",
             "titreComplet": "Webhooks section — full click flow @cap:declencher-sur-evenement/ecran create, copy URL, toggle, rotate, delete, empty state",
             "sort": "vert",
-            "dureeMs": 2587
+            "dureeMs": 2751
           }
         ]
       },
@@ -98141,13 +97931,13 @@
         "rouge": 0,
         "ignoré": 0,
         "instable": 0,
-        "dureeMs": 438,
+        "dureeMs": 500,
         "cas": [
           {
             "titre": "the entry opens the run under /chat/runs, and the sidebar stays on Work",
             "titreComplet": "a run from the MCP folder opens in Work @cap:suivre-execution/ecran the entry opens the run under /chat/runs, and the sidebar stays on Work",
             "sort": "vert",
-            "dureeMs": 438
+            "dureeMs": 500
           }
         ]
       },
@@ -98156,6 +97946,638 @@
   ],
   "chantiers": {
     "cartes": [
+      {
+        "type": "issue",
+        "numero": 1231,
+        "titre": "On Windows, a home folder whose path holds a non-ASCII character stops Nodal from starting",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1231",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-12-12T08:23:14Z",
+        "creeLe": "2026-11-27T23:38:01Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1232,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1218,
+        "titre": "Following the Google guide yields a grant that ends after seven days, and the connector still shows Connected",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1218",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T22:55:52Z",
+        "creeLe": "2026-11-27T19:38:59Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1228,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1216,
+        "titre": "Applying a skill update deletes every file added to the skill's folder",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1216",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T21:16:41Z",
+        "creeLe": "2026-11-27T19:33:22Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1221,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1215,
+        "titre": "A WhatsApp message is never answered on Nodal's own loop, and any earlier send counts as the answer delivered",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1215",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T22:49:56Z",
+        "creeLe": "2026-11-27T19:33:21Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1227,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1214,
+        "titre": "Two connectors of the same service on one agent: every call goes to one account, chosen by row order",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1214",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T21:39:30Z",
+        "creeLe": "2026-11-27T19:33:20Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1224,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1209,
+        "titre": "Every connector and MCP server shows Connected: the status reads a flag that nothing ever sets to false",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1209",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T22:55:52Z",
+        "creeLe": "2026-11-27T15:40:41Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1228,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1208,
+        "titre": "The update command downgrades an install that is newer than the registry's latest version",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1208",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T21:47:19Z",
+        "creeLe": "2026-11-27T15:40:30Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1220,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1207,
+        "titre": "Applying a skill update recopies its folder after the database commit; a failed copy is then read as the owner's own patch",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1207",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T21:16:40Z",
+        "creeLe": "2026-11-27T15:40:25Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1221,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1206,
+        "titre": "A send or create that times out is reported as a plain failure, so the retry sends or creates it twice",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1206",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T15:40:57Z",
+        "creeLe": "2026-11-27T15:40:19Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": null,
+        "revue": null,
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In progress"
+      },
+      {
+        "type": "issue",
+        "numero": 1205,
+        "titre": "Installing a community skill over an existing one replaces it without the update review: edits lost, new scripts authorized",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1205",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T21:16:40Z",
+        "creeLe": "2026-11-27T15:40:14Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1221,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1204,
+        "titre": "The reaper can reclaim this process's own live jobs, judging liveness by wall-clock age alone",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1204",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T21:25:05Z",
+        "creeLe": "2026-11-27T15:40:08Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1223,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1203,
+        "titre": "After a long approval wait the run forgets it already delivered: it sends a duplicate or says nothing was delivered",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1203",
+        "etiquettes": [
+          "product"
+        ],
+        "majLe": "2026-11-27T22:49:56Z",
+        "creeLe": "2026-11-27T15:40:02Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1227,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1202,
+        "titre": "Changing a schedule's time or days rebuilds the whole schedule, so a weekday or monthly schedule becomes a daily one",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1202",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T19:25:20Z",
+        "creeLe": "2026-11-27T15:39:56Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1211,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1201,
+        "titre": "A job doing honest batch work with one tool is told it is stuck at 12 calls and killed at 24, after the calls ran",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1201",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T19:18:22Z",
+        "creeLe": "2026-11-27T15:39:48Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1210,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1200,
+        "titre": "Editing a file that is not UTF-8 destroys every non-ASCII character in it, not just the edited part",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1200",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T19:31:48Z",
+        "creeLe": "2026-11-27T15:39:41Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1212,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1199,
+        "titre": "A delegation the gate refuses or holds is reported as \"call it again\", and an Ask-first delegation never suspends the job",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1199",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T19:18:23Z",
+        "creeLe": "2026-11-27T15:39:35Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1210,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1198,
+        "titre": "Port rotation can give the dashboard the runner's port and save it, and treats ports it cannot check as free",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1198",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T15:39:25Z",
+        "creeLe": "2026-11-27T15:39:25Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": null,
+        "revue": null,
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In progress"
+      },
+      {
+        "type": "issue",
+        "numero": 1197,
+        "titre": "Re-running init on an existing install locks it out of its own database for good",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1197",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T20:17:22Z",
+        "creeLe": "2026-11-27T15:39:18Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1217,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1196,
+        "titre": "An unreadable or invalid config file is treated as missing: the CLI overwrites it with defaults, and screens show auth off",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1196",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T20:17:21Z",
+        "creeLe": "2026-11-27T15:39:13Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1217,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1195,
+        "titre": "After an OAuth return, Reconnect never re-binds the connector, and a failed assignment is announced as connected",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1195",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T22:55:51Z",
+        "creeLe": "2026-11-27T15:39:07Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1228,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1194,
+        "titre": "Google credentials ask for Drive access only, so Gmail, Calendar, Sheets and Docs fail while shown connected, and Drive is over-granted",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1194",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-27T20:57:25Z",
+        "creeLe": "2026-11-27T15:39:00Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1219,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1193,
+        "titre": "A reply goes to the From of the given message: a follow-up goes to oneself, and Reply-To and other participants are dropped",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1193",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-28T01:49:01Z",
+        "creeLe": "2026-11-27T15:38:53Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1234,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1192,
+        "titre": "Forwarding an e-mail sends a retyped copy: the original's attachments and formatting are dropped without a word",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1192",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-28T01:49:00Z",
+        "creeLe": "2026-11-27T15:38:47Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1234,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "issue",
+        "numero": 1191,
+        "titre": "Plain-text e-mail containing angle brackets is sent as HTML: line breaks and bracketed addresses disappear",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/issues/1191",
+        "etiquettes": [
+          "bug"
+        ],
+        "majLe": "2026-11-28T01:49:00Z",
+        "creeLe": "2026-11-27T15:38:42Z",
+        "finiLe": null,
+        "release": "0.9.11",
+        "parPr": 1234,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
       {
         "type": "issue",
         "numero": 1185,
@@ -98184,15 +98606,23 @@
         "etiquettes": [
           "product"
         ],
-        "majLe": "2026-11-27T10:44:24Z",
+        "majLe": "2026-11-28T01:07:15Z",
         "creeLe": "2026-11-27T10:44:24Z",
         "finiLe": null,
         "release": "Backlog",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1233,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -98260,15 +98690,23 @@
         "etiquettes": [
           "product"
         ],
-        "majLe": "2026-11-27T10:44:02Z",
+        "majLe": "2026-11-27T21:24:39Z",
         "creeLe": "2026-11-27T10:44:02Z",
         "finiLe": null,
         "release": "Backlog",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1222,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -98317,7 +98755,7 @@
         "etiquettes": [
           "product"
         ],
-        "majLe": "2026-11-27T10:43:46Z",
+        "majLe": "2026-11-27T15:39:31Z",
         "creeLe": "2026-11-27T10:43:45Z",
         "finiLe": null,
         "release": "Backlog",
@@ -98393,15 +98831,23 @@
         "etiquettes": [
           "debt"
         ],
-        "majLe": "2026-11-27T10:43:23Z",
+        "majLe": "2026-11-27T19:18:23Z",
         "creeLe": "2026-11-27T10:43:22Z",
         "finiLe": null,
         "release": "Backlog",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1210,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -98887,15 +99333,23 @@
         "etiquettes": [
           "product"
         ],
-        "majLe": "2026-11-27T10:40:59Z",
+        "majLe": "2026-11-27T23:04:20Z",
         "creeLe": "2026-11-27T10:40:59Z",
         "finiLe": null,
         "release": "Backlog",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1229,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -98944,15 +99398,23 @@
         "etiquettes": [
           "product"
         ],
-        "majLe": "2026-11-27T10:40:42Z",
+        "majLe": "2026-11-27T19:32:48Z",
         "creeLe": "2026-11-27T10:40:42Z",
         "finiLe": null,
         "release": "Backlog",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1213,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -99134,15 +99596,23 @@
         "etiquettes": [
           "bug"
         ],
-        "majLe": "2026-11-27T10:39:46Z",
+        "majLe": "2026-11-27T22:55:51Z",
         "creeLe": "2026-11-27T10:39:46Z",
         "finiLe": null,
         "release": "Backlog",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1228,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -99381,15 +99851,23 @@
         "etiquettes": [
           "debt"
         ],
-        "majLe": "2026-11-16T07:22:48Z",
+        "majLe": "2026-11-27T21:47:18Z",
         "creeLe": "2026-11-16T07:22:48Z",
         "finiLe": null,
         "release": "0.9.11",
-        "parPr": null,
-        "revue": null,
+        "parPr": 1220,
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
         "parUnAgent": true,
         "faitsVerifies": true,
-        "colonne": "In progress"
+        "colonne": "In review"
       },
       {
         "type": "issue",
@@ -104171,7 +104649,7 @@
         "etiquettes": [
           "test"
         ],
-        "majLe": "2026-11-26T13:06:57Z",
+        "majLe": "2026-12-16T14:56:40Z",
         "creeLe": "2026-09-20T08:58:17Z",
         "finiLe": null,
         "release": null,
@@ -106266,6 +106744,762 @@
       },
       {
         "type": "pr",
+        "numero": 1238,
+        "titre": "Do not merge: the audit fixes on the demo branch, opened for CI only",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1238",
+        "branche": "prep/audit-fixes-into-demo",
+        "brouillon": true,
+        "etiquettes": [],
+        "majLe": "2026-11-28T05:32:28Z",
+        "creeLe": "2026-11-28T05:32:28Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "rouge",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1237,
+        "titre": "Connectors: one contract for every connector tool, enforced where the registry assembles them",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1237",
+        "branche": "fix/connector-contract",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T03:14:32Z",
+        "creeLe": "2026-11-28T03:14:32Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1236,
+        "titre": "Integration of the audit fixes (do not merge): the union of the open fix pull requests",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1236",
+        "branche": "integration/audit-fixes",
+        "brouillon": true,
+        "etiquettes": [],
+        "majLe": "2026-11-28T04:59:25Z",
+        "creeLe": "2026-11-28T02:38:46Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1235,
+        "titre": "fix(cli-runtime): a CLI session gets the run's limits, and a stop hands over its last text",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1235",
+        "branche": "fix/cli-runtime-run-limits",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T01:52:07Z",
+        "creeLe": "2026-11-28T01:52:07Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1234,
+        "titre": "fix(mail): one mail contract for send, reply, reply-all and forward",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1234",
+        "branche": "fix/mail-contract",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T01:48:58Z",
+        "creeLe": "2026-11-28T01:48:58Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1233,
+        "titre": "fix(tools,runner): every tool call has one typed outcome, and a job is not done over a call that failed",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1233",
+        "branche": "fix/typed-tool-outcome",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T01:36:02Z",
+        "creeLe": "2026-11-28T01:07:13Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1232,
+        "titre": "fix(cli): paths are written in the code page their reader reads; others are refused by name",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1232",
+        "branche": "fix/non-ascii-home",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T02:49:54Z",
+        "creeLe": "2026-11-28T00:17:40Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1230,
+        "titre": "fix(tools): a tool result is masked once, before the model and every store",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1230",
+        "branche": "fix/tool-result-boundary",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T00:22:56Z",
+        "creeLe": "2026-11-27T23:13:12Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1229,
+        "titre": "feat(backup): one verified file holds an install, and restore brings it back",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1229",
+        "branche": "feat/backup-restore",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T02:47:01Z",
+        "creeLe": "2026-11-27T23:04:18Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1228,
+        "titre": "fix(connections): a connection has a state the product keeps, shows and says",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1228",
+        "branche": "fix/connection-state",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T00:04:24Z",
+        "creeLe": "2026-11-27T22:55:49Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1227,
+        "titre": "fix(runner): a request made in a chat is answered in that chat, by the harness",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1227",
+        "branche": "fix/harness-delivers-the-answer",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T23:00:23Z",
+        "creeLe": "2026-11-27T22:49:54Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1226,
+        "titre": "fix(outbound): one seam for every text that leaves Nodal",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1226",
+        "branche": "fix/one-outbound-text",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T22:09:14Z",
+        "creeLe": "2026-11-27T21:46:48Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1225,
+        "titre": "fix(auth): every caller proves the install secret, in every auth mode",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1225",
+        "branche": "fix/caller-proof-every-mode",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T22:17:46Z",
+        "creeLe": "2026-11-27T21:39:17Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1224,
+        "titre": "fix(tools): one tool name, one target; several accounts of one service each named by the call",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1224",
+        "branche": "fix/one-name-one-target",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T21:39:29Z",
+        "creeLe": "2026-11-27T21:35:57Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1223,
+        "titre": "fix(runner): a job is alive while the runner instance holding it runs",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1223",
+        "branche": "fix/job-liveness-by-holder",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T21:42:02Z",
+        "creeLe": "2026-11-27T21:25:03Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1222,
+        "titre": "fix(runner): every job that fails tells the person, where the person asked",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1222",
+        "branche": "fix/failure-notice-every-failure",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T21:24:38Z",
+        "creeLe": "2026-11-27T21:20:23Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1221,
+        "titre": "fix(skills): an update or reinstall keeps every file the source did not ship",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1221",
+        "branche": "fix/skill-update-keeps-additions",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T21:43:22Z",
+        "creeLe": "2026-11-27T21:16:38Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1220,
+        "titre": "fix(db): the schema never moves without a copy, and an older program never opens a newer database",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1220",
+        "branche": "fix/snapshot-before-migration",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-28T02:43:02Z",
+        "creeLe": "2026-11-27T21:15:16Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1219,
+        "titre": "fix(connectors): a connector is authorised and used with the rights its operations need",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1219",
+        "branche": "fix/connector-scopes-as-data",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T20:57:23Z",
+        "creeLe": "2026-11-27T20:40:52Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1217,
+        "titre": "fix(state): config, master key and pid record are never lost by an ordinary event",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1217",
+        "branche": "fix/safe-state-files",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T20:17:42Z",
+        "creeLe": "2026-11-27T19:38:11Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1213,
+        "titre": "fix(memory): every change to a fact goes through one guarded function that keeps the previous version",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1213",
+        "branche": "fix/memory-guarded-mutation",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T19:32:47Z",
+        "creeLe": "2026-11-27T19:32:47Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1212,
+        "titre": "fix(tools): one text layer under every file tool: encoding, BOM and line endings kept, non-text refused, stale writes refused",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1212",
+        "branche": "fix/file-tools-text-layer",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T19:43:57Z",
+        "creeLe": "2026-11-27T19:31:46Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1211,
+        "titre": "fix(schedules): changing one thing in a schedule changes only that thing",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1211",
+        "branche": "fix/schedule-edit-keeps-the-rest",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T19:25:19Z",
+        "creeLe": "2026-11-27T19:25:19Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1210,
+        "titre": "fix(runner): guards stop a run only on facts, and open work keeps it open",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1210",
+        "branche": "fix/guards-do-not-kill-work",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T19:18:20Z",
+        "creeLe": "2026-11-27T19:18:20Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1190,
+        "titre": "fix(git): internal git runs through one launcher with a fixed configuration and a scrubbed environment",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1190",
+        "branche": "fix/internal-git-fixed-config",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T16:40:06Z",
+        "creeLe": "2026-11-27T15:36:41Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1189,
+        "titre": "refactor(shared): one secret masker, the stream form derived from it",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1189",
+        "branche": "fix/one-masker",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T15:35:51Z",
+        "creeLe": "2026-11-27T15:35:51Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1188,
+        "titre": "fix(llm): a model call goes to the stored address or the official one, with the stored key",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1188",
+        "branche": "fix/model-key-destination",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T14:53:27Z",
+        "creeLe": "2026-11-27T14:53:27Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
+        "numero": 1187,
+        "titre": "fix(auth): one admission rule for every request on both servers",
+        "etat": "OPEN",
+        "url": "https://github.com/Kwintspiracy/nodal-agents/pull/1187",
+        "branche": "fix/request-origin-proof",
+        "brouillon": false,
+        "etiquettes": [],
+        "majLe": "2026-11-27T15:40:09Z",
+        "creeLe": "2026-11-27T14:43:34Z",
+        "finiLe": null,
+        "release": null,
+        "ci": "vert",
+        "revue": {
+          "passes": 0,
+          "lastReviewer": null,
+          "lastDate": null,
+          "lastVerdict": null,
+          "counts": null,
+          "status": "in-review",
+          "warnings": []
+        },
+        "parUnAgent": true,
+        "faitsVerifies": true,
+        "colonne": "In review"
+      },
+      {
+        "type": "pr",
         "numero": 1073,
         "titre": "Print skill: follow a submitted job to its end when the print tool can, and say \"printed\" only then",
         "etat": "OPEN",
@@ -107706,21 +108940,21 @@
   "release": {
     "npmInjoignable": false,
     "jamaisPubliee": false,
-    "verifieLe": "2026-11-27T12:50:42.254Z",
+    "verifieLe": "2026-12-17T10:24:36.237Z",
     "surNpm": "0.9.10",
     "publieeLe": "2026-11-16T03:18:35.128Z",
     "versionDuDepot": "0.9.10",
     "dernierTag": "v0.9.10",
-    "commitsDepuisLeTag": 18,
+    "commitsDepuisLeTag": 37,
     "depotEnAvance": false
   },
   "deploiement": {
     "runsLus": 30,
     "dernierSucces": {
-      "le": "2026-11-27T11:17:10Z",
-      "evenement": "pull_request_target",
+      "le": "2026-12-17T07:45:49Z",
+      "evenement": "schedule",
       "sha": null,
-      "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/45988930160"
+      "url": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/50003346844"
     },
     "depuis": {
       "enCours": 0,
@@ -107737,11 +108971,11 @@
       }
     ],
     "complet": false,
-    "le": "2026-11-27T12:50:43.228Z"
+    "le": "2026-12-17T10:24:37.108Z"
   },
   "depotNom": "Kwintspiracy/nodal-agents",
   "rangement": {
-    "le": "2026-11-27T12:50:43.584Z",
+    "le": "2026-12-17T10:24:37.445Z",
     "fichiers": {
       "apps/cli/src/tests/already-running.test.ts": {
         "domaine": "install",
