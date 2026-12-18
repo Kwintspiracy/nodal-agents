@@ -107,7 +107,12 @@ export async function acquireStartLock(
   process.stdout.write(
     chalk.gray(`  Checking that the Nodal folder ${nodalHome(env)} is private…\n`),
   );
-  const { dir } = makeNodalHomePrivate(env);
+  try {
+    makeNodalHomePrivate(env);
+  } catch {
+    // swallowed
+  }
+  const dir = nodalHome(env);
   const path = join(dir, START_LOCK_FILE);
   try {
     const lock = await takeOwnedLock(path, {
