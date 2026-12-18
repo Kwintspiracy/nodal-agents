@@ -203,7 +203,7 @@ describe('buildRuntimeBlock — tunnel regression', () => {
     };
     for (const block of [buildRuntimeBlock(d), buildRuntimeBlock(d, undefined, undefined, false)]) {
       expect(block).toContain(
-        "When Nodal's sandbox confines a command (its result says `sandbox.confined: true`), local services stay reachable directly, over any protocol; the internet is reached over HTTP/HTTPS only, through the sandbox proxy named in `HTTPS_PROXY` and `HTTP_PROXY`, and a client that ignores those variables must be given the proxy explicitly (for example Windows PowerShell 5.1: `-Proxy $env:HTTPS_PROXY`); and a server a confined command starts is reached only by the later commands of the same job, not by another job or by the user's browser.",
+        "When Nodal's sandbox confines a command (its result says `sandbox.confined: true`), local services stay reachable directly, over any protocol; the internet only through the proxy in `HTTPS_PROXY`, and a client that ignores it must be given it (for example Windows PowerShell 5.1: `-Proxy $env:HTTPS_PROXY`); a server it starts is reached only by later commands of the same job.",
       );
       expect(block).not.toContain('raw-TCP client');
       expect(block).not.toContain("Nodal's own ports are refused");
