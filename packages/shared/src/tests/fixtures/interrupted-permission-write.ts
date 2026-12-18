@@ -13,7 +13,12 @@
 //   - `skip`: run with the list of files emptied, and its answer returned: the
 //     reading after finds the files as they were;
 //   - `hang`: run with a 1 ms bound, so the real tool really is cut and Node
-//     answers ETIMEDOUT, as it does past the product's own bound.
+//     answers ETIMEDOUT, as it does past the product's own bound. The cut may
+//     come before the script sets anything (the bound covers the start of
+//     PowerShell too): what it proves is what the call that sets the
+//     permissions gives when it does not answer within its bound, not a write
+//     cut halfway. A write stopped after the folder is set is proven by `fail`
+//     and `skip` only.
 // POSIX: the folder's chmod is the real one; the first chmod of a file inside
 // it throws (`fail`) or does nothing (`skip`). POSIX runs no tool: no `hang`.
 

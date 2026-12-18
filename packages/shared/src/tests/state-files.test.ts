@@ -529,7 +529,7 @@ describe('a file that carries a secret is written only into a private folder @ca
   );
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: a new folder whose permissions are cut at the bound while being set says so, and nothing is written',
+    'Windows: a new folder whose call that sets the permissions does not answer within its bound says so, and nothing is written',
     () => {
       const parent = join(dir, 'open parent');
       mkdirSync(parent);

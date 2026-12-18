@@ -507,7 +507,7 @@ describe('a change of permissions that does not finish says what it was changing
   });
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: a write cut at its bound: it says it could not finish setting, never that it could not check',
+    'Windows: the call that sets the permissions does not answer within its bound: it says it could not finish setting, never that it could not check',
     () => {
       const { dir, config } = wideHome();
       const err = refusalWith('hang', dir);
