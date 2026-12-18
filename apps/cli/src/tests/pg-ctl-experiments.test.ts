@@ -798,7 +798,7 @@ try {
   const t0 = Date.now();
   const c = spawn(o.pgCtl, o.args, {
     cwd: o.cwd,
-    env: { ...process.env, ...o.env },
+    env: o.envExact ?? { ...process.env, ...o.env },
     stdio: fd !== null ? ['ignore', fd, fd] : o.output === 'pipes' ? ['ignore', 'pipe', 'pipe'] : 'ignore',
     windowsHide: true,
   });
@@ -874,6 +874,7 @@ async function startA3(
   kind: LauncherKind,
   form: StartForm = 'a3',
   linger = 0,
+  launchEnv?: NodeJS.ProcessEnv,
 ): Promise<A3Start> {
   const base = scratch();
   const script = join(base, 'launcher.cjs');
@@ -916,6 +917,7 @@ async function startA3(
           env: { PGDATA: data },
           output: form === 'wp' ? 'pipes' : 'ignore',
           linger,
+          envExact: launchEnv !== undefined ? { ...launchEnv, PGDATA: data } : undefined,
 
           log,
           status,
@@ -1327,6 +1329,7 @@ const PRINTER = `process.stdout.write(process.argv[2] ?? '(nothing)');\n`;
 async function askTheInterpreter(
   path: string,
   dir: string,
+  env: NodeJS.ProcessEnv,
 ): Promise<{ unchanged: boolean; ms: number; exit: number | undefined }> {
   const printer = join(dir, 'print-arg.cjs');
   if (!existsSync(printer)) writeFileSync(printer, PRINTER);
@@ -1335,13 +1338,22 @@ async function askTheInterpreter(
   // more pair.
   const line = `""${process.execPath}" "${printer}" "${path}""`;
   const t0 = Date.now();
-  const r = await execa(process.env['ComSpec'] ?? 'cmd.exe', ['/c', line], {
+  // The UCRT's _popen runs `<COMSPEC> /c <command>`, COMSPEC read from the
+  // process's own environment, `cmd.exe` when it is unset (popen.cpp,
+  // get_comspec and slash_c): the same program, the same single option, from
+  // the environment the start will have.
+  const comspec =
+    Object.entries(env).find(([k]) => k.toUpperCase() === 'COMSPEC')?.[1] ?? 'cmd.exe';
+  const r = await execa(comspec, ['/c', line], {
+    env,
+    extendEnv: false,
     windowsVerbatimArguments: true,
     windowsHide: true,
     reject: false,
     timeout: 30_000,
   });
-  return { unchanged: String(r.stdout) === path, ms: Date.now() - t0, exit: r.exitCode };
+  const returned = String(r.stdout);
+  return { unchanged: returned === path, ms: Date.now() - t0, exit: r.exitCode };
 }
 
 const DE_KEYS = {
@@ -1371,6 +1383,19 @@ async function putDelayedExpansion(hive: keyof typeof DE_KEYS, value: string): P
   if (r.exitCode !== 0) throw new Error(`reg add ${hive} exit ${String(r.exitCode)}`);
 }
 
+/**
+ * Folders whose rewriting depends on what the interpreter knows, not on a
+ * character: two dynamic variables, absent from every environment and expanded
+ * all the same; and a name defined in only one of the two environments, the
+ * CLI's and the one the start is given.
+ */
+const WP_EXTRA_FOLDERS: Array<[string, string]> = [
+  ['a dynamic %NAME% (CD)', 'a%CD%b'],
+  ['a dynamic %NAME% (RANDOM)', 'a%RANDOM%b'],
+  ['a %NAME% defined only in the launch environment', 'a%NODAL_PROBE_LAUNCH_ONLY%b'],
+  ['a %NAME% defined only in the CLI environment', 'a%NODAL_PROBE_CLI_ONLY%b'],
+];
+
 describe.runIf(want('wp') && WIN)(
   'EXPERIMENT wp: pg_ctl output in pipes, and the interpreter asked @cap:installer-et-demarrer/moteur',
   () => {
@@ -1383,9 +1408,14 @@ describe.runIf(want('wp') && WIN)(
       };
       say(`wp, delayed expansion as found on the runner: ${JSON.stringify(original)}`);
       const lines: string[] = [];
+      // The CLI's environment and the start's differ by two names, one each.
+      process.env['NODAL_PROBE_CLI_ONLY'] = 'cli';
+      const launchEnv: NodeJS.ProcessEnv = { ...process.env, NODAL_PROBE_LAUNCH_ONLY: 'launch' };
+      delete launchEnv['NODAL_PROBE_CLI_ONLY'];
+      const folders = [...SHELL_FOLDERS, ...WP_EXTRA_FOLDERS];
       try {
         // One copy of the installation per folder, made once.
-        const prepared = SHELL_FOLDERS.map(([name, folder]) => {
+        const prepared = folders.map(([name, folder]) => {
           const base = scratch();
           const odd = join(base, `q ${folder}`);
           mkdirSync(odd, { recursive: true });
@@ -1416,7 +1446,7 @@ describe.runIf(want('wp') && WIN)(
               // The path as the postmaster passes it: find_my_exec's result,
               // canonicalised with forward slashes (exec.c, canonicalize_path).
               const asked = p.copied
-                ? await askTheInterpreter(`${toPosixPath(bin)}/postgres.exe`, p.base)
+                ? await askTheInterpreter(`${toPosixPath(bin)}/postgres.exe`, p.base, launchEnv)
                 : null;
               let line: string;
               try {
@@ -1438,7 +1468,16 @@ describe.runIf(want('wp') && WIN)(
                 clusters.push({ pgCtl: join(bin, 'pg_ctl.exe'), data });
                 const port = await pickFreePort();
                 const log = join(logs, 'postgres.log');
-                const started = await startA3(bin, data, log, `-p ${port}`, 'console', 'wp');
+                const started = await startA3(
+                  bin,
+                  data,
+                  log,
+                  `-p ${port}`,
+                  'console',
+                  'wp',
+                  0,
+                  launchEnv,
+                );
                 const ok = started.pgCtl?.code === 0;
                 const stop = ok ? await stopA3(bin, data) : 'not started';
                 line =
@@ -1452,12 +1491,13 @@ describe.runIf(want('wp') && WIN)(
           }
         }
       } finally {
+        delete process.env['NODAL_PROBE_CLI_ONLY'];
         for (const hive of ['HKLM', 'HKCU'] as const) {
           const v = original[hive];
           await putDelayedExpansion(hive, v === 'absent' ? 'absent' : String(Number(v)));
         }
       }
-      expect(lines).toHaveLength(SHELL_FOLDERS.length * 2 * 3);
+      expect(lines).toHaveLength(folders.length * 2 * 3);
     }, 2_400_000);
 
     for (const kind of ['console', 'no console'] as const) {
