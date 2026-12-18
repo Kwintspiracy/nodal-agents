@@ -327,6 +327,86 @@ const t = setInterval(() => {
 );
 
 describe.runIf(PROBE && ON_WINDOWS)(
+  'EXPERIMENT: which data directories pg_ctl start carries (#1263) @cap:installer-et-demarrer/moteur',
+  () => {
+    // pg_ctl writes the postgres path, the data directory and the log IN CLEAR
+    // into its own `cmd /C` line (pg_ctl.c start_postmaster): a value cmd
+    // would read there is measured, folder by folder.
+    const FOLDERS: Array<[string, string]> = [
+      ['space, &, parentheses, non-ASCII', 'a b&c(d) é字'],
+      ['percent', 'a%PATH%b'],
+      ['exclamation', 'a!PATH!b'],
+      ['caret', 'a^b'],
+    ];
+
+    it('initdb, pg_ctl start -w, one connection and pg_ctl stop, in folders holding characters cmd reads', async () => {
+      const b = await binaries();
+      const results: Record<string, string> = {};
+      for (const [name, folder] of FOLDERS) {
+        const base = join(scratch(), `q ${folder}`);
+        mkdirSync(base, { recursive: true });
+        const data = join(base, 'data');
+        const log = join(base, 'postgres.log');
+        const init = await execa(
+          b.initdb,
+          ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--locale=C'],
+          { reject: false, timeout: 180_000 },
+        );
+        if (init.exitCode !== 0) {
+          results[name] = `initdb exit ${String(init.exitCode)}`;
+          console.log(
+            `[console probe] pg_ctl folder, ${name}: initdb exit ${String(init.exitCode)}: ${JSON.stringify(
+              String(init.stderr).slice(-1500),
+            )}`,
+          );
+          continue;
+        }
+        clusters.push({ pgCtl: b.pgCtl, data });
+        const port = await pickFreePort();
+        const start = await execa(
+          b.pgCtl,
+          ['start', '-D', data, '-o', `-p ${port}`, '-l', log, '-w', '-t', '60'],
+          { reject: false, timeout: 120_000, stdio: 'ignore' },
+        );
+        let connected = 'no';
+        if (start.exitCode === 0) {
+          const EmbeddedPostgres = await importEmbeddedPostgres();
+          const client = new EmbeddedPostgres({
+            databaseDir: data,
+            user: 'postgres',
+            password: 'unused-trust-authentication',
+            port,
+            persistent: true,
+            onLog: () => {},
+            onError: () => {},
+          }).getPgClient('postgres', '127.0.0.1');
+          try {
+            await client.connect();
+            const r = await client.query<{ d: string }>('show data_directory');
+            connected = String(r.rows[0]?.d);
+          } catch (err) {
+            connected = `failed: ${(err as Error).message}`;
+          } finally {
+            await client.end().catch(() => {});
+          }
+        }
+        const stop = await execa(b.pgCtl, ['stop', '-D', data, '-m', 'fast', '-w', '-t', '30'], {
+          reject: false,
+        });
+        results[name] =
+          `start ${String(start.exitCode)}, stop ${String(stop.exitCode)}, ` +
+          `data_directory reported ${JSON.stringify(connected)}, expected ${JSON.stringify(data)}`;
+        console.log(
+          `[console probe] pg_ctl folder, ${name}: ${results[name]}; log ${JSON.stringify(tail(log).slice(-800))}`,
+        );
+      }
+      // A measurement: each outcome is in the log above.
+      expect(Object.keys(results)).toEqual(FOLDERS.map(([n]) => n));
+    }, 600_000);
+  },
+);
+
+describe.runIf(PROBE && ON_WINDOWS)(
   'EXPERIMENT: what a constant cmd.exe line carries through quoted variables (#1263) @cap:installer-et-demarrer/moteur',
   () => {
     const ECHO = `require('node:fs'); console.log('ARGV ' + JSON.stringify(process.argv.slice(2)));\n`;
