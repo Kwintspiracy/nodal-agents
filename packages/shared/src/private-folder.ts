@@ -487,10 +487,12 @@ function faultOf(dir: string, reading: Reading): string | null {
  * POSIX: one `chmod` per path, the folder first.
  *
  * Several writes, then: a write that fails, or a call cut at its bound, may
- * leave some paths changed and others not. Nothing is undone (every write
- * narrows, none widens, and the next opening does what is missing); the
- * refusal says which paths were being changed and what they were
- * (`unfinishedChange`).
+ * leave some paths changed and others not. Nothing is undone: every write
+ * narrows, none widens. Whether a later opening finishes the change depends
+ * on why this one stopped (a tool cut at its bound may answer next time; a
+ * disk that keeps no per-user permissions never will), so the refusal says
+ * which paths were being changed and what they were (`unfinishedChange`),
+ * and what to do comes with its code, not from here.
  */
 function writeAndRead(
   dir: string,
@@ -665,9 +667,12 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
 
 /**
  * The one sentence a refusal that came after the writing began carries: the
- * paths Nodal was setting, what their permissions were, and that some may
- * already be the new ones. Nothing is undone: every write narrows, and the
- * next opening does what is missing.
+ * paths Nodal was setting, what their permissions were, that some may already
+ * be the new ones, and that nothing was undone. It promises nothing about the
+ * next start: a tool cut at its bound may answer then, a disk that keeps no
+ * per-user permissions refuses every start the same way. What to do is said by
+ * whoever turns the code into a message (`NodalHomeNotPrivateError`,
+ * state-files.ts), each for its own cause.
  */
 function unfinishedChange(dir: string, before: Reading, change: readonly string[]): string {
   const list = change.map((path) => {
@@ -676,7 +681,7 @@ function unfinishedChange(dir: string, before: Reading, change: readonly string[
   });
   return (
     `Nodal was setting the permissions of ${list.join(', ')}; some of them may already be ` +
-    'the new ones, and the next start sets what is missing'
+    'the new ones, and nothing was undone'
   );
 }
 

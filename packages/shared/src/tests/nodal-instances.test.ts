@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
+  PRIVATE_FOLDER_ADVICE,
   privateFileFault,
   privateFolderFault,
 } from '../private-folder';
@@ -427,8 +428,11 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
 
 // The permissions are written by several writes (the folder, then each secret
 // file; a chmod per path on POSIX). A refusal that comes after the writing
-// began says which paths were being set, what they were, and that some may
-// already be the new ones; nothing is undone, the next opening does the rest.
+// began says which paths were being set, what they were, that some may already
+// be the new ones and that nothing was undone. It promises nothing about the
+// next start: on a disk that keeps no per-user permissions every start is
+// refused the same way. What to do comes with the code: move the folder for a
+// folder that cannot be private, try again for a tool past its bound.
 describe('a change of permissions that does not finish says what it was changing @cap:installer-et-demarrer/moteur', () => {
   /** A Nodal folder and its config, both open to other accounts. */
   function wideHome(): { dir: string; config: string } {
@@ -462,7 +466,8 @@ describe('a change of permissions that does not finish says what it was changing
   function expectTheUnfinishedChange(message: string, dir: string, config: string): void {
     expect(message).toContain(`Nodal was setting the permissions of ${dir} (they were: `);
     expect(message).toContain(`${config} (they were: `);
-    expect(message).toContain('some of them may already be the new ones');
+    expect(message).toContain('some of them may already be the new ones, and nothing was undone');
+    expect(message).not.toMatch(/next (start|opening)|what is missing/);
     expect(message).not.toContain('Could not check');
   }
 
@@ -472,6 +477,7 @@ describe('a change of permissions that does not finish says what it was changing
     expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
     expect(err.message).toContain('setting its permissions failed (');
     expectTheUnfinishedChange(err.message, dir, config);
+    expect(err.message).toContain(PRIVATE_FOLDER_ADVICE);
     // Really half done: the folder is private, the config is not yet.
     if (process.platform === 'win32') {
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
@@ -489,13 +495,15 @@ describe('a change of permissions that does not finish says what it was changing
     }
   });
 
-  it('a write that leaves a path as it was: the reading after names it, with what was being changed', () => {
+  it('a write that leaves a path as it was (a disk that keeps no permissions): the reading after names it, says to move the folder, promises nothing', () => {
     const { dir, config } = wideHome();
     const err = refusalWith('skip', dir);
     expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
     expect(err.message).toContain('read again after Nodal set the permissions');
     expect(err.message).toContain(config);
     expectTheUnfinishedChange(err.message, dir, config);
+    expect(err.message).toContain(PRIVATE_FOLDER_ADVICE);
+    expect(err.message).not.toContain('Try again');
   });
 
   it.skipIf(process.platform !== 'win32')(
@@ -510,6 +518,8 @@ describe('a change of permissions that does not finish says what it was changing
         'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.',
       );
       expectTheUnfinishedChange(err.message, dir, config);
+      expect(err.message).toContain('Try again once the machine is less busy.');
+      expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
     },
   );
 });
