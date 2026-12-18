@@ -260,7 +260,7 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
     openNodalHome({ NODALAI_HOME: dir }, user);
     widen(dir, 0o755);
     vi.resetModules();
-    const other = await import('../nodal-instances.ts');
+    const other = await import('../nodal-instances');
     expect(other.openNodalHome).not.toBe(openNodalHome); // a second copy indeed
     // Not read again, so the widening is not seen, and nothing is changed.
     expect(other.openNodalHome({ NODALAI_HOME: dir }, user).madePrivate).toEqual([]);
