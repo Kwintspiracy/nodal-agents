@@ -1,7 +1,7 @@
 name: CI Windows
 
 # MEASUREMENT BRANCH for #1217, never merged: setting the Nodal folder's
-# permissions with icacls.exe instead of .NET, in full language and in
+# permissions with icacls.exe with no list file (/grant:r, /remove:g), in full language and in
 # PowerShell's constrained language mode (set for the machine, then removed
 # in a step that always runs).
 
@@ -29,18 +29,18 @@ jobs:
       - name: Measure, full language
         working-directory: apps/cli
         shell: pwsh
-        run: node node_modules/tsx/dist/cli.mjs measure-1217-icacls.mts full
+        run: node node_modules/tsx/dist/cli.mjs measure-1217-icacls-grant.mts full
 
       - name: Set constrained language mode for the machine
-        shell: pwsh
-        run: '[Environment]::SetEnvironmentVariable("__PSLockdownPolicy", "4", "Machine")'
+        shell: cmd
+        run: reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /t REG_SZ /d 4 /f
 
       - name: Measure, constrained language
         working-directory: apps/cli
-        shell: pwsh
-        run: node node_modules/tsx/dist/cli.mjs measure-1217-icacls.mts constrained
+        shell: cmd
+        run: node node_modules/tsx/dist/cli.mjs measure-1217-icacls-grant.mts constrained
 
       - name: Remove the machine setting
         if: always()
-        shell: pwsh
-        run: '[Environment]::SetEnvironmentVariable("__PSLockdownPolicy", $null, "Machine")'
+        shell: cmd
+        run: reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f
