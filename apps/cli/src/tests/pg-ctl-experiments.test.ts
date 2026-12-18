@@ -249,6 +249,66 @@ describe.runIf(want('a') && !ROOT)(
   },
 );
 
+// ── bs ─────────────────────────────────────────────────────────────────────
+//
+// The backslash, inside double quotes, keeps its meaning only before `$`, the
+// backquote, `"`, `\` and a newline (POSIX, Shell Command Language,
+// "Double-Quotes"). initdb finds postgres through `popen("\"<path>\" -V")`,
+// i.e. `sh -c`: an installation folder whose name holds a backslash before
+// another backslash, or before a newline, is measured here at creation, next to
+// a backslash before an ordinary letter, which "a" measured as working.
+
+const BACKSLASH_FOLDERS: Array<[string, string]> = [
+  ['a backslash before a letter', 'a\\b'],
+  ['a backslash before a backslash', 'a\\\\b'],
+  ['a backslash before a newline', 'a\\\nb'],
+];
+
+describe.runIf(want('bs') && !WIN && !ROOT)(
+  'EXPERIMENT bs: an installation folder holding a backslash, at creation @cap:installer-et-demarrer/moteur',
+  () => {
+    it('initdb, then a start, from an installation copied into each folder', async () => {
+      const b = await binaries();
+      const nativeDir = dirname(dirname(b.pgCtl));
+      const results: string[] = [];
+      for (const [name, folder] of BACKSLASH_FOLDERS) {
+        const base = scratch();
+        const odd = join(base, `q ${folder}`);
+        mkdirSync(odd, { recursive: true });
+        cpSync(nativeDir, join(odd, 'pg'), { recursive: true });
+        const bin = join(odd, 'pg', 'bin');
+        const data = join(base, 'data');
+        const log = join(base, 'postgres.log');
+        const failed = await initCluster(join(bin, 'initdb'), data);
+        let line: string;
+        if (failed !== null) {
+          line = `bs, ${name}: initdb FAILS (${failed}); data folder created ${String(existsSync(data))}`;
+        } else {
+          clusters.push({ pgCtl: join(bin, 'pg_ctl'), data });
+          const port = await pickFreePort();
+          const start = await execa(
+            join(bin, 'pg_ctl'),
+            ['start', '-D', data, '-o', `-p ${port}`, '-l', log, '-w', '-t', '60'],
+            { reject: false, timeout: 120_000, stdio: 'ignore' },
+          );
+          const read = start.exitCode === 0 ? await connectAndRead(data, port, 'trust') : 'no';
+          const stop = await execa(
+            join(bin, 'pg_ctl'),
+            ['stop', '-D', data, '-m', 'fast', '-w', '-t', '30'],
+            { reject: false },
+          );
+          line =
+            `bs, ${name}: initdb WORKS; start ${String(start.exitCode)}, stop ${String(stop.exitCode)}, ` +
+            `server answered from its data folder ${String(samePath(read, data))}`;
+        }
+        results.push(neutral(line, folder));
+        say(neutral(line, folder));
+      }
+      expect(results).toHaveLength(BACKSLASH_FOLDERS.length);
+    }, 600_000);
+  },
+);
+
 // ── a2 ─────────────────────────────────────────────────────────────────────
 //
 // The form that puts nothing of the person on the shell line: the data folder

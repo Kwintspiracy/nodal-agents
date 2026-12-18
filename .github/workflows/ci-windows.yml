@@ -296,7 +296,7 @@ jobs:
         timeout-minutes: 60
         env:
           NODAL_PG_PROBE: '1'
-          NODAL_PG_PROBE_ONLY: wp
+          NODAL_PG_PROBE_ONLY: bs
         working-directory: apps/cli
         run: pnpm exec vitest run src/tests/pg-ctl-experiments.test.ts
 
