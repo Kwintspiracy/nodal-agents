@@ -185,7 +185,7 @@ describe('down and the postmaster named by the lockfile @cap:installer-et-demarr
   });
 
   it('leaves a stale lockfile whose pid is gone alone, and claims nothing', async () => {
-    const dead = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+    const dead = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore', windowsHide: true });
     await new Promise((resolve) => dead.once('exit', resolve));
     expect(await waitForPidDead(dead.pid!, 5_000)).toBe(true);
     writeLockfile(dead.pid!);

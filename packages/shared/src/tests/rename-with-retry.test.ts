@@ -99,7 +99,7 @@ describe('renameWithRetry @cap:installer-et-demarrer/moteur', () => {
           join(dir, 'target'),
           marker,
         ],
-        { stdio: 'ignore' },
+        { stdio: 'ignore', windowsHide: true },
       );
       const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
       while (!existsSync(marker)) await new Promise((r) => setTimeout(r, 20));
@@ -166,7 +166,7 @@ describe('retryTransientHold @cap:installer-et-demarrer/moteur', () => {
           file,
           marker,
         ],
-        { stdio: 'ignore' },
+        { stdio: 'ignore', windowsHide: true },
       );
       const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
       while (!existsSync(marker)) await new Promise((r) => setTimeout(r, 20));

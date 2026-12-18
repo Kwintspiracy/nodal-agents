@@ -164,7 +164,7 @@ describe('pickFreePort', () => {
     expect(readdirSync(dir)).toEqual([`30500.${process.ppid}`]);
     // Le même port, réservé par un processus qui ne tourne plus : rendu.
     rmSync(join(dir, `30500.${process.ppid}`));
-    const dead = spawnSync(process.execPath, ['-e', '0']).pid!;
+    const dead = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }).pid!;
     writeFileSync(join(dir, `30500.${dead}`), '');
     expect(await pickFreePort([], deps)).toBe(30_500);
     expect(readdirSync(dir).sort()).toEqual([`30500.${dead}`, `30500.${process.pid}`].sort());
