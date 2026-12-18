@@ -216,8 +216,8 @@ describe.skipIf(SKIP_REASON !== '')(
         });
         expect(livePostmasterPid(dataDir)).toBeNull();
       } finally {
-        // MUTATION (#1258 pass 5, reverted by the next commit): nothing put back.
-        void order;
+        dns.setDefaultResultOrder(order);
+        await held?.close();
       }
     }, 300_000);
   },

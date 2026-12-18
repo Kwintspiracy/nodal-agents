@@ -305,12 +305,10 @@ async function main(): Promise<void> {
   // slow, and before this runner listens, so a start is never healthy with
   // that address left to another program. A twin that cannot be held, or is
   // lost later, ends the process with a code the launcher reads.
-  // MUTATION (#1258 pass 5, reverted by the next commit): the twin not held in main().
-  if (process.env['NODAL_MUTATION_NEVER_SET'] === 'set')
-    await holdRunnerLoopbackTwin(runnerEnv, {
-      exit: (code) => process.exit(code),
-      log: console,
-    });
+  await holdRunnerLoopbackTwin(runnerEnv, {
+    exit: (code) => process.exit(code),
+    log: console,
+  });
   // Before anything reads or writes the home (secrets.key, workspaces, the
   // sandbox): declare this instance to the others, then create it. A runner
   // started without `up` is declared all the same (#787, review pass 2).
