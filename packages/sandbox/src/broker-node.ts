@@ -25,10 +25,11 @@
 // commande : elle n'est jamais lancée hors du bac à sable à sa place.
 
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { sandboxHostDir } from './job-host';
+import { isProcessAlive } from './process-tree';
 
 /**
  * La version épinglée du Node du courtier : la dernière 24 LTS (Krypton) au
@@ -228,6 +229,7 @@ async function download(
       throw new Error(`SHA-256 mismatch for ${a}/node.exe: expected ${expected}, got ${got}`);
     }
     await mkdir(dir, { recursive: true });
+    await removeOrphanParts(dir);
     // Écriture atomique : un fichier temporaire renommé, pour qu'un node.exe
     // présent soit toujours complet et vérifié.
     await writeFile(tmp, bytes);
@@ -240,6 +242,20 @@ async function download(
     throw new BrokerNodeUnavailable(
       `could not obtain Node ${version} (${a}) for the sandbox broker: ${e instanceof Error ? e.message : String(e)}`,
     );
+  }
+}
+
+/**
+ * Un fichier temporaire (`node.exe.<pid>.part`) laissé par un processus mort
+ * en pleine écriture (Nodal arrêté pendant le téléchargement) ne reste pas :
+ * il est retiré au téléchargement suivant. Celui d'un processus vivant (un
+ * autre Nodal qui télécharge en même temps) est laissé.
+ */
+async function removeOrphanParts(dir: string): Promise<void> {
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    const m = /^node\.exe\.(\d+)\.part$/.exec(name);
+    if (!m || isProcessAlive(Number(m[1]))) continue;
+    await rm(join(dir, name), { force: true }).catch(() => undefined);
   }
 }
 

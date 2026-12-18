@@ -75,8 +75,9 @@ export class SandboxProbeAbandoned extends Error {
  *     `SANDBOX_PROBE_TIMEOUT`. Celui qui pose l'échéance POSSÈDE l'annulation :
  *     le signal de la sonde est abattu, et le backend arrête son travail
  *     (ses commandes tuées, son conteneur fermé, par le ménage borné de
- *     probe-session.ts, qui dit ce qu'il n'a pas pu faire :
- *     `SANDBOX_PROBE_CLEANUP_FAILED`). L'état n'attend pas ce ménage ;
+ *     probe-session.ts, repris par la relâche ci-dessous, qui dit à sa borne
+ *     ce qui n'a pas pu être fait : `SANDBOX_RELEASE_FAILED`). L'état
+ *     n'attend pas ce ménage ;
  *   - une sonde qui finit quand même après l'échéance, sans tenir compte du
  *     signal : sa fin est journalisée (`SANDBOX_PROBE_LATE`) et ne change
  *     rien. Un redémarrage de Nodal remesure.

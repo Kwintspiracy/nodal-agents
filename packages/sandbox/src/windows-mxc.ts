@@ -53,11 +53,11 @@ import {
   type SandboxLimitCode,
 } from '@nodal-agents/shared/sandbox-settings';
 import { sandboxDeniedPaths, nodalDeniedEndpoints, NodalPortsUnknown } from './policy';
-import { ProbeSession, SANDBOX_PROBE_CLEANUP_MS, settleWithin } from './probe-session';
+import { ProbeSession, releaseWithin } from './probe-session';
 import { startNodalProxy, type NodalProxy } from './proxy';
 import { ensureJobHostScript, sandboxHostDir } from './job-host';
 import { HostJobContainer, definedEnv } from './host-container';
-import { MxcBroker, mxcErrorText, type MxcErrorFields } from './mxc-broker';
+import { BROKER_STOP_GRACE_MS, MxcBroker, mxcErrorText, type MxcErrorFields } from './mxc-broker';
 import {
   BrokerNodeUnavailable,
   ensureBrokerNode,
@@ -785,12 +785,14 @@ export function mxcBackend(
     typeof brokerNode === 'string'
       ? Promise.resolve(brokerNode)
       : ensureBrokerNode({ ...brokerNode, signal: lifetime.signal });
-  const broker = (nodePath: string): MxcBroker =>
-    (brokerClient ??= new MxcBroker(
+  const broker = (nodePath: string): MxcBroker => {
+    notReleased();
+    return (brokerClient ??= new MxcBroker(
       sdkFrom,
       nodePath,
       typeof brokerNode === 'string' ? undefined : pinnedBrokerNodeSha(brokerNode),
     ));
+  };
 
   /**
    * Ouvre un conteneur. Celui de la SONDE est à sa session (`session`) :
@@ -991,23 +993,43 @@ export function mxcBackend(
 
   /**
    * LA RELÂCHE (#1243) : le bac à sable est indisponible pour ce processus.
-   * La sonde d'abord, par son propre ménage (ses commandes tuées avant leurs
-   * conteneurs ; il dit ce qu'il laisse). Puis, dans la borne du ménage, le
-   * courtier (ses demandes rejetées, arrêté, par sa poignée s'il est figé) et
-   * le proxy, même s'il démarre encore (il est fermé dès qu'il a démarré). Un
-   * téléchargement du Node du courtier en cours est interrompu par `lifetime`.
+   * `lifetime` est abattu (plus rien ne se lance ; un téléchargement du Node du
+   * courtier s'arrête), puis `releaseWithin`, dans UNE borne : le proxy fermé
+   * tout de suite (même s'il démarre encore : fermé dès qu'il a démarré), le
+   * ménage de la sonde (ses commandes, puis ses conteneurs), puis le courtier,
+   * au plus tard quand il ne reste que son délai de grâce ; ce qui reste à la
+   * borne est dit une fois (`SANDBOX_RELEASE_FAILED`).
    */
   const release = (log: SandboxLog): Promise<void> =>
     (released ??= (async (): Promise<void> => {
       lifetime.abort(new SandboxStartError(RELEASED));
-      await probeSession?.cleanup();
-      const steps = [];
-      if (brokerClient) steps.push({ what: 'the sandbox broker', done: brokerClient.close() });
-      if (proxyOnce) {
-        steps.push({ what: 'the sandbox proxy', done: proxyOnce.then((p) => p.close()) });
-      }
-      const remaining = await settleWithin(steps, SANDBOX_PROBE_CLEANUP_MS);
-      if (remaining.length > 0) log('SANDBOX_RELEASE_FAILED', { remaining });
+      const proxyStarted = proxyOnce;
+      await releaseWithin(
+        {
+          now: proxyStarted
+            ? [
+                {
+                  what: 'the sandbox proxy',
+                  close: () =>
+                    proxyStarted.then(
+                      (p) => p.close(),
+                      // Un proxy qui n'a pas démarré n'a rien à fermer.
+                      () => undefined,
+                    ),
+                },
+              ]
+            : [],
+          ...(probeSession ? { session: probeSession } : {}),
+          after: [
+            {
+              what: 'the sandbox broker',
+              close: () => brokerClient?.close() ?? Promise.resolve(),
+            },
+          ],
+          afterNeedsMs: BROKER_STOP_GRACE_MS + 1_000,
+        },
+        log,
+      );
     })());
 
   return { probe, openContainer, release };

@@ -23,6 +23,7 @@ import { closedLocalPort, fakeMxcSdk, mustDie } from '@nodal-agents/test-kit';
 import { createSandbox } from '../status';
 import { mxcBackend } from '../windows-mxc';
 import { startNodalProxy, type NodalProxy } from '../proxy';
+import { SandboxStartError } from '../types';
 
 /** Le port de `url` refuse-t-il une connexion ? Relu jusqu'à `ms`, la relâche n'étant pas attendue par l'état. */
 async function refusesWithin(url: string, ms: number): Promise<boolean> {
@@ -176,6 +177,188 @@ describe('an unavailable sandbox holds nothing anymore: its broker stopped, its 
     60_000,
   );
 });
+
+describe('the release meets each thing the sandbox may have in progress (#1243, tous systèmes) @cap:executer-une-commande/moteur', () => {
+  it("a download of the broker's Node in progress: the release stops it, nothing is written", async () => {
+    const sdk = fakeMxcSdk('refuse');
+    let downloadSignal: AbortSignal | undefined;
+    try {
+      const backend = mxcBackend(
+        sdk.load,
+        'deny-all',
+        {
+          distBaseUrl: 'https://example.test/dist/',
+          expectedSha256: '0'.repeat(64),
+          fetchBytes: (_url, signal) => {
+            downloadSignal = signal;
+            return new Promise<Uint8Array>((_, reject) =>
+              signal.addEventListener('abort', () => reject(signal.reason)),
+            );
+          },
+        },
+        undefined,
+        sdk.sdkFrom,
+      );
+      const status = await createSandbox(backend, {
+        log: () => undefined,
+        deadlineMs: 1_000,
+      }).status();
+      expect(status).toMatchObject({ state: 'unavailable', code: 'SANDBOX_PROBE_TIMEOUT' });
+      await backend.release(() => undefined);
+      expect(downloadSignal?.aborted).toBe(true);
+      expect(sdk.received()).toEqual([]);
+    } finally {
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  });
+
+  it('a proxy still starting at the release: it is closed as soon as it has started', async () => {
+    const sdk = fakeMxcSdk('refuse');
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    let relay: NodalProxy | undefined;
+    try {
+      const backend = mxcBackend(
+        sdk.load,
+        'proxy',
+        process.execPath,
+        async () => {
+          await gate;
+          return (relay = await startNodalProxy([]));
+        },
+        sdk.sdkFrom,
+      );
+      const logged: string[] = [];
+      const status = await createSandbox(backend, {
+        log: (c) => logged.push(c),
+        deadlineMs: 1_000,
+      }).status();
+      expect(status).toMatchObject({ state: 'unavailable', code: 'SANDBOX_PROBE_TIMEOUT' });
+      open();
+      await backend.release(() => undefined);
+      expect(relay, 'the proxy did start').toBeDefined();
+      expect(await refusesWithin(relay!.url, 2_000)).toBe(true);
+      expect(logged).toEqual(['SANDBOX_UNAVAILABLE']);
+    } finally {
+      open();
+      await relay?.close();
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  });
+
+  it('an opening that resumes after the release (it was loading the SDK): no broker is started, it says why', async () => {
+    const sdk = fakeMxcSdk('run');
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    try {
+      const backend = mxcBackend(
+        () => gate.then(() => sdk.load()),
+        'deny-all',
+        process.execPath,
+        undefined,
+        sdk.sdkFrom,
+      );
+      const opening = backend.openContainer([], { PATH: process.env['PATH'] });
+      opening.catch(() => undefined);
+      await backend.release(() => undefined);
+      open();
+      const err = await opening.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err instanceof SandboxStartError ? err.backendMessage : err).toBe(
+        'SANDBOX_RELEASED: the sandbox is unavailable for this process and was released',
+      );
+      // Give a broker the time to appear, if one were started.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await sdk.held()).toEqual({ brokers: [], hosts: [] });
+    } finally {
+      open();
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  });
+
+  it('a second release is the first one: the same promise, nothing done twice', async () => {
+    const sdk = fakeMxcSdk('refuse');
+    try {
+      const backend = mxcBackend(sdk.load, 'deny-all', process.execPath, undefined, sdk.sdkFrom);
+      const first = backend.release(() => undefined);
+      expect(backend.release(() => undefined)).toBe(first);
+      await first;
+    } finally {
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  });
+
+  it(
+    'the Nodal process dies outright while its broker holds an open container: the broker and the container go with it',
+    () => nodalDiesOutright('run'),
+    60_000,
+  );
+
+  // A frozen broker reads nothing, not even the end of its input: only the
+  // operating system can take it with its parent (Windows ties them).
+  it.runIf(process.platform === 'win32')(
+    'the Nodal process dies outright while its broker is frozen on an opening (Windows): the broker goes with it',
+    () => nodalDiesOutright('silent'),
+    60_000,
+  );
+});
+
+/** Un processus « Nodal » ouvre un conteneur, puis meurt d'un coup : son courtier et son conteneur ne lui survivent pas. */
+async function nodalDiesOutright(mode: 'run' | 'silent'): Promise<void> {
+  const sdk = fakeMxcSdk(mode);
+  const dir = mkdtempSync(join(tmpdir(), 'nodal-death-'));
+  const here = dirname(fileURLToPath(import.meta.url));
+  const tsx = resolve(here, '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const script = join(dir, 'runner.mts');
+  const sdkModule = pathToFileURL(
+    join(dirname(sdk.sdkFrom), 'node_modules', '@microsoft', 'mxc-sdk', 'v1.mjs'),
+  ).href;
+  writeFileSync(
+    script,
+    [
+      `import { mxcBackend } from ${JSON.stringify(pathToFileURL(resolve(here, '..', 'index.ts')).href)};`,
+      `const backend = mxcBackend(() => import(${JSON.stringify(sdkModule)}), 'deny-all', process.execPath, undefined, ${JSON.stringify(sdk.sdkFrom)});`,
+      `void backend.openContainer([], { PATH: process.env.PATH }).then(() => console.log('OPENED'), (e) => console.log('FAILED ' + e));`,
+      `setInterval(() => {}, 1000);`,
+    ].join('\n'),
+  );
+  const child = spawn(process.execPath, [tsx, script], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: process.env,
+  });
+  let said = '';
+  child.stdout?.on('data', (d: Buffer) => (said += String(d)));
+  child.stderr?.on('data', (d: Buffer) => (said += String(d)));
+  try {
+    // run: the container is open; silent: the broker has the request.
+    for (let i = 0; i < 400; i++) {
+      const { brokers, hosts } = await sdk.held();
+      if (
+        brokers.length > 0 &&
+        (mode === 'silent' || (hosts.length > 0 && said.includes('OPENED')))
+      )
+        break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const { brokers, hosts } = await sdk.held();
+    expect(brokers, said).toHaveLength(1);
+    if (mode === 'run') expect(hosts, said).toHaveLength(1);
+    child.kill();
+    for (const h of hosts) await mustDie(h, 'the container host', 'the death of the Nodal process');
+    await mustDie(brokers[0]!, 'the broker', 'the death of the Nodal process');
+  } finally {
+    child.kill();
+    await sdk.stop();
+    sdk.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe.runIf(process.platform === 'win32')(
   'the proxy is not reachable from the container: unavailable, then the broker, the container host and the proxy are gone (#1243, Windows) @cap:executer-une-commande/moteur',

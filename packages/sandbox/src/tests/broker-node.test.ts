@@ -7,7 +7,8 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -190,5 +191,22 @@ describe('ensureBrokerNode — a download nobody waits for anymore is stopped, a
     d.finish();
     expect(await staying).toBe(join(brokerNodeDir(BROKER_NODE_VERSION, ARCH), 'node.exe'));
     expect(d.sawAbort()).toBe(false);
+  });
+});
+
+describe('ensureBrokerNode — a partial file left by a Nodal that died while downloading does not stay (#1243) @cap:executer-une-commande/moteur', () => {
+  it("the next download removes a dead process's partial file, and leaves a live one's", async () => {
+    const nodeDir = brokerNodeDir(BROKER_NODE_VERSION, ARCH);
+    mkdirSync(nodeDir, { recursive: true });
+    // A process that has ended: its partial file is an orphan.
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    writeFileSync(join(nodeDir, `node.exe.${dead}.part`), 'half');
+    // This very process is alive: another download in progress, left alone.
+    writeFileSync(join(nodeDir, `node.exe.${process.pid}.part.other`), 'not a partial name');
+    writeFileSync(join(nodeDir, `node.exe.${process.ppid}.part`), 'live');
+    await ensureBrokerNode(deps(), BROKER_NODE_VERSION, ARCH);
+    expect(readdirSync(nodeDir).sort()).toEqual(
+      ['node.exe', `node.exe.${process.pid}.part.other`, `node.exe.${process.ppid}.part`].sort(),
+    );
   });
 });

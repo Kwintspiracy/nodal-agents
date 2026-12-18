@@ -167,8 +167,10 @@ export interface SandboxBackend {
    * l'abandon de la sonde quand il y en a un), car plus rien ne sera confiné
    * dans ce processus. Ensuite le backend ne retient plus rien : aucune
    * demande en attente, aucun processus auxiliaire, aucun serveur à l'écoute,
-   * aucun minuteur. Borné ; ce qu'il n'a pas pu relâcher est dit dans `log`
-   * (`SANDBOX_RELEASE_FAILED`). Une fois relâché, le backend n'ouvre plus de
+   * aucun minuteur. UNE borne, qui part quand la relâche commence ; ce qui
+   * reste à la borne (sa sonde comprise : son ménage est repris par la
+   * relâche) est dit UNE fois dans `log` (`SANDBOX_RELEASE_FAILED`,
+   * `releaseWithin`, probe-session.ts). Une fois relâché, le backend n'ouvre plus de
    * conteneur. Ne rejette jamais.
    */
   release(log: SandboxLog): Promise<void>;

@@ -6,7 +6,9 @@
 
 import { describe, it, expect } from 'vitest';
 import { createSandbox } from '../status';
-import { ProbeSession, SANDBOX_PROBE_CLEANUP_MS } from '../probe-session';
+import { connect } from 'node:net';
+import { ProbeSession, SANDBOX_PROBE_CLEANUP_MS, releaseWithin } from '../probe-session';
+import { startNodalProxy } from '../proxy';
 import type { JobContainer, ProcessEnd, SandboxStatus, StartedProcess } from '../types';
 
 /** Un conteneur dont l'état dit s'il est fermé ; sa fermeture peut ne jamais rendre. */
@@ -191,3 +193,192 @@ describe('the probe deadline aborts the probe, and its one bounded cleanup puts 
     expect(SANDBOX_PROBE_CLEANUP_MS).toBe(10_000);
   });
 });
+
+describe('releaseWithin — ONE bound from the start of the release, the proxy closed at once, what is left said ONCE (#1243) @cap:executer-une-commande/moteur', () => {
+  it('a probe cleanup that eats its bound and a stuck broker: the proxy refuses at once, and one log at the bound names everything', async () => {
+    const logged: { code: string; fields: Record<string, unknown>; at: number }[] = [];
+    const log = (code: string, fields: Record<string, unknown>): void =>
+      void logged.push({ code, fields, at: Date.now() });
+    const relay = await startNodalProxy([]);
+    const port = Number(new URL(relay.url).port);
+    const abort = new AbortController();
+    const session = new ProbeSession(abort.signal, log, 500);
+    session.adoptContainer(fakeContainer({ closeHangs: true }));
+    let brokerCloseStartedAfter = -1;
+    try {
+      const started = Date.now();
+      abort.abort(new Error('deadline'));
+      const releasing = releaseWithin(
+        {
+          now: [{ what: 'the sandbox proxy', close: () => relay.close() }],
+          session,
+          after: [
+            {
+              what: 'the sandbox broker',
+              close: () => {
+                brokerCloseStartedAfter = Date.now() - started;
+                return new Promise<void>(() => undefined);
+              },
+            },
+          ],
+          afterNeedsMs: 300,
+        },
+        log,
+        1_000,
+      );
+      // The proxy waits for no one.
+      expect(await refusedWithin(port, 300)).toBe(true);
+      await releasing;
+      const took = Date.now() - started;
+      expect(took).toBeGreaterThanOrEqual(1_000);
+      expect(took).toBeLessThan(1_500);
+      // The broker was closed after the probe cleanup ended (its 0.5 s bound).
+      expect(brokerCloseStartedAfter).toBeGreaterThanOrEqual(450);
+      expect(brokerCloseStartedAfter).toBeLessThan(800);
+      // Said once, together; the probe cleanup did not speak on its own.
+      expect(logged.map((l) => [l.code, l.fields])).toEqual([
+        [
+          'SANDBOX_RELEASE_FAILED',
+          {
+            remaining: [
+              'the probe container: not ended within 1 s',
+              'the sandbox broker: not ended within 1 s',
+            ],
+          },
+        ],
+      ]);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('a probe cleanup that never ends: the broker is still closed in time, when only its need is left of the bound', async () => {
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    const abort = new AbortController();
+    // Its own bound is longer than the release's: it is not done at the release's bound.
+    const session = new ProbeSession(
+      abort.signal,
+      (code, fields) => logged.push({ code, fields }),
+      5_000,
+    );
+    session.adoptContainer(fakeContainer({ closeHangs: true }));
+    abort.abort(new Error('deadline'));
+    const started = Date.now();
+    let brokerClosedAfter = -1;
+    await releaseWithin(
+      {
+        now: [],
+        session,
+        after: [
+          {
+            what: 'the sandbox broker',
+            close: () => {
+              brokerClosedAfter = Date.now() - started;
+              return Promise.resolve();
+            },
+          },
+        ],
+        afterNeedsMs: 400,
+      },
+      (code, fields) => logged.push({ code, fields }),
+      1_000,
+    );
+    expect(brokerClosedAfter).toBeGreaterThanOrEqual(550);
+    expect(brokerClosedAfter).toBeLessThan(800);
+    expect(logged).toEqual([
+      {
+        code: 'SANDBOX_RELEASE_FAILED',
+        fields: { remaining: ['the probe container: not ended within 1 s'] },
+      },
+    ]);
+  });
+
+  it('a probe cleanup that already spoke before the release: what it named is not named again', async () => {
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    const log = (code: string, fields: Record<string, unknown>): void =>
+      void logged.push({ code, fields });
+    const abort = new AbortController();
+    const session = new ProbeSession(abort.signal, log, 200);
+    session.adoptContainer(fakeContainer({ closeHangs: true }));
+    abort.abort(new Error('deadline'));
+    // The cleanup reaches its own bound and says it, before any release.
+    await new Promise((r) => setTimeout(r, 300));
+    await releaseWithin({ now: [], session, after: [], afterNeedsMs: 0 }, log, 500);
+    expect(logged).toEqual([
+      {
+        code: 'SANDBOX_PROBE_CLEANUP_FAILED',
+        fields: { remaining: ['the probe container: not ended within 0.2 s'] },
+      },
+    ]);
+  });
+
+  it('a probe wait that answers after the cleanup but before the bound: the release waits for it, and has nothing to say', async () => {
+    const logged: string[] = [];
+    const abort = new AbortController();
+    const session = new ProbeSession(abort.signal, (code) => logged.push(code), 1_000);
+    const late = new Promise<void>((r) => setTimeout(r, 200));
+    void session.until(late, 'starting the sandbox proxy').catch(() => undefined);
+    abort.abort(new Error('deadline'));
+    const started = Date.now();
+    await releaseWithin(
+      { now: [], session, after: [], afterNeedsMs: 0 },
+      (code) => logged.push(code),
+      1_000,
+    );
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+    expect(logged).toEqual([]);
+  });
+
+  it('a probe wait that never answers: named once at the bound, as still waiting', async () => {
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    const abort = new AbortController();
+    const session = new ProbeSession(
+      abort.signal,
+      (code, fields) => logged.push({ code, fields }),
+      1_000,
+    );
+    void session
+      .until(new Promise<void>(() => undefined), 'loading the MXC SDK')
+      .catch(() => undefined);
+    abort.abort(new Error('deadline'));
+    await releaseWithin(
+      { now: [], session, after: [], afterNeedsMs: 0 },
+      (code, fields) => logged.push({ code, fields }),
+      300,
+    );
+    expect(logged).toEqual([
+      {
+        code: 'SANDBOX_RELEASE_FAILED',
+        fields: { remaining: ['loading the MXC SDK: still waiting'] },
+      },
+    ]);
+  });
+
+  it('nothing left: nothing said', async () => {
+    const logged: string[] = [];
+    await releaseWithin(
+      { now: [{ what: 'x', close: () => Promise.resolve() }], after: [], afterNeedsMs: 0 },
+      (code) => logged.push(code),
+      200,
+    );
+    expect(logged).toEqual([]);
+  });
+});
+
+/** Le port refuse-t-il une connexion, relu jusqu'à `ms` ? */
+async function refusedWithin(port: number, ms: number): Promise<boolean> {
+  const started = Date.now();
+  for (;;) {
+    const answer = await new Promise<'refused' | 'open'>((done) => {
+      const s = connect(port, '127.0.0.1');
+      s.once('connect', () => {
+        s.destroy();
+        done('open');
+      });
+      s.once('error', () => done('refused'));
+    });
+    if (answer === 'refused') return true;
+    if (Date.now() - started >= ms) return false;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}

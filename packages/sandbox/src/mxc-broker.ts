@@ -46,6 +46,13 @@ import { SandboxStartError, type SandboxUnavailableCode } from './types';
  */
 export const BROKER_THREADPOOL_SIZE = 128;
 
+/**
+ * Combien de temps un courtier dont l'entrée est finie attend ses ouvertures
+ * en vol (pour les arrêter à l'arrivée) et la fin de ses conteneurs avant de
+ * sortir quand même.
+ */
+export const BROKER_DRAIN_MS = 3_000;
+
 export const MXC_BROKER_SOURCE = `'use strict';
 // Courtier MXC de Nodal (@nodal-agents/sandbox, mxc-broker.ts).
 const { pathToFileURL } = require('url');
@@ -54,7 +61,22 @@ const { createRequire } = require('module');
 const sdkPath = createRequire(process.argv[2]).resolve('@microsoft/mxc-sdk/v1');
 let sdk = null;
 const procs = new Map();
+// LA RÈGLE DU COURTIER (#1243) : un conteneur dont plus personne ne veut est
+// arrêté, qu'il soit déjà ouvert ou qu'il finisse de s'ouvrir APRÈS. Plus
+// personne n'en veut quand son ouverture est annulée ({op:'cancel'}), ou
+// quand l'entrée du courtier est finie (le runner l'a fermé, ou il est mort).
+// Une seule règle pour les deux : unwanted().
 const cancelled = new Set();
+let ending = false;
+const unwanted = (id) => ending || cancelled.has(id);
+// Les ouvertures en vol : le courtier ne sort pas avant leur arrivée (elles
+// sont arrêtées à l'arrivée), dans la borne DRAIN_MS.
+const opening = new Set();
+const DRAIN_MS = ${BROKER_DRAIN_MS};
+const stop = (c) => { try { c.p.kill(); } catch {} };
+const leaveWhenDrained = () => {
+  if (ending && opening.size === 0 && procs.size === 0) process.exit(0);
+};
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const load = async () => (sdk = sdk || (await import(pathToFileURL(sdkPath).href)));
 let buffer = '';
@@ -71,19 +93,22 @@ process.stdin.on('data', (chunk) => {
   }
 });
 process.stdin.on('end', () => {
-  for (const c of procs.values()) { try { c.p.kill(); } catch {} }
-  setTimeout(() => process.exit(0), 500);
+  ending = true;
+  for (const c of procs.values()) stop(c);
+  // Borné : une ouverture qui ne rend jamais ne retient pas le courtier.
+  setTimeout(() => process.exit(0), DRAIN_MS);
+  leaveWhenDrained();
 });
 async function handle(m) {
   if (m.op === 'cancel') {
+    cancelled.add(m.id);
     const c = procs.get(m.id);
-    if (c) { try { c.p.kill(); } catch {} }
-    else cancelled.add(m.id);
+    if (c) stop(c);
     return;
   }
   if (m.op === 'kill') {
     const c = procs.get(m.id);
-    if (c) { try { c.p.kill(); } catch {} }
+    if (c) stop(c);
     return;
   }
   if (m.op === 'write') {
@@ -93,22 +118,26 @@ async function handle(m) {
   }
   if (m.op !== 'open') return;
   let p;
+  opening.add(m.id);
   try {
     const s = await load();
     p = await s.spawn(m.request, { telemetry: { enabled: false } });
   } catch (e) {
+    opening.delete(m.id);
     // L'erreur du SDK telle quelle, champs séparés : le runner la met en
     // texte (mxcErrorText), remédiation comprise.
     out({ id: m.id, error: { code: e && e.code, message: String((e && e.message) || e), remediation: e && e.remediation } });
+    leaveWhenDrained();
     return;
   }
+  opening.delete(m.id);
   // L'entrée de l'hôte est PRISE avant wait() : le SDK ferme une entrée que
   // personne n'a prise quand on attend la fin du processus (wait(),
   // container-process.js) — l'hôte lirait aussitôt la fin de son entrée.
   const stdin = p.standardInput;
-  procs.set(m.id, { p, stdin });
-  // Annulée pendant qu'elle s'ouvrait : le conteneur est tué aussitôt.
-  if (cancelled.delete(m.id)) { try { p.kill(); } catch {} }
+  const c = { p, stdin };
+  procs.set(m.id, c);
+  const wanted = !unwanted(m.id);
   let output = '';
   if (p.standardOutput) {
     p.standardOutput.setEncoding('utf8');
@@ -118,11 +147,15 @@ async function handle(m) {
     p.standardError.setEncoding('utf8');
     p.standardError.on('data', (d) => { output = (output + d).slice(-2000); });
   }
-  out({ id: m.id, opened: true, pid: p.id });
+  // Arrivé alors que plus personne n'en veut : arrêté à l'arrivée, jamais annoncé.
+  if (wanted) out({ id: m.id, opened: true, pid: p.id });
+  else stop(c);
   p.wait().then((w) => w.exitCode, () => null).then((code) => {
     procs.delete(m.id);
+    cancelled.delete(m.id);
     out({ id: m.id, exited: code, output });
     try { p.dispose(); } catch {}
+    leaveWhenDrained();
   });
 }
 `;
@@ -190,11 +223,14 @@ interface Pending {
 }
 
 /**
- * Combien de temps un courtier qu'on ferme a pour tuer ses conteneurs et
- * s'arrêter de lui-même (il le fait en 0,5 s, mxc-broker.ts) avant d'être
- * arrêté par la poignée que Nodal tient sur lui.
+ * Combien de temps un courtier qu'on ferme a pour arrêter ses conteneurs et
+ * sortir de lui-même (`BROKER_DRAIN_MS` au plus) avant d'être arrêté par la
+ * poignée que Nodal tient sur lui. Mesuré sur le vrai MXC (Windows
+ * 10.0.26300, palier base-container) : un courtier arrêté ainsi emporte
+ * l'hôte de son conteneur ouvert (mort 29 à 39 ms après lui) et sa commande
+ * (broker-hard-stop-windows.test.ts).
  */
-export const BROKER_STOP_GRACE_MS = 2_000;
+export const BROKER_STOP_GRACE_MS = BROKER_DRAIN_MS + 1_000;
 
 /** Le client du courtier, côté runner. Un par processus, relancé s'il meurt. */
 export class MxcBroker {

@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 import type { ContainerRequest } from '@microsoft/mxc-sdk/v1';
-import { MxcBroker } from '../mxc-broker';
+import { BROKER_DRAIN_MS, MxcBroker } from '../mxc-broker';
 import { mxcBackend } from '../windows-mxc';
 import { SandboxStartError } from '../types';
 import { fakeMxcSdk, mustDie } from '@nodal-agents/test-kit';
@@ -196,6 +196,68 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
         'the container opened after its opening was cancelled',
         'the cancel',
       );
+    } finally {
+      await broker.close();
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 30_000);
+
+  it('a close while a container is open: the broker stops it at the end of its input and leaves as soon as it is gone, not at its bound', async () => {
+    const sdk = fakeMxcSdk('run');
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      await broker.open({
+        command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+        workingDirectory: tmpdir(),
+        environment: { PATH: process.env['PATH'] ?? '' },
+      } as unknown as ContainerRequest);
+      const { brokers, hosts } = await sdk.held();
+      expect(hosts).toHaveLength(1);
+      const started = Date.now();
+      await broker.close();
+      expect(Date.now() - started).toBeLessThan(BROKER_DRAIN_MS);
+      await mustDie(hosts[0]!, 'the open container', 'the close of its broker');
+      await mustDie(brokers[0]!, 'the broker', 'its close');
+    } finally {
+      await broker.close();
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 30_000);
+
+  it('a close that crosses an opening in flight: the broker waits for it, stops the container on arrival, then ends by itself', async () => {
+    // The container opens one second after the request; the close comes first.
+    const sdk = fakeMxcSdk('run', { openDelayMs: 1_000 });
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      const outcome = settled(
+        broker.open({
+          command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+          workingDirectory: tmpdir(),
+          environment: { PATH: process.env['PATH'] ?? '' },
+        } as unknown as ContainerRequest),
+        10_000,
+      );
+      for (let i = 0; i < 100 && (await sdk.held()).brokers.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const started = Date.now();
+      await broker.close();
+      const closedIn = Date.now() - started;
+      const r = await outcome;
+      expect('err' in r && r.err instanceof SandboxStartError ? r.err.backendMessage : r).toBe(
+        'SANDBOX_BROKER_CLOSED: the sandbox broker was closed',
+      );
+      // The broker did not leave before the opening arrived: the container was opened...
+      const { brokers, hosts } = await sdk.held();
+      expect(hosts, 'the broker waited for the opening in flight').toHaveLength(1);
+      // ...and stopped on arrival by the broker, well before the broker's own exit bound.
+      await mustDie(hosts[0]!, 'the container that arrived after the close', 'its arrival');
+      await mustDie(brokers[0]!, 'the broker', 'the end of its input');
+      // It ended as soon as nothing was left (the opening arrived and stopped),
+      // neither at the end of its drain bound nor through its handle.
+      expect(closedIn).toBeLessThan(BROKER_DRAIN_MS);
     } finally {
       await broker.close();
       await sdk.stop();
