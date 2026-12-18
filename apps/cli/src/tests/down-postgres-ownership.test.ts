@@ -68,6 +68,7 @@ import {
 } from '../commands/down.ts';
 import { findWorkingDirectoryHolders, runReset, type ResetDisk } from '../commands/reset.ts';
 import { CONFIG_DIR, PG_DATA_DIR } from '../lib/config.ts';
+import { acquireStartLock } from '../lib/start-lock.ts';
 import type { ClaimVerdict } from '../lib/orphans.ts';
 import { isPidAlive, ProcessReading, waitForPidDead } from '../lib/processes.ts';
 import { processTable } from './process-table-available.ts';
@@ -184,7 +185,7 @@ describe('down and the postmaster named by the lockfile @cap:installer-et-demarr
   });
 
   it('leaves a stale lockfile whose pid is gone alone, and claims nothing', async () => {
-    const dead = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+    const dead = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore', windowsHide: true });
     await new Promise((resolve) => dead.once('exit', resolve));
     expect(await waitForPidDead(dead.pid!, 5_000)).toBe(true);
     writeLockfile(dead.pid!);
@@ -473,6 +474,50 @@ describe('down keys on the evidence, not on whether a table was read @cap:instal
 // gate. A holder makes the rename fail (Windows) or is found first (Linux), and
 // nothing has been deleted. After the rename the install IS reset, whatever
 // happens to the slow, fallible deletion of the old folder.
+describe('reset and a start in progress @cap:installer-et-demarrer/moteur', () => {
+  it('while a start holds the start lock: refused, naming it; nothing stopped, nothing deleted', async () => {
+    writeLockfile(stranger.pid!);
+    writeFileSync(join(home, 'config.json'), '{"kept":true}', 'utf-8');
+    // A start in progress: this very process holds the lock, as `up` would.
+    const start = await acquireStartLock('up');
+    try {
+      const run = runReset({ yes: true }, async () => {
+        // What `down` would do: if reset reached it, this file says so.
+        writeFileSync(join(home, 'down-ran'), '');
+        return { unstopped: [] };
+      });
+      await expect(run).rejects.toThrow(
+        new RegExp(`START_LOCK_HELD: another \`nodal-agents up\` \\(pid ${process.pid},`),
+      );
+      await expect(run).rejects.toThrow(`This command wrote nothing in ${home}.`);
+    } finally {
+      start.release();
+    }
+    expect(existsSync(join(home, 'down-ran'))).toBe(false);
+    expect(readFileSync(join(home, 'config.json'), 'utf-8')).toBe('{"kept":true}');
+    expect(existsSync(lockfile)).toBe(true);
+  });
+
+  it('once it holds the lock, a start that begins is refused until the home is set aside', async () => {
+    writeLockfile(stranger.pid!);
+    let startDuringReset: unknown = null;
+    await runReset({ yes: true }, async () => {
+      startDuringReset = await acquireStartLock('up').then(
+        (l) => {
+          l.release();
+          return null;
+        },
+        (e: unknown) => e,
+      );
+      return { unstopped: [] };
+    });
+    expect(String(startDuringReset)).toMatch(
+      new RegExp(`START_LOCK_HELD: another \`nodal-agents reset\` \\(pid ${process.pid},`),
+    );
+    expect(existsSync(CONFIG_DIR)).toBe(false);
+  });
+});
+
 describe('reset sets the whole home aside in one step @cap:installer-et-demarrer/moteur', () => {
   const nothingLeft = async (): Promise<DownResult> => ({ unstopped: [] });
   const realRename = renameSync;

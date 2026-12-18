@@ -9,8 +9,9 @@
 //
 // LE REGISTRE. Un dossier à un endroit fixe, qui ne dépend d'AUCUNE variable de
 // Nodal : `<dossier personnel>/.nodalai-instances/`. Un fichier par instance,
-// nommé d'après son dossier : deux `up` simultanés écrivent deux fichiers
-// différents, sans verrou ni course. `up` y inscrit son dossier et les chemins
+// nommé d'après son dossier : deux instances écrivent deux fichiers
+// différents, sans verrou ni course. Deux processus de la MÊME instance écrivent
+// le même : voir `registerNodalInstance`. `up` y inscrit son dossier et les chemins
 // résolus de ses entrées (`NODAL_HOME_OVERRIDES`) ; `reset` retire le sien.
 // Une entrée périmée (dossier effacé à la main) ne coûte rien : refuser un
 // chemin absent est sans effet.
@@ -31,6 +32,7 @@ import {
   nodalHome,
   nodalHomeEntry,
 } from './nodal-home';
+import { placeThenJudge } from './place-then-judge';
 
 /** Le nom du dossier du registre, sous le dossier personnel de l'utilisateur. */
 const REGISTRY_DIR_NAME = '.nodalai-instances';
@@ -114,18 +116,31 @@ export function registerNodalInstance(
   const record = nodalInstanceRecord(env, userHome, platform, now);
   const file = recordFile(record.home, userHome, platform);
   const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    mkdirSync(nodalInstancesDir(userHome, platform), { recursive: true });
-    writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-    renameSync(tmp, file);
-  } catch (err) {
-    // Nettoyage seulement : sous Linux, `force` n'avale pas ENOTDIR quand un
-    // FICHIER occupe la place du dossier, et c'est l'erreur d'origine qui compte.
+  const writeThenRename = (): void => {
     try {
-      rmSync(tmp, { force: true });
-    } catch {
-      /* rien à nettoyer */
+      mkdirSync(nodalInstancesDir(userHome, platform), { recursive: true });
+      writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+      renameSync(tmp, file);
+    } catch (err) {
+      // Nettoyage seulement : sous Linux, `force` n'avale pas ENOTDIR quand un
+      // FICHIER occupe la place du dossier, et c'est l'erreur d'origine qui compte.
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        /* rien à nettoyer */
+      }
+      throw err;
     }
+  };
+  try {
+    // Deux processus de la MÊME instance s'inscrivent au même moment (deux
+    // `up` lancés ensemble, mesuré sur la PR #1251) : sous Windows, renommer
+    // sur un fichier qu'un autre renommage est en train de remplacer échoue
+    // (EPERM). Ce que cette fonction promet, c'est que le registre porte
+    // l'entrée de cette instance : elle se juge sur le fichier relu. Une entrée
+    // absente ou différente reste une erreur.
+    placeThenJudge(writeThenRename, () => holdsEntry(file, record));
+  } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     throw new NodalInstancesError(
       `Cannot register this instance in ${nodalInstancesDir(userHome, platform)} (${why}). ` +
@@ -134,6 +149,21 @@ export function registerNodalInstance(
     );
   }
   return file;
+}
+
+/** Le fichier porte-t-il ce dossier et ces entrées ? (`registeredAt` n'est qu'informatif.) */
+function holdsEntry(file: string, record: NodalInstanceRecord): boolean {
+  try {
+    const there = RecordSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+    return (
+      there.home === record.home &&
+      (Object.keys(record.entries) as NodalHomeEntry[]).every(
+        (k) => there.entries[k] === record.entries[k],
+      )
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -4,8 +4,10 @@ import chalk from 'chalk';
 import prompts from 'prompts';
 import { rmSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync } from 'fs';
 import { unregisterNodalInstance } from '@nodal-agents/shared/nodal-instances';
+import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 import { join, sep } from 'node:path';
 import { CONFIG_DIR, PG_DATA_DIR } from '../lib/config.ts';
+import { acquireStartLock } from '../lib/start-lock.ts';
 import {
   describeUnstopped,
   inspectPidCommand,
@@ -131,6 +133,28 @@ export async function runReset(
     }
   }
 
+  // Under the start lock (lib/start-lock.ts): reset destroys what that lock
+  // protects, the folder a start reads and writes. While a start or an `init`
+  // holds it, reset stops at once with START_LOCK_HELD naming the holder,
+  // having stopped nothing and deleted nothing; once it holds it, no start can
+  // begin until the home is set aside. Taken like `up` takes it: the folder
+  // alone first (the lock lives in it), then the lock. `down` does NOT take
+  // it: it is how a start that hangs is stopped.
+  const hadHome = existsSync(CONFIG_DIR);
+  ensureNodalHome(CONFIG_DIR);
+  const lock = await acquireStartLock('reset');
+  try {
+    await resetHoldingTheLock(hadHome, down, disk);
+  } finally {
+    lock.release();
+  }
+}
+
+async function resetHoldingTheLock(
+  hadHome: boolean,
+  down: () => Promise<DownResult>,
+  disk: ResetDisk,
+): Promise<void> {
   // Stop any running processes first
   console.log(chalk.yellow('Stopping any running processes…'));
   const { unstopped } = await down();
@@ -179,8 +203,9 @@ export async function runReset(
 
   // The whole home disappears in ONE atomic step, after every gate above. If
   // anything holds it this fails loud and NOTHING has been deleted.
+  // The start lock goes with it: it lives in the home.
   const aside = setHomeAside(disk);
-  if (aside === null) console.log(chalk.gray(`  ${CONFIG_DIR} was already empty`));
+  if (aside === null || !hadHome) console.log(chalk.gray(`  ${CONFIG_DIR} was already empty`));
 
   // From here the install IS reset: the home path is free, and an `up` creates a
   // fresh one. Its entry in the registry of instances goes at once, before the

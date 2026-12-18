@@ -48,31 +48,32 @@ describe('isPostgresAuthFailure @cap:installer-et-demarrer/moteur', () => {
 });
 
 describe('startAndWaitUntilReady @cap:installer-et-demarrer/moteur', () => {
-  it('fails at the FIRST refusal on a bad password, and stops the cluster', async () => {
+  it('ends the wait at the FIRST refusal: the server answered, and it is left running', async () => {
+    // Since 2026-12-18 the password is judged by `ensureRolePassword`, right
+    // after this wait, and that step is what stops the cluster when the role
+    // refuses (see its cases below, and postgres-auth-stop.pg.test.ts on a real
+    // cluster). The property of #114 stays here: one probe, not 360.
     const stop = vi.fn(async () => {});
     const connect = vi.fn(async () => {
       throw pgError('28P01', 'password authentication failed for user "nodalai"');
     });
     const started = Date.now();
 
-    await expect(
-      startAndWaitUntilReady({
-        // The package's promise never settles once the collector owns stderr —
-        // reproduced here by a promise that never resolves, which is the whole
-        // reason the old fallback is dead.
-        start: () => new Promise<void>(() => {}),
-        stop,
-        getPgClient: () => ({ connect, end: async () => {} }),
-      }),
-    ).rejects.toThrow(/authentication failed \(SQLSTATE 28P01\)/);
+    await startAndWaitUntilReady({
+      // The package's promise never settles once the collector owns stderr —
+      // reproduced here by a promise that never resolves, which is the whole
+      // reason the old fallback is dead.
+      start: () => new Promise<void>(() => {}),
+      stop,
+      getPgClient: () => ({ connect, end: async () => {} }),
+    });
 
     // ONE probe, not 360 of them: the poll interval is 500ms and the deadline
     // is 180s, so anything that retried would show here.
     expect(connect).toHaveBeenCalledTimes(1);
     expect(Date.now() - started).toBeLessThan(2_000);
-    // `pg.stop()` runs `pg_ctl stop -m fast`. Without it the postmaster this
-    // call started outlives the CLI that started it.
-    expect(stop).toHaveBeenCalledTimes(1);
+    // Not stopped HERE: the next step decides, and may move the role.
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it('keeps retrying a refusal that waiting CAN fix', async () => {

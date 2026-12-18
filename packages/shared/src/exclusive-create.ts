@@ -33,6 +33,15 @@
 
 import { randomBytes } from 'node:crypto';
 import { link, lstat, open, unlink } from 'node:fs/promises';
+import {
+  closeSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  openSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 
 /** Le chemin ne désigne pas le fichier qu'on a écrit : quelqu'un a remplacé le nom temporaire. */
 export const EXCLUSIVE_CREATE_SUBSTITUTED = 'EXCLUSIVE_CREATE_SUBSTITUTED';
@@ -62,5 +71,40 @@ export async function createFileExclusive(path: string, data: string | Uint8Arra
   } finally {
     await handle.close();
     await unlink(staged).catch(() => undefined);
+  }
+}
+
+/**
+ * La même création, SYNCHRONE : mêmes gestes (nom temporaire exclusif, lien en
+ * dur, identité vérifiée), mêmes erreurs. Pour les appelants qui ne peuvent pas
+ * attendre une promesse : la prise d'un verrou court autour d'une écriture
+ * synchrone (owned-lock.ts).
+ */
+export function createFileExclusiveSync(path: string, data: string | Uint8Array): void {
+  const staged = `${path}.${randomBytes(12).toString('hex')}.tmp`;
+  const fd = openSync(staged, 'wx');
+  try {
+    writeFileSync(fd, data);
+    linkSync(staged, path);
+    const mine = fstatSync(fd, { bigint: true });
+    const there = lstatSync(path, { bigint: true });
+    if (!there.isFile() || there.dev !== mine.dev || there.ino !== mine.ino) {
+      try {
+        unlinkSync(path);
+      } catch {
+        /* l'entrée n'est déjà plus là */
+      }
+      throw Object.assign(
+        new Error(`${path} is not the file that was written: the staging name was replaced`),
+        { code: EXCLUSIVE_CREATE_SUBSTITUTED },
+      );
+    }
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(staged);
+    } catch {
+      /* déjà retiré */
+    }
   }
 }
