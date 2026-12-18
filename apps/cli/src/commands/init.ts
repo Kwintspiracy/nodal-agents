@@ -5,8 +5,7 @@ import prompts from 'prompts';
 import ora from 'ora';
 import { randomBytes } from 'crypto';
 import {
-  updateConfig,
-  parseConfig,
+  writeConfig,
   readConfig,
   ensureConfigDir,
   CONFIG_DIR,
@@ -22,26 +21,17 @@ function generateSecret(bytes = 32): string {
 }
 
 /**
- * What a rewrite by `init` keeps from the config.json on disk: the fields that
- * are not settings the wizard chooses.
+ * Write the wizard's config, keeping the database's password.
  *
- * `postgresPassword` is the key of the database on disk, the password the
- * embedded cluster's role answers to. A config written without it made the
- * next `up` mint a new one, which the existing cluster refuses for good
- * (EMBEDDED_POSTGRES_PASSWORD_REFUSED).
+ * `postgresPassword` is not a setting the wizard chooses: it is the key of the
+ * database on disk, the password the embedded cluster's role answers to. A
+ * config written without it made the next `up` mint a new one, which the
+ * existing cluster refuses for good (EMBEDDED_POSTGRES_PASSWORD_REFUSED). So it
+ * is carried over from the config.json on disk, read at the moment of the write.
  *
- * Everything else is rebuilt by the wizard, as it was before this list
- * existed; the list says it, rather than a write that happens to keep one
- * field.
- */
-export const INIT_KEEPS = ['postgresPassword'] as const;
-
-/**
- * Write the wizard's config: the one wide rewrite of config.json, made through
- * `updateConfig` like every other write — under the config lock, on what the
- * file holds at that moment, keeping `INIT_KEEPS`. Under the start lock too
- * (lib/start-lock.ts): a `up` starting at the same moment either finishes its
- * writes before this one reads, or finds the lock taken and stops.
+ * Under the start lock (lib/start-lock.ts), like every read-modify-write of
+ * config.json: a `up` starting at the same moment either finishes its writes
+ * before this one reads, or finds the lock taken and stops.
  */
 async function saveConfig(config: Config): Promise<Config> {
   // The folder alone before the lock, the rest under it (as in `up`).
@@ -49,14 +39,10 @@ async function saveConfig(config: Config): Promise<Config> {
   const lock = await acquireStartLock('init');
   try {
     ensureConfigDir();
-    const saved = await updateConfig((current) => {
-      const kept: Record<string, unknown> = {};
-      for (const field of INIT_KEEPS) {
-        if (current !== null && current[field] !== undefined) kept[field] = current[field];
-      }
-      return { ...config, ...kept };
-    });
-    return parseConfig(saved);
+    const key = readConfig()?.postgresPassword;
+    const saved: Config = key === undefined ? config : { ...config, postgresPassword: key };
+    writeConfig(saved);
+    return saved;
   } finally {
     lock.release();
   }

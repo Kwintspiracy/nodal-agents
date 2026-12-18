@@ -11,7 +11,6 @@
     "./git-binary": "./src/git-binary.ts",
     "./nodal-home": "./src/nodal-home.ts",
     "./nodal-config": "./src/nodal-config.ts",
-    "./nodal-config-file": "./src/nodal-config-file.ts",
     "./nodal-instances": "./src/nodal-instances.ts",
     "./own-server": "./src/own-server.ts",
     "./sandbox-settings": "./src/sandbox-settings.ts",

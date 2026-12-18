@@ -7,10 +7,8 @@ import { randomBytes } from 'crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  updateConfig,
-  parseConfig,
-  mintMissingSecrets,
-  UNCHANGED,
+  readConfig,
+  writeConfig,
   ensureConfigDir,
   CONFIG_DIR,
   CONFIG_FILE,
@@ -194,16 +192,6 @@ export interface RunUpOptions {
   skipRendererInstall?: boolean;
 }
 
-/** What config.json holds now; a named error when it vanished while `up` was starting. */
-function configStillThere(current: Record<string, unknown> | null): Record<string, unknown> {
-  if (current === null) {
-    throw new Error(
-      `CONFIG_MISSING: ${CONFIG_FILE} was removed while this start was running. Nothing was written.`,
-    );
-  }
-  return current;
-}
-
 export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // ── 0. Are the database binaries actually there? (issue #247) ─────────────
   //
@@ -292,42 +280,34 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   ensureConfigDir();
 
   // ── 1.2 Load config (write a no-friction default if missing) ──────────────
-  //
-  // Through `updateConfig`, like every write of config.json: read under the
-  // config lock, and only what is missing is added. First run with no config:
-  // no terminal wizard. A sensible default is written (loopback → local-trust,
-  // no login, no LLM), and the BROWSER onboarding collects the model and
-  // creates the first agent; the runner boots keyless (seed-llm-key finds no
-  // LLM_* env and skips). Power users who want LAN / email-auth / a pre-baked
-  // LLM key still run `nodal-agents init` explicitly.
-  //
-  // A config.json that does not validate stops the start with CONFIG_INVALID,
-  // naming the field. It used to be read as "no config" and the default
-  // written over it, secrets and database password included (invariant #4).
-  let firstRun = false;
-  const loaded = await updateConfig((current) => {
-    if (current === null) {
-      firstRun = true;
-      const defaultConfig: Config = {
-        // No `llm` section: the browser onboarding sets it via createLlmKeyAction.
-        ports: { web: 3000, runner: 3001, postgres: 25432 },
-        workerSecret: randomBytes(32).toString('hex'),
-        serverActionsKey: randomBytes(32).toString('base64'),
-        // M-4: distinct from workerSecret.
-        authSecret: randomBytes(32).toString('base64'),
-        // loopback derives auth: local-trust (no login/signup). Leave `auth`
-        // unset so resolveAuthMode falls back to the loopback → local-trust map.
-        bind: 'loopback',
-      };
-      return defaultConfig;
-    }
-    parseConfig(current);
-    // Secrets a config made by an older version lacks (serverActionsKey,
-    // authSecret), added here, before env.ts hands them to the services.
-    return mintMissingSecrets(current);
-  });
-  if (firstRun) console.log(chalk.cyan('  First run — opening the dashboard to finish setup…\n'));
-  let config = parseConfig(loaded);
+
+  let config = readConfig();
+  if (!config) {
+    // First run with no config: skip the interactive terminal wizard entirely.
+    // Write a sensible default (loopback → local-trust, no login, no LLM) and
+    // let the BROWSER onboarding flow collect the model + create the first
+    // agent. The runner boots keyless (seed-llm-key finds no LLM_* env and
+    // simply skips), so the dashboard's onboarding is reached on first load.
+    //
+    // Power users who want LAN / email-auth / a pre-baked LLM key still run
+    // `nodal-agents init` explicitly — that path is unchanged.
+    console.log(chalk.cyan('  First run — opening the dashboard to finish setup…\n'));
+    const defaultConfig: Config = {
+      // No `llm` section: the browser onboarding sets it via createLlmKeyAction.
+      ports: { web: 3000, runner: 3001, postgres: 25432 },
+      workerSecret: randomBytes(32).toString('hex'),
+      serverActionsKey: randomBytes(32).toString('base64'),
+      // M-4: authSecret is minted here (distinct from workerSecret) rather
+      // than left for readConfig()'s auto-mint, because this in-memory
+      // `config` is used directly below without a re-read.
+      authSecret: randomBytes(32).toString('base64'),
+      // loopback derives auth: local-trust (no login/signup). Leave `auth`
+      // unset so resolveAuthMode falls back to the loopback → local-trust map.
+      bind: 'loopback',
+    };
+    writeConfig(defaultConfig);
+    config = defaultConfig;
+  }
 
   // Fail fast on a dangerous config combination (local-trust + LAN bind =
   // unauthenticated RCE surface) BEFORE starting Postgres or spawning any
@@ -807,12 +787,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     for (const line of formatPortRotation(portChanges)) {
       console.log(line.trimStart().startsWith('-') ? chalk.gray(line) : chalk.yellow(line));
     }
-    // Only the ports that moved, onto what the file holds now.
-    const moved = Object.fromEntries(portChanges.map((c) => [c.name, c.to]));
-    await updateConfig((current) => {
-      const now = configStillThere(current);
-      return { ...now, ports: { ...(now['ports'] as object), ...moved } };
-    });
+    writeConfig(config);
     console.log(chalk.gray(`  Updated ${CONFIG_FILE}.\n`));
   }
 
@@ -849,23 +824,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // password of its own in between.
   let pgPassword = config.postgresPassword;
   if (pgPassword === undefined) {
-    const minted = randomBytes(24).toString('base64url');
-    // Added to what the file holds now; a password already there (another
-    // writer cannot add one under the start lock, but the file is the
-    // authority) is kept, and used.
-    const saved = await updateConfig((current) => {
-      const now = configStillThere(current);
-      return typeof now['postgresPassword'] === 'string'
-        ? UNCHANGED
-        : { ...now, postgresPassword: minted };
-    });
-    pgPassword = parseConfig(saved).postgresPassword;
-    if (pgPassword === undefined) {
-      throw new Error(
-        `CONFIG_INVALID: ${CONFIG_FILE} holds no database password after writing one`,
-      );
-    }
+    pgPassword = randomBytes(24).toString('base64url');
     config = { ...config, postgresPassword: pgPassword };
+    writeConfig(config);
   }
 
   const pgSpinner = ora('Starting embedded Postgres…').start();

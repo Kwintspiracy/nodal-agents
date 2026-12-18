@@ -60,10 +60,6 @@ vi.mock('../lib/config.ts', async (importOriginal) => {
     readConfig: vi.fn(() => {
       throw new Error(CONFIG_SENTINEL);
     }),
-    // `up` reads config.json through the one writer (updateConfig).
-    updateConfig: vi.fn(async () => {
-      throw new Error(CONFIG_SENTINEL);
-    }),
   };
 });
 
