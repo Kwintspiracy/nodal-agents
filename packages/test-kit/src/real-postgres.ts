@@ -34,7 +34,7 @@ import {
 import { cliEmbeddedPostgres, CLI_EMBEDDED_POSTGRES_MODULE } from './cli-embedded-postgres';
 
 export interface RealPostgres {
-  /** `postgresql://user:pwd@localhost:port/db` — même forme que le CLI. */
+  /** `postgresql://user:pwd@127.0.0.1:port/db` — même forme que le CLI. */
   url: string;
   port: number;
   dataDir: string;
@@ -248,7 +248,7 @@ async function openDatabaseOn(shared: SharedPostgres): Promise<RealPostgres> {
 
   let stopped = false;
   return {
-    url: `postgresql://${PG_USER}:${encodeURIComponent(PG_PASSWORD)}@localhost:${shared.port}/${name}`,
+    url: `postgresql://${PG_USER}:${encodeURIComponent(PG_PASSWORD)}@127.0.0.1:${shared.port}/${name}`,
     port: shared.port,
     dataDir: shared.dataDir,
     stop: async () => {
@@ -399,7 +399,7 @@ function makeHandle(
     }
   };
   return {
-    url: `postgresql://${PG_USER}:${encodeURIComponent(PG_PASSWORD)}@localhost:${port}/${PG_DATABASE}`,
+    url: `postgresql://${PG_USER}:${encodeURIComponent(PG_PASSWORD)}@127.0.0.1:${port}/${PG_DATABASE}`,
     port,
     dataDir,
     stop,

@@ -19,6 +19,7 @@ import {
   scanForTerminalSendOutsideOutbox,
   scanFilesForDeliverableTypeLiterals,
   scanForFsWritesOutsideGuard,
+  scanForOwnServerByName,
 } from '../index';
 import { mkdtempSourceTree } from '../source-files';
 
@@ -472,5 +473,29 @@ describe('scanForNodalHomeCopies (NODALAI_HOME)', () => {
   it('reports the host file too when it is not skipped', () => {
     const v = scanForNodalHomeCopies({ srcDir: own });
     expect(v.some((x) => x.file.endsWith('host.ts'))).toBe(true);
+  });
+});
+
+describe('scanForOwnServerByName (#1225: a server of the install is called on its address, never on a name)', () => {
+  let tree: string;
+  beforeAll(() => {
+    tree = mkdtempSourceTree('archi-own-server-');
+    const files: Record<string, string> = {
+      // The host of a URL is what follows `//`, or the `@` of its credentials.
+      'http.ts': 'const u = `http://localhost:${port}/api/health`;\n',
+      'pg.ts': 'const u = `postgresql://user:${pw}@localhost:${port}/db`;\n',
+      // Not the install's ports, or not by name: not aimed at.
+      'literal.ts': "const u = 'http://localhost:11434/v1';\n",
+      'address.ts': 'const u = `postgresql://user:${pw}@127.0.0.1:${port}/db`;\n',
+      'mail.ts': "const who = 'root@localhost';\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
+  });
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+
+  it('reports the name in the host position, after `//` or after credentials', () => {
+    const v = scanForOwnServerByName({ srcDir: tree });
+    expect(v.map((x) => x.file.split(/[\\/]/).pop()).sort()).toEqual(['http.ts', 'pg.ts']);
+    expect(v.every((x) => x.rule === 'own-server-by-name')).toBe(true);
   });
 });

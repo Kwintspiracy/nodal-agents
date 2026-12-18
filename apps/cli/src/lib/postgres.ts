@@ -557,7 +557,7 @@ export const PG_DATABASE = 'nodalai';
  * pointing at the wrong host.
  */
 export function buildPgUrl(port: number, password: string): string {
-  return `postgresql://${PG_USER}:${encodeURIComponent(password)}@localhost:${port}/${PG_DATABASE}`;
+  return `postgresql://${PG_USER}:${encodeURIComponent(password)}@127.0.0.1:${port}/${PG_DATABASE}`;
 }
 
 /**

@@ -348,8 +348,10 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  * do not listen in the default mode: whatever else answers there gets it.
  *
  * The fingerprint is an address built from the name `localhost` and a port
- * held in a variable (a template placeholder right after `localhost:`): the
- * form every copy took (the
+ * held in a variable (a template placeholder right after `localhost:`), the
+ * name in the host position of a URL: after `//`, or after the `@` of its
+ * credentials (`postgresql://user:pw@localhost:<port>`, missed until the
+ * embedded database's URL was found built that way). The form every copy took (the
  * runner's self-call, the CLI's dashboard probes, the release smokes). A
  * literal port (`localhost:11434`) is a third-party default (a local model
  * server), not one of the install's ports, and is not aimed at.
@@ -364,7 +366,7 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
 export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
   return scanForPattern(
     { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
-    { pattern: /\/\/localhost:\$\{/, rule: 'own-server-by-name' },
+    { pattern: /(?:\/\/|@)localhost:\$\{/, rule: 'own-server-by-name' },
   );
 }
 
