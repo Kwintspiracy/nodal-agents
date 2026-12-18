@@ -4,7 +4,10 @@
 
 export async function register(): Promise<void> {
   if (process.env['NEXT_RUNTIME'] === 'nodejs') {
-    const { checkMasterKeyAtStart } = await import('./instrumentation-node');
+    const { checkMasterKeyAtStart, openHomeAtStart } = await import('./instrumentation-node');
+    // Not caught: a Nodal folder that cannot be private stops the dashboard
+    // before it serves (Next.js fails its start when `register` throws).
+    openHomeAtStart();
     await checkMasterKeyAtStart();
   }
 }

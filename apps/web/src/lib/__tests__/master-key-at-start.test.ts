@@ -8,7 +8,37 @@ import { join } from 'node:path';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import { credentials } from '@nodal-agents/db';
 import { _resetMasterKeyCacheForTests, decrypt, encrypt } from '@nodal-agents/secrets';
+import type * as PrivateFolderModule from '@nodal-agents/shared/private-folder';
 import { checkMasterKeyAtStart } from '../../instrumentation-node';
+import { register } from '../../instrumentation';
+
+/** When on, the Nodal folder cannot be made private (another account's, as the reader would say). */
+const privacy = vi.hoisted(() => ({ fails: false }));
+
+vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
+  const actual = await importOriginal<typeof PrivateFolderModule>();
+  return {
+    ...actual,
+    makeFolderPrivate: (dir: string, files?: readonly string[]) => {
+      if (privacy.fails) {
+        throw new actual.PrivateFolderError(
+          'PRIVATE_FOLDER_NOT_PRIVATE',
+          dir,
+          'its owner is S-1-5-21-1-2-3-1002, another account, which could change who may open it; nothing was changed',
+        );
+      }
+      return actual.makeFolderPrivate(dir, files);
+    },
+  };
+});
+
+// The database of a dashboard started on its own: none answers here, as when
+// it is down. Used only if the start goes on to the key check.
+vi.mock('../server', () => ({
+  getDb: () => {
+    throw new Error('the database did not answer');
+  },
+}));
 
 let root: string;
 let keyPath: string;
@@ -32,6 +62,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  privacy.fails = false;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   _resetMasterKeyCacheForTests();
@@ -96,5 +127,30 @@ describe('the dashboard checks the master key when it starts @cap:installer-et-d
 
     expect(said[0]).toContain('is not the key this database was encrypted with');
     expect(codeOf(() => encrypt('sk-new'))).toBe('MASTER_KEY_NOT_CHECKED');
+  });
+});
+
+describe('the dashboard opens the Nodal folder when it starts, and does not start on one that cannot be private @cap:installer-et-demarrer/moteur', () => {
+  it('a folder that cannot be private: the start throws with its code and the way out, before the key is even looked at', async () => {
+    vi.stubEnv('NEXT_RUNTIME', 'nodejs');
+    privacy.fails = true;
+    const err = await register().then(
+      () => null,
+      (e: unknown) => e as Error & { code?: string },
+    );
+    expect(err?.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+    expect(err?.message).toContain('Nodal did not start');
+    expect(err?.message).toContain('NODALAI_HOME');
+    // The key check never ran: it would have said that the database did not answer.
+    expect(said).toEqual([]);
+  });
+
+  it('a folder that can be private: opened, then the key is checked', async () => {
+    vi.stubEnv('NEXT_RUNTIME', 'nodejs');
+    await register();
+    // What the opening changed, if anything (a temporary folder may let others
+    // in), then the key check.
+    expect(said.at(-1)).toContain('the database did not answer');
+    expect(said.slice(0, -1).every((line) => line.startsWith('Nodal made '))).toBe(true);
   });
 });

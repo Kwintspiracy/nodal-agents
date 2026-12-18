@@ -5,8 +5,10 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,9 +18,9 @@ import { _forgetPrivateFoldersForTests, _setSystemToolTimeoutForTests } from '..
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  NodalHomeNotPrivateError,
   NodalInstancesError,
   nodalInstancesDir,
-  nodalHomeNotPrivate,
   openNodalHome,
   readNodalInstances,
   registerNodalInstance,
@@ -106,7 +108,7 @@ describe('the instance registry', () => {
 
   it('openNodalHome declares the instance BEFORE creating its home', () => {
     const b = join(user, 'nodal-b');
-    expect(openNodalHome({ NODALAI_HOME: b }, user)).toBe(b);
+    expect(openNodalHome({ NODALAI_HOME: b }, user).dir).toBe(b);
     expect(existsSync(b)).toBe(true);
     expect(readNodalInstances(user).map((r) => r.home)).toEqual([b]);
 
@@ -119,62 +121,161 @@ describe('the instance registry', () => {
   });
 });
 
-describe('openNodalHome makes the folder private', () => {
-  it('makes the folder private to this account, at its creation and at each opening @cap:installer-et-demarrer/moteur', () => {
+/** Let Users in on `path` (Windows) or give it `mode` (POSIX): what an older install may have. */
+function widen(path: string, mode: number): void {
+  if (process.platform === 'win32') {
+    const isFolder = statSync(path).isDirectory();
+    execFileSync(
+      windowsTool('icacls.exe'),
+      [path, '/grant', isFolder ? '*S-1-5-32-545:(OI)(CI)R' : '*S-1-5-32-545:R'],
+      { stdio: 'ignore', windowsHide: true },
+    );
+  } else {
+    chmodSync(path, mode);
+  }
+}
+
+describe('openNodalHome makes the folder private, or Nodal does not start @cap:installer-et-demarrer/moteur', () => {
+  it('at its creation and at each opening, and says what it changed, with what there was', () => {
     // Under a folder others can open, so that the new folder must be made
     // private (a temporary folder may already be: CI Windows hands down only
     // SYSTEM, Administrators and the account).
-    if (process.platform === 'win32') {
-      execFileSync(windowsTool('icacls.exe'), [user, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
-        stdio: 'ignore',
-      });
-    }
+    widen(user, 0o755);
     const dir = join(user, 'home');
-    openNodalHome({ NODALAI_HOME: dir }, user);
-    expect(nodalHomeNotPrivate(dir)).toBeNull();
+    const created = openNodalHome({ NODALAI_HOME: dir }, user);
     if (process.platform === 'win32') {
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+      // Created under a folder that lets Users in, it inherited them for an instant.
+      expect(created.madePrivate.map((c) => [c.path, /;BU\)/.test(c.before)])).toEqual([
+        [dir, true],
+      ]);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
+      // Created 0700: nothing to change, nothing said.
+      expect(created.madePrivate).toEqual([]);
     }
     // An install from before: its folder opened by others is made private
-    // when Nodal opens it again.
-    if (process.platform === 'win32') {
-      execFileSync(windowsTool('icacls.exe'), [dir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
-        stdio: 'ignore',
-      });
-    } else {
-      chmodSync(dir, 0o755);
-    }
+    // when Nodal opens it again, and the change is said with the old list.
+    widen(dir, 0o755);
     _forgetPrivateFoldersForTests();
-    openNodalHome({ NODALAI_HOME: dir }, user);
+    const reopened = openNodalHome({ NODALAI_HOME: dir }, user);
+    expect(reopened.madePrivate).toHaveLength(1);
+    const [change] = reopened.madePrivate;
+    expect(change?.path).toBe(dir);
     if (process.platform === 'win32') {
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+      expect(change?.before).toContain('(A;OICI;FR;;;BU)');
+      expect(change?.after).toMatch(PRIVATE_FOLDER_SDDL);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(change).toEqual({ path: dir, before: 'mode 755', after: 'mode 700' });
     }
+    // Private already: read, nothing written, nothing said.
+    _forgetPrivateFoldersForTests();
+    expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate).toEqual([]);
+  });
+
+  it('a secret file already there with a wider list of its own is made private too', () => {
+    const dir = join(user, 'home');
+    openNodalHome({ NODALAI_HOME: dir }, user);
+    const key = join(dir, 'secrets.key');
+    writeFileSync(key, 'k');
+    widen(key, 0o644);
+    if (process.platform === 'win32') {
+      // Measured: Windows does not check the right to go through a folder
+      // ("Bypass traverse checking"), so such a file opens by its full path
+      // even when its folder refuses to be listed. Here the folder refuses this
+      // very account, and the file still opens.
+      const me = currentSid();
+      execFileSync(windowsTool('icacls.exe'), [dir, '/deny', `*${me}:(RD)`], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      try {
+        expect(() => readdirSync(dir)).toThrow(/EPERM/);
+        expect(readFileSync(key, 'utf-8')).toBe('k');
+      } finally {
+        execFileSync(windowsTool('icacls.exe'), [dir, '/remove:d', `*${me}`], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      }
+    }
+    _forgetPrivateFoldersForTests();
+    const opened = openNodalHome({ NODALAI_HOME: dir }, user);
+    expect(opened.madePrivate.map((c) => c.path)).toEqual([key]);
+    if (process.platform === 'win32') {
+      expect(opened.madePrivate[0]?.before).toContain(';BU)');
+      // What it inherits from the folder, and nothing of its own.
+      expect(folderSddl(key)).toMatch(/D:AI(\(A;ID;FA;;;(SY|BA|S-1-5-21-[0-9-]+|LA)\)){3}$/);
+    } else {
+      expect(statSync(key).mode & 0o777).toBe(0o600);
+    }
+    expect(readFileSync(key, 'utf-8')).toBe('k');
+  });
+
+  it('the folder of a config kept elsewhere (NODALAI_CONFIG_PATH) is read, never changed: not private, Nodal does not start', () => {
+    const dir = join(user, 'home');
+    const elsewhere = join(user, 'shared config');
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, 'config.json'), '{}');
+    widen(elsewhere, 0o755);
+    const before = process.platform === 'win32' ? folderSddl(elsewhere) : statSync(elsewhere).mode;
+    const err = (() => {
+      try {
+        openNodalHome(
+          { NODALAI_HOME: dir, NODALAI_CONFIG_PATH: join(elsewhere, 'config.json') },
+          user,
+        );
+        return null;
+      } catch (e) {
+        return e;
+      }
+    })();
+    expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+    expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+    expect((err as Error).message).toContain(`The folder ${elsewhere} is not private`);
+    expect((err as Error).message).toContain('Nodal did not start');
+    expect((err as Error).message).toContain('NODALAI_HOME');
+    expect(process.platform === 'win32' ? folderSddl(elsewhere) : statSync(elsewhere).mode).toBe(
+      before,
+    );
   });
 
   it.skipIf(process.platform !== 'win32')(
-    'a folder that cannot be made private does not stop the opening: the reason is kept, with its code, for whoever must say it',
+    'a folder whose permissions cannot be read in time stops the opening, with its code and what to do',
     () => {
       const dir = join(user, 'slow home');
       _forgetPrivateFoldersForTests();
       _setSystemToolTimeoutForTests(1);
+      let err: unknown = null;
       try {
-        expect(openNodalHome({ NODALAI_HOME: dir }, user)).toBe(dir);
+        openNodalHome({ NODALAI_HOME: dir }, user);
+      } catch (e) {
+        err = e;
       } finally {
         _setSystemToolTimeoutForTests(null);
       }
-      const why = nodalHomeNotPrivate(dir);
-      expect(why?.code).toBe('PRIVATE_FOLDER_TOOL_TIMEOUT');
-      expect(why?.message).toContain(dir);
-      // Opened again once the tool answers: made private, and the reason gone.
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_TOOL_TIMEOUT');
+      expect((err as Error).message).toContain(dir);
+      expect((err as Error).message).toContain('Nodal did not start');
+      expect((err as Error).message).toContain('Try again');
+      // Opened again once the tool answers: made private.
       openNodalHome({ NODALAI_HOME: dir }, user);
-      expect(nodalHomeNotPrivate(dir)).toBeNull();
+      expect(folderSddl(dir)).toMatch(/D:P?AI/);
     },
   );
 });
+
+function currentSid(): string {
+  return /"(S-1-[0-9-]+)"\s*$/.exec(
+    execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+      encoding: 'utf-8',
+      windowsHide: true,
+    }).trim(),
+  )![1]!;
+}
 
 function windowsTool(name: string): string {
   return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
@@ -193,6 +294,6 @@ function folderSddl(dir: string): string {
   return execFileSync(
     join(windowsTool('WindowsPowerShell'), 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:SDDL_OF).Sddl'],
-    { encoding: 'utf-8', env: { ...process.env, SDDL_OF: dir } },
+    { encoding: 'utf-8', windowsHide: true, env: { ...process.env, SDDL_OF: dir } },
   ).trim();
 }

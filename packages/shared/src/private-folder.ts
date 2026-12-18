@@ -1,35 +1,50 @@
-// private-folder.ts — un dossier privé à son propriétaire : ce que Nodal exige
-// du dossier d'un fichier qui porte un secret (config.json, secrets.key, leurs
-// copies), et ce qu'il fait de son propre dossier à l'ouverture.
+// private-folder.ts — un dossier privé au compte qui fait tourner Nodal : ce que
+// Nodal exige du dossier d'un fichier qui porte un secret (config.json,
+// secrets.key, leurs copies), et ce qu'il fait de son propre dossier quand il
+// l'ouvre.
 //
-// « Privé » est une propriété du DOSSIER, pas de chaque fichier : un fichier
-// créé dans un dossier privé l'est dès sa création, sans outil ni seconde
-// écriture de droits.
+// CE QUE « PRIVÉ » VEUT DIRE, une seule définition :
 //
-//   - POSIX : le dossier en 0700, appartenant à l'utilisateur qui fait tourner
-//     Nodal. Un fichier y est créé en 0600 (`open(O_CREAT|O_EXCL, 0600)`).
-//   - Windows : aucun autre compte ordinaire n'a d'accès ; seuls le compte,
-//     SYSTEM et le groupe Administrateurs en ont (ADMITTED_WINDOWS_PRINCIPALS,
-//     la convention d'OpenSSH pour les clés privées), et le compte a le
-//     contrôle total transmis aux fichiers et sous-dossiers. C'est ce qu'un
-//     dossier du profil reçoit par héritage : une installation par défaut est
-//     privée sans qu'aucun droit soit écrit. Quand il faut le rendre privé,
-//     Nodal pose exactement ces trois entrées. Un fichier créé dedans en hérite.
+//   - POSIX : le dossier appartient à l'utilisateur qui fait tourner Nodal et
+//     n'a aucun droit pour le groupe ni les autres (0700) ; un fichier porteur
+//     de secret lui appartient aussi et n'a aucun droit pour eux (0600).
+//   - Windows : aucune entrée n'AUTORISE un autre compte que le compte de
+//     Nodal, SYSTEM et le groupe Administrateurs (ADMITTED_WINDOWS_PRINCIPALS,
+//     la convention d'OpenSSH pour les clés privées) ; le propriétaire est l'un
+//     des trois ; le dossier transmet au compte le contrôle total, aux fichiers
+//     et aux sous-dossiers. C'est ce qu'un dossier du profil reçoit par
+//     héritage : une installation par défaut est privée sans qu'aucun droit
+//     soit écrit. Une entrée de REFUS n'ouvre rien et ne compte pas.
 //
-// Coût sous Windows (mesuré) : lire la liste d'accès, `icacls /save`, ~15 ms ;
-// lire le propriétaire, un PowerShell, 0,3 à 0,8 s, une fois par dossier et par
-// processus, seulement avant d'y écrire un secret ; changer la liste, une
-// passe sur tout ce que le dossier contient (2,5 s pour 20 000 fichiers),
-// seulement quand elle n'est pas déjà privée.
+// CE QUE LE CONTRÔLE COUVRE : qui peut lire, changer ou lister CE dossier, et
+// les fichiers porteurs de secret qu'on lui nomme. Ce qu'il ne couvre pas : les
+// dossiers au-dessus. Un dossier Nodal posé sous un dossier qu'un autre compte
+// peut modifier peut être renommé et remplacé par ce compte entre le contrôle
+// et l'écriture. Le dossier par défaut (`~/.nodalai`) est sous le profil de
+// l'utilisateur, que seuls lui, SYSTEM et Administrateurs peuvent modifier.
 //
-// Chaque outil système (whoami, icacls, PowerShell) a une borne de temps
+// POURQUOI LES FICHIERS AUSSI, sous Windows : le droit de traverser un dossier
+// n'y est pas vérifié par défaut (« Bypass traverse checking », accordé à
+// tous). Un fichier qui porte sa propre liste plus large s'ouvre par son
+// chemin complet, quel que soit le dossier (mesuré). Un fichier CRÉÉ dans un
+// dossier privé en hérite ; un fichier déjà là doit donc être lu lui aussi.
+//
+// ÉCRIRE LES DROITS, seulement quand il le faut, et jamais sur ce qui n'est pas
+// à ce compte : on lit d'abord (propriétaire et listes), on refuse un dossier ou
+// un fichier d'un autre compte sans rien y changer, puis on écrit en UN appel la
+// liste voulue (Windows : la liste exacte posée d'un coup, pas retirée puis
+// remise ; POSIX : un chmod). Ce qui a changé est rendu, avec ce qu'il y avait.
+//
+// Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
+// 0,8 s froid ; une écriture, un second PowerShell, plus une passe sur tout ce
+// que le dossier contient (2,1 s pour 20 000 fichiers). Chaque outil a une borne
 // (`SYSTEM_TOOL_TIMEOUT_MS`) ; la dépasser est une erreur à part
-// (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un oui.
+// (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un
+// oui. Une ouverture entière dure donc au plus deux bornes.
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join, resolve, win32 } from 'node:path';
+import { resolve, win32 } from 'node:path';
 
 /** How long a system tool may run before its call is abandoned, in ms. */
 export const SYSTEM_TOOL_TIMEOUT_MS = 20_000;
@@ -43,11 +58,11 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
 
 export type PrivateFolderErrorCode = 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT';
 
-/** A folder that is not, or could not be made, private to its owner. */
+/** A folder that is not, or could not be made, private to the account running Nodal. */
 export class PrivateFolderError extends Error {
   readonly code: PrivateFolderErrorCode;
   readonly folder: string;
-  /** What is wrong, in a clause: "its owner is S-1-…, not the account running Nodal". */
+  /** What is wrong, in a clause: "its owner is S-1-…, another account, …". */
   readonly reason: string;
   constructor(code: PrivateFolderErrorCode, folder: string, reason: string) {
     super(`The folder ${folder} is not private to the account running Nodal: ${reason}.`);
@@ -56,6 +71,30 @@ export class PrivateFolderError extends Error {
     this.folder = folder;
     this.reason = reason;
   }
+}
+
+/** Where a folder that takes secrets can be, and what to do when it is not there. */
+export const PRIVATE_FOLDER_ADVICE =
+  'The Nodal folder must belong to the account running Nodal, on a disk that keeps per-user ' +
+  'permissions (NTFS on Windows; ext4, APFS and the like elsewhere). FAT and exFAT drives, ' +
+  'network shares that do not keep permissions, and a Windows drive seen from WSL (/mnt/c) ' +
+  'without the `metadata` mount option cannot hold it. Move the folder to such a place and ' +
+  'point NODALAI_HOME at it; under WSL, keep it in the Linux file system (the default, ' +
+  '~/.nodalai).';
+
+/** A permission Nodal changed, and what it was before: said once, by whoever opened the folder. */
+export interface PrivacyChange {
+  readonly path: string;
+  readonly before: string;
+  readonly after: string;
+}
+
+/** The change in one line, for a log or a terminal. */
+export function describePrivacyChange(change: PrivacyChange): string {
+  return (
+    `Nodal made ${change.path} private to the account running it. ` +
+    `Its permissions were: ${change.before}. They are now: ${change.after}.`
+  );
 }
 
 const HOST_IS_WINDOWS = process.platform === 'win32';
@@ -69,7 +108,8 @@ function runTool(
   folder: string,
   file: string,
   args: readonly string[],
-  env?: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv,
+  doing: string,
 ): string {
   try {
     return execFileSync(file, args, {
@@ -77,30 +117,18 @@ function runTool(
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: toolTimeoutMs,
-      ...(env ? { env } : {}),
+      env,
     });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
       throw new PrivateFolderError(
         'PRIVATE_FOLDER_TOOL_TIMEOUT',
         folder,
-        `${win32.basename(file)} did not answer within ${toolTimeoutMs} ms`,
+        `${win32.basename(file)} did not answer within ${toolTimeoutMs} ms while ${doing}`,
       );
     }
     throw err;
   }
-}
-
-let currentUserSid: string | null = null;
-
-/** The SID of the account this process runs as (Windows), asked once. */
-export function windowsUserSid(folder: string): string {
-  if (currentUserSid !== null) return currentUserSid;
-  const out = runTool(folder, systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
-  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(out.trim())?.[1];
-  if (sid === undefined) throw new Error(`whoami did not give this account's SID (${out.trim()})`);
-  currentUserSid = sid;
-  return sid;
 }
 
 /**
@@ -125,59 +153,92 @@ function sddlNamesOf(sid: string): string[] {
 }
 
 /**
- * Who may have access to a private folder besides the account itself: SYSTEM
- * (S-1-5-18) and the Administrators group (S-1-5-32-544), in either form SDDL
- * writes them. The convention OpenSSH applies to private keys on Windows, and
- * what a folder of the user's profile inherits: a default install is private
- * with no permission written. Leaving them out would add no security (an
- * administrator can take ownership of any file) and can hinder backups and
- * antivirus software. Any other account, a group of ordinary users included
- * (Users, Authenticated Users, Everyone), makes the folder not private.
+ * Who may have access to a private folder besides the account itself, in
+ * either form SDDL writes them:
  *
- * The same principals may OWN it: an elevated administrator's folders are
- * owned by Administrators (measured on CI Windows: `O:BA`).
+ *   - SYSTEM (S-1-5-18) and the Administrators group (S-1-5-32-544): the
+ *     convention OpenSSH applies to private keys on Windows, and what a folder
+ *     of the user's profile inherits. Leaving them out would add no security
+ *     (an administrator can take ownership of any file) and can hinder backups
+ *     and antivirus software.
+ *   - CREATOR OWNER (S-1-3-0) and OWNER RIGHTS (S-1-3-4): they stand for whoever
+ *     creates, or owns, what the entry applies to. Only an account already let
+ *     in can create there, and the owner is checked on its own.
+ *
+ * Any other account, a group of ordinary users included (Users, Authenticated
+ * Users, Everyone), makes the folder not private. The same principals may OWN
+ * it: an elevated administrator's folders are owned by Administrators
+ * (measured on CI Windows: `O:BA`).
  */
-const ADMITTED_WINDOWS_PRINCIPALS = ['S-1-5-18', 'SY', 'S-1-5-32-544', 'BA'];
+const ADMITTED_WINDOWS_PRINCIPALS = [
+  'S-1-5-18',
+  'SY',
+  'S-1-5-32-544',
+  'BA',
+  'S-1-3-0',
+  'CO',
+  'S-1-3-4',
+  'OW',
+];
 
-/** The SIDs `makeFolderPrivate` grants, the account's added at the call. */
-const GRANTED_WINDOWS_SIDS = ['S-1-5-18', 'S-1-5-32-544'];
+/** Who may OWN a private folder or file: the account, SYSTEM, Administrators. */
+const ADMITTED_WINDOWS_OWNERS = ['S-1-5-18', 'SY', 'S-1-5-32-544', 'BA'];
 
 function admitted(principal: string, sid: string): boolean {
   return sddlNamesOf(sid).includes(principal) || ADMITTED_WINDOWS_PRINCIPALS.includes(principal);
 }
 
-/**
- * What is wrong with the OWNER in `sddl` for a private folder of the account
- * `sid`, or null: the account, SYSTEM or Administrators.
- */
+/** The access list Nodal sets on a folder it makes private: three entries, handed down. */
+function privateFolderSddl(sid: string): string {
+  return `D:PAI(A;OICI;FA;;;${sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`;
+}
+
+/** The access list part of `sddl`, as it is read (`D:…`), for a message. */
+function daclText(sddl: string): string {
+  return /D:[A-Z_]*(?:\([^)]*\))*/.exec(sddl)?.[0] ?? sddl;
+}
+
+/** What is wrong with the OWNER in `sddl`, or null: the account, SYSTEM or Administrators. */
 function ownerFault(sddl: string, sid: string): string | null {
   const owner = /^O:([^:]+?)(?=[GDS]:|$)/.exec(sddl)?.[1];
   if (owner === undefined) return `its owner could not be read (${sddl || 'nothing read'})`;
-  if (!admitted(owner, sid)) {
+  if (!sddlNamesOf(sid).includes(owner) && !ADMITTED_WINDOWS_OWNERS.includes(owner)) {
     return `its owner is ${owner}, another account, which could change who may open it`;
   }
   return null;
 }
 
-/**
- * What is wrong with the ACCESS LIST in `sddl` for a private folder of the
- * account `sid`, or null: no entry ALLOWS anyone but the account, SYSTEM and
- * Administrators (a DENY entry gives nothing and is ignored), and the account
- * has full control handed down to files and subfolders, so what Nodal creates
- * inside inherits these entries rather than a default list. Set on the folder
- * or inherited from its parent (a folder of the user's profile): the list as
- * it applies now is what counts.
- */
-function daclFault(sddl: string, sid: string): string | null {
+/** The entries of the access list in `sddl`, split into their six fields. */
+function daclEntries(sddl: string): string[][] | null {
   const dacl = /D:([A-Z]*)((?:\([^)]*\))*)/.exec(sddl);
-  if (!dacl) return `it has no access list (${sddl}): the disk does not keep per-user permissions`;
-  const listed = `D:${dacl[1] ?? ''}${dacl[2] ?? ''}`;
-  const entries = [...(dacl[2] ?? '').matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] ?? '').split(';'));
+  if (!dacl || /D:NO_ACCESS_CONTROL/.test(sddl)) return null;
+  return [...(dacl[2] ?? '').matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] ?? '').split(';'));
+}
+
+/** The principals an entry of `entries` ALLOWS that are not admitted. */
+function othersLetIn(entries: readonly string[][], sid: string): string[] {
   const others = entries
     .filter(([type, , , , , who]) => /^(A|OA|XA|ZA)$/.test(type ?? '') && !admitted(who ?? '', sid))
     .map((e) => e[5] ?? '?');
+  return [...new Set(others)];
+}
+
+/**
+ * What is wrong with the ACCESS LIST in `sddl` for a private folder of the
+ * account `sid`, or null: no entry allows anyone but the admitted principals,
+ * and the account has full control handed down to files and subfolders, so
+ * what Nodal creates inside inherits these entries rather than a default list.
+ * Set on the folder or inherited from its parent: the list as it applies now
+ * is what counts.
+ */
+function folderDaclFault(sddl: string, sid: string): string | null {
+  const entries = daclEntries(sddl);
+  if (entries === null) {
+    return `it has no access list, so every account may open it (${sddl}): the disk does not keep per-user permissions`;
+  }
+  const others = othersLetIn(entries, sid);
   if (others.length > 0) {
-    return `its access list lets other accounts in (${[...new Set(others)].join(', ')}: ${listed})`;
+    return `its access list lets other accounts in (${others.join(', ')}: ${daclText(sddl)})`;
   }
   const handedDown = entries.some(
     ([type, flags, rights, , , who]) =>
@@ -189,7 +250,18 @@ function daclFault(sddl: string, sid: string): string | null {
       sddlNamesOf(sid).includes(who ?? ''),
   );
   if (!handedDown) {
-    return `its access list does not hand the account full control down to what it holds (${listed})`;
+    return `its access list does not hand the account full control down to what it holds (${daclText(sddl)})`;
+  }
+  return null;
+}
+
+/** What is wrong with the access list of a FILE: no entry allows anyone but the admitted. */
+function fileDaclFault(sddl: string, sid: string): string | null {
+  const entries = daclEntries(sddl);
+  if (entries === null) return `it has no access list, so every account may open it (${sddl})`;
+  const others = othersLetIn(entries, sid);
+  if (others.length > 0) {
+    return `its access list lets other accounts in (${others.join(', ')}: ${daclText(sddl)})`;
   }
   return null;
 }
@@ -199,153 +271,298 @@ function daclFault(sddl: string, sid: string): string | null {
  * a private folder of the account `sid`, or null when nothing is.
  */
 export function privateFolderFault(sddl: string, sid: string): string | null {
-  return ownerFault(sddl, sid) ?? daclFault(sddl, sid);
+  return ownerFault(sddl, sid) ?? folderDaclFault(sddl, sid);
 }
 
-/** Owner and access list of `dir`, in SDDL. Costs a PowerShell start (~0.3 to 0.8 s). */
-function windowsFolderSddl(dir: string): string {
-  // Get-Acl reads the owner, which `icacls /save` does not write. The path is
-  // passed in the environment: nothing in it is parsed as a command.
+/** The same for a file that carries a secret: owner, and nobody else let in. */
+export function privateFileFault(sddl: string, sid: string): string | null {
+  return ownerFault(sddl, sid) ?? fileDaclFault(sddl, sid);
+}
+
+// ─── What is there, read in one go ───────────────────────────────────────────
+
+/** What one path holds: Windows its SDDL, POSIX its owner and mode. */
+export type Seen = { readonly sddl: string } | { readonly uid: number; readonly mode: number };
+
+/** The folder and its present secret files, as read, with the account reading. */
+export interface Reading {
+  /** Windows: this account's SID; POSIX: its uid. */
+  readonly me: string | number;
+  readonly folder: Seen;
+  /** The files named that are there; an absent one is not listed. */
+  readonly files: ReadonlyMap<string, Seen>;
+}
+
+/**
+ * PowerShell lines that print this account's SID, then one line per path in
+ * NODAL_PRIVATE_PATHS: its SDDL, or `-` when nothing is there. Paths travel in
+ * the environment: nothing in them is parsed as a command.
+ */
+const READ_LINES = [
+  '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+  'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { "-" } }',
+];
+
+function powershell(
+  folder: string,
+  lines: readonly string[],
+  env: Record<string, string>,
+  doing: string,
+): string[] {
   const out = runTool(
-    dir,
+    folder,
     systemTool('WindowsPowerShell', 'v1.0', 'powershell.exe'),
     [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      '(Get-Acl -LiteralPath $env:NODAL_PRIVATE_FOLDER).Sddl',
+      ["$ErrorActionPreference = 'Stop'", ...lines].join('; '),
     ],
-    { ...process.env, NODAL_PRIVATE_FOLDER: dir },
+    { ...process.env, ...env },
+    doing,
   );
-  return out.trim();
+  return out.trim().split(/\r?\n/);
 }
 
-/** The access list of `dir` alone, in SDDL (`D:…`). `icacls /save`: ~15 ms. */
-function windowsFolderDacl(dir: string): string {
-  const scratch = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
-  try {
-    const saved = join(scratch, 'acl');
-    runTool(dir, systemTool('icacls.exe'), [dir, '/save', saved]);
-    // UTF-16: the folder's name on one line, its access list on the next.
-    return (readFileSync(saved, 'utf16le').split(/\r?\n/)[1] ?? '').trim();
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+/** Turn the reader's lines into a Reading. */
+function windowsReading(files: readonly string[], lines: readonly string[]): Reading {
+  const [sid, folder, ...rest] = lines;
+  if (
+    sid === undefined ||
+    !/^S-1-[0-9-]+$/.test(sid.trim()) ||
+    folder === undefined ||
+    folder === '-'
+  ) {
+    throw new Error(`the permissions reader answered: ${lines.join(' | ') || 'nothing'}`);
   }
+  const seen = new Map<string, Seen>();
+  files.forEach((f, i) => {
+    const line = rest[i];
+    if (line !== undefined && line !== '-') seen.set(f, { sddl: line.trim() });
+  });
+  return { me: sid.trim(), folder: { sddl: folder.trim() }, files: seen };
 }
 
-/** Read what Windows keeps for `dir`, or say why it could not be read. */
-function readWindows(dir: string, read: (dir: string) => string): string | { fault: string } {
+function readWindows(dir: string, files: readonly string[]): Reading {
+  const lines = powershell(
+    dir,
+    READ_LINES,
+    { NODAL_PRIVATE_PATHS: [dir, ...files].join('\n') },
+    'reading the permissions',
+  );
+  return windowsReading(files, lines);
+}
+
+function readPosix(dir: string, files: readonly string[]): Reading {
+  const st = statSync(dir);
+  const seen = new Map<string, Seen>();
+  for (const f of files) {
+    if (!existsSync(f)) continue;
+    const fst = statSync(f);
+    seen.set(f, { uid: fst.uid, mode: fst.mode & 0o777 });
+  }
+  return {
+    me: process.getuid?.() ?? st.uid,
+    folder: { uid: st.uid, mode: st.mode & 0o777 },
+    files: seen,
+  };
+}
+
+/** Read `dir` and the files named, or say why it could not be done. */
+function read(dir: string, files: readonly string[]): Reading | { readonly unreadable: string } {
   try {
-    return read(dir);
+    return HOST_IS_WINDOWS ? readWindows(dir, files) : readPosix(dir, files);
   } catch (err) {
     if (err instanceof PrivateFolderError) throw err;
-    return {
-      fault: `its permissions could not be read (${err instanceof Error ? err.message.trim() : String(err)})`,
-    };
+    return { unreadable: `its permissions could not be read (${toolOutput(err)})` };
   }
 }
 
-/**
- * What is wrong with `dir` as a private folder, or null. Reads, changes
- * nothing. `withOwner` false reads the access list alone (Windows), which is
- * what making a folder private can change; the owner it cannot.
- */
-function folderFault(dir: string, withOwner: boolean): string | null {
-  if (HOST_IS_WINDOWS) {
-    const sddl = readWindows(dir, withOwner ? windowsFolderSddl : windowsFolderDacl);
-    if (typeof sddl !== 'string') return sddl.fault;
-    const sid = windowsUserSid(dir);
-    return withOwner ? privateFolderFault(sddl, sid) : daclFault(sddl, sid);
+// ─── What to do about it ─────────────────────────────────────────────────────
+
+/** What one path needs: nothing, a refusal (not ours to change), or a change. */
+type Need = { readonly refuse: string } | { readonly change: string } | null;
+
+function needOf(seen: Seen, me: string | number, isFolder: boolean): Need {
+  if ('sddl' in seen) {
+    const sid = String(me);
+    const owner = ownerFault(seen.sddl, sid);
+    if (owner !== null) return { refuse: owner };
+    const access = isFolder ? folderDaclFault(seen.sddl, sid) : fileDaclFault(seen.sddl, sid);
+    return access === null ? null : { change: access };
   }
-  const st = statSync(dir);
-  if ((st.mode & 0o077) !== 0) {
-    return `the file system keeps mode ${(st.mode & 0o777).toString(8)}: it does not apply per-user permissions`;
+  if (seen.uid !== me) {
+    return { refuse: `it belongs to user ${seen.uid}, not to the user running Nodal (${me})` };
   }
-  const uid = process.getuid?.();
-  if (uid !== undefined && st.uid !== uid) {
-    return `it belongs to user ${st.uid}, not to the user running Nodal (${uid})`;
+  if ((seen.mode & 0o077) !== 0) {
+    return { change: `its mode ${seen.mode.toString(8)} lets other users in` };
   }
   return null;
 }
 
+/** How a path's permissions read, for the record of a change. */
+function shown(seen: Seen): string {
+  return 'sddl' in seen ? daclText(seen.sddl) : `mode ${seen.mode.toString(8)}`;
+}
+
+/** Name a file's fault with the file, a folder's alone. */
+function within(dir: string, path: string, fault: string): string {
+  return path === dir ? fault : `${path}: ${fault}`;
+}
+
 /**
- * Folders found private, owner included, by this process. Reading the owner
- * costs a PowerShell start on Windows: once per folder and per process.
+ * Plan what to do for `reading`: the first thing that is not ours to change
+ * (another owner) refuses the whole, before anything is written; otherwise the
+ * paths whose permissions must be written, with why. Pure: read in, plan out.
+ */
+export function planPrivacy(
+  dir: string,
+  reading: Reading,
+): { readonly refuse: string } | { readonly change: readonly string[]; readonly why: string } {
+  const paths: [string, Seen, boolean][] = [
+    [dir, reading.folder, true],
+    ...[...reading.files].map(([p, s]): [string, Seen, boolean] => [p, s, false]),
+  ];
+  const change: string[] = [];
+  const why: string[] = [];
+  for (const [path, seen, isFolder] of paths) {
+    const need = needOf(seen, reading.me, isFolder);
+    if (need === null) continue;
+    if ('refuse' in need) return { refuse: within(dir, path, need.refuse) };
+    change.push(path);
+    why.push(within(dir, path, need.change));
+  }
+  return { change, why: why.join('; ') };
+}
+
+/** The first fault of `reading`, or null: what `assertPrivateFolder` refuses. */
+function faultOf(dir: string, reading: Reading): string | null {
+  const plan = planPrivacy(dir, reading);
+  return 'refuse' in plan ? plan.refuse : plan.change.length > 0 ? plan.why : null;
+}
+
+/**
+ * Write the permissions of `change` (paths of `reading`) in one call, then read
+ * them again. Windows: the folder's exact list set in one go (`SetAccessControl`
+ * with the whole descriptor, nothing removed then added back), and each file
+ * set back to what it inherits from the folder. Windows writes the folder's own
+ * list AFTER what it holds (measured: an interrupted pass leaves the folder's
+ * list as it was), so a pass cut short is seen as not private, and done again,
+ * at the next opening.
+ */
+function writeAndRead(
+  dir: string,
+  files: readonly string[],
+  reading: Reading,
+  change: readonly string[],
+): Reading {
+  if (HOST_IS_WINDOWS) {
+    const sid = String(reading.me);
+    const resetFiles = change.filter((p) => p !== dir);
+    const lines = powershell(
+      dir,
+      [
+        'if ($env:NODAL_PRIVATE_ACL) { $a = [System.Security.AccessControl.DirectorySecurity]::new(); $a.SetSecurityDescriptorSddlForm($env:NODAL_PRIVATE_ACL, "Access"); [System.IO.DirectoryInfo]::new($env:NODAL_PRIVATE_FOLDER).SetAccessControl($a) }',
+        'foreach ($f in ($env:NODAL_PRIVATE_RESET -split "`n")) { if ($f) { $s = [System.Security.AccessControl.FileSecurity]::new(); $s.SetSecurityDescriptorSddlForm("D:AI", "Access"); [System.IO.FileInfo]::new($f).SetAccessControl($s) } }',
+        ...READ_LINES,
+      ],
+      {
+        NODAL_PRIVATE_FOLDER: dir,
+        NODAL_PRIVATE_ACL: change.includes(dir) ? privateFolderSddl(sid) : '',
+        NODAL_PRIVATE_RESET: resetFiles.join('\n'),
+        NODAL_PRIVATE_PATHS: [dir, ...files].join('\n'),
+      },
+      'setting the permissions',
+    );
+    return windowsReading(files, lines);
+  }
+  for (const p of change) chmodSync(p, p === dir ? 0o700 : 0o600);
+  return readPosix(dir, files);
+}
+
+/**
+ * Folders found private, owner included, by this process: a later secret
+ * write there does not read them again. Kept for the life of the process and
+ * keyed by path: a folder replaced, or its permissions widened, after the
+ * check is not seen until the next start (the limit is named in the head of
+ * this file and in issue #1217's description).
  */
 const knownPrivate = new Set<string>();
 
 /**
- * Throw `PrivateFolderError` unless `dir` is private to the account running
- * Nodal, its owner included. Changes nothing. The check a secret is written
- * behind (state-files.ts).
+ * Throw `PrivateFolderError` unless `dir`, and those of `files` that are
+ * there, are private to the account running Nodal, owners included. Changes
+ * nothing. The check a secret is written behind (state-files.ts), and the one
+ * for a folder Nodal does not own (NODALAI_CONFIG_PATH).
  */
-export function assertPrivateFolder(dir: string): void {
+export function assertPrivateFolder(dir: string, files: readonly string[] = []): void {
   const key = resolve(dir);
-  if (knownPrivate.has(key)) return;
-  const fault = folderFault(dir, true);
+  if (files.length === 0 && knownPrivate.has(key)) return;
+  const reading = read(
+    key,
+    files.map((f) => resolve(f)),
+  );
+  const fault = 'unreadable' in reading ? reading.unreadable : faultOf(key, reading);
   if (fault !== null) throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, fault);
   knownPrivate.add(key);
 }
 
 /**
- * Create `dir` if needed and make its access list private to the account
- * running Nodal. A folder whose list already is is left as it is: the reading
- * costs ~15 ms on Windows, where changing the list costs a pass over all it
- * holds (measured: 2.5 s for 20,000 files). Throws `PrivateFolderError` when
- * it cannot be made private (a disk that keeps no per-user permissions).
+ * Create `dir` if needed and make it, and those of `files` that are there,
+ * private to the account running Nodal. Returns what was changed, with what
+ * there was: empty when everything already was (the common case, read only).
  *
- * The OWNER is not changed here (only an administrator can), nor read: a
- * folder this process creates is owned by it, or by Administrators when it
- * runs elevated (measured); an existing one is checked, owner included, when
- * a secret is about to be written in it (`assertPrivateFolder`).
- *
- * Windows: `/inheritance:r` drops what the folder inherits and `/grant:r`
- * leaves three entries, the account, SYSTEM and Administrators
- * (ADMITTED_WINDOWS_PRINCIPALS), `(OI)(CI)` handing them down to every file
- * and subfolder, the ones already there included. Entries someone SET on the
- * folder survive that; `/reset` drops them first, which costs a second pass,
- * paid only then.
+ * Reads first, owners and lists. Something that belongs to another account is
+ * refused, and NOTHING is changed: Nodal does not take a folder away from an
+ * account that may need it (a service, a container user). Otherwise the
+ * permissions are written in one call (see `writeAndRead`) and read again.
+ * Throws `PrivateFolderError` when it cannot be made private (another owner, a
+ * disk that keeps no per-user permissions, a tool past its bound).
  */
-export function makeFolderPrivate(dir: string): void {
-  const created = mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined;
-  if (knownPrivate.has(resolve(dir))) return;
-  if (folderFault(dir, false) === null) return;
-  let toolSaid = '';
-  if (HOST_IS_WINDOWS) {
-    try {
-      const grant = [
-        dir,
-        '/inheritance:r',
-        '/grant:r',
-        ...[windowsUserSid(dir), ...GRANTED_WINDOWS_SIDS].map((who) => `*${who}:(OI)(CI)F`),
-      ];
-      runTool(dir, systemTool('icacls.exe'), grant);
-      if (folderFault(dir, false) !== null) {
-        runTool(dir, systemTool('icacls.exe'), [dir, '/reset']);
-        runTool(dir, systemTool('icacls.exe'), grant);
-      }
-    } catch (err) {
-      if (err instanceof PrivateFolderError) throw err;
-      toolSaid = toolOutput(err);
-    }
-  } else {
-    try {
-      chmodSync(dir, 0o700);
-    } catch (err) {
-      toolSaid = err instanceof Error ? err.message : String(err);
-    }
+export function makeFolderPrivate(dir: string, files: readonly string[] = []): PrivacyChange[] {
+  const key = resolve(dir);
+  const named = files.map((f) => resolve(f));
+  mkdirSync(key, { recursive: true, mode: 0o700 });
+  const before = read(key, named);
+  if ('unreadable' in before)
+    throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, before.unreadable);
+  const plan = planPrivacy(key, before);
+  if ('refuse' in plan) {
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_NOT_PRIVATE',
+      dir,
+      `${plan.refuse}; nothing was changed`,
+    );
   }
-  // What is left is said by the check; what the tool said, with it.
-  const fault = folderFault(dir, false);
+  if (plan.change.length === 0) {
+    knownPrivate.add(key);
+    return [];
+  }
+  let after: Reading;
+  try {
+    after = writeAndRead(key, named, before, plan.change);
+  } catch (err) {
+    if (err instanceof PrivateFolderError) throw err;
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_NOT_PRIVATE',
+      dir,
+      `${plan.why} (making it private failed: ${toolOutput(err)})`,
+    );
+  }
+  const fault = faultOf(key, after);
   if (fault !== null) {
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_NOT_PRIVATE',
       dir,
-      toolSaid ? `${fault} (making it private failed: ${toolSaid})` : fault,
+      `${fault} (after Nodal set its permissions)`,
     );
   }
-  // Created by this process: its owner is this account or Administrators.
-  if (created) knownPrivate.add(resolve(dir));
+  knownPrivate.add(key);
+  return plan.change.map((path) => {
+    const was = path === key ? before.folder : before.files.get(path);
+    const now = path === key ? after.folder : after.files.get(path);
+    return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
+  });
 }
 
 /** What a failed tool wrote, in one line. */

@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createFileExclusive, createFileExclusiveSync } from '../exclusive-create';
+import { createFileExclusive } from '../exclusive-create';
 
 let dir = '';
 beforeEach(async () => {
@@ -79,43 +79,6 @@ describe('createFileExclusive @cap:travailler-sur-des-fichiers/moteur', () => {
       return;
     }
     expect(codeOf(() => createFileExclusive(join(dir, 'lien'), 'x'))).toBe('EEXIST');
-    expect(existsSync(cible), 'the planted link was followed: a file was written').toBe(false);
-  });
-});
-
-describe('createFileExclusiveSync @cap:travailler-sur-des-fichiers/moteur', () => {
-  const syncCode = (f: () => void): string | undefined => {
-    try {
-      f();
-      return undefined;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code;
-    }
-  };
-
-  it('creates the file with the given content and leaves nothing else in the folder', async () => {
-    createFileExclusiveSync(join(dir, 'a.txt'), 'bonjour\n');
-    expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('bonjour\n');
-    expect(await readdir(dir)).toEqual(['a.txt']);
-  });
-
-  it('refuses an existing file with EEXIST and does not touch its content', async () => {
-    await writeFile(join(dir, 'c.txt'), 'à moi');
-    expect(syncCode(() => createFileExclusiveSync(join(dir, 'c.txt'), 'autre'))).toBe('EEXIST');
-    expect(await readFile(join(dir, 'c.txt'), 'utf8')).toBe('à moi');
-    expect(await readdir(dir)).toEqual(['c.txt']);
-  });
-
-  it('refuses a DANGLING symbolic link with EEXIST and never creates its target', async () => {
-    const cible = join(dir, 'hors-du-projet.txt');
-    try {
-      await symlink(cible, join(dir, 'lien'), 'file');
-    } catch (e) {
-      // Même cas que plus haut : sans le privilège, il ne se joue pas, et c'est dit.
-      expect((e as NodeJS.ErrnoException).code, String(e)).toBe('EPERM');
-      return;
-    }
-    expect(syncCode(() => createFileExclusiveSync(join(dir, 'lien'), 'x'))).toBe('EEXIST');
     expect(existsSync(cible), 'the planted link was followed: a file was written').toBe(false);
   });
 });

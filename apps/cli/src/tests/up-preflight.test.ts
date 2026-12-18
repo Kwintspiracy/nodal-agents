@@ -17,6 +17,20 @@ import type * as ConfigModule from '../lib/config.ts';
 
 // ── Mocks (hissés avant les imports) ─────────────────────────────────────────
 
+// `up` ouvre le dossier de Nodal (registre, création, droits) AVANT de lire la
+// config : celui de ce fichier est temporaire, jamais celui de la personne
+// (config.ts lit NODALAI_HOME une fois, au chargement ; le registre des
+// instances vit sous le dossier personnel).
+await vi.hoisted(async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'nodal-up-preflight-'));
+  process.env['NODALAI_HOME'] = join(root, 'home');
+  process.env['HOME'] = root;
+  process.env['USERPROFILE'] = root;
+});
+
 vi.mock('../lib/embedded-postgres-binaries.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof BinariesModule>();
   return {

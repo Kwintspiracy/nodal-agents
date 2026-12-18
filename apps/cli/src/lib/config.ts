@@ -4,7 +4,7 @@ import { join } from 'path';
 import { mkdirSync, existsSync, chmodSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { nodalHome } from '@nodal-agents/shared/nodal-home';
-import { nodalHomeNotPrivate, openNodalHome } from '@nodal-agents/shared/nodal-instances';
+import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
 import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
   createNodalConfigFile,
@@ -42,8 +42,9 @@ export const PG_DATA_DIR = join(CONFIG_DIR, 'pg-data');
 
 export function ensureConfigDir(): void {
   // Le dossier lui-même d'abord, par la porte commune : inscrit au registre des
-  // instances (le bac à sable des AUTRES le refuse dès lors), puis créé. S'il ne
-  // peut pas l'être, le message nomme le dossier et la variable.
+  // instances (le bac à sable des AUTRES le refuse dès lors), créé, puis rendu
+  // privé. S'il ne peut pas l'être, l'erreur nomme le dossier, la raison et
+  // quoi faire (NodalHomeNotPrivateError), et rien d'autre n'est fait.
   openNodalHome();
   // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
   // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il
@@ -55,22 +56,6 @@ export function ensureConfigDir(): void {
     // down, on POSIX because nobody else can enter the home.
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-}
-
-/**
- * What `up` says when the Nodal folder could not be made private at its
- * opening (openNodalHome), or null. Nodal still runs from it; a secret is
- * refused at the moment it would be written there (STATE_FILE_NOT_PRIVATE).
- */
-export function homeNotPrivateNotice(dir: string = CONFIG_DIR): string | null {
-  const why = nodalHomeNotPrivate(dir);
-  if (why === null) return null;
-  return (
-    `  ${why.code}: ${why.message}\n` +
-    '  Nodal runs from it, but refuses to write a secret there (a new master key, a changed ' +
-    'config).\n  Move the folder to a disk that keeps per-user permissions and point ' +
-    'NODALAI_HOME at it.'
-  );
 }
 
 // ─── Read ─────────────────────────────────────────────────────────────────────

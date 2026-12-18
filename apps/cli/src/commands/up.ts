@@ -14,7 +14,6 @@ import {
   createConfig,
   newInstallConfig,
   ensureConfigDir,
-  homeNotPrivateNotice,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
@@ -239,7 +238,18 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     }
   }
 
-  // ── 1. Load config (write a no-friction default if missing) ───────────────
+  // ── 1. Open this instance's home (NODALAI_HOME) ───────────────────────────
+  // Every boot, before the config is read or anything written: the home is
+  // declared in the per-user registry before Postgres or the runner touch it,
+  // and made private, with the secret files already in it
+  // (packages/shared/src/nodal-instances.ts, openNodalHome). A home that
+  // cannot be private (another account's, a disk without per-user
+  // permissions) stops `up` HERE, with its code and the way out: a first run
+  // would write the config into it, an older config is completed, a database
+  // password is changed, all of them secrets.
+  ensureConfigDir();
+
+  // ── 1.1 Load config (write a no-friction default if missing) ──────────────
   //
   // `readConfig` answers null for an ABSENT file only. A file that exists but
   // cannot be read or understood throws here, before anything is started or
@@ -265,19 +275,6 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     console.log(chalk.cyan('  First run — opening the dashboard to finish setup…\n'));
     config = defaultConfig;
   }
-
-  // ── 1.1 Open this instance's home (NODALAI_HOME) ─────────────────────────
-  // Every boot, not only the first: an existing config writes nothing, and the
-  // home must still be declared in the per-user registry before Postgres or
-  // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
-  // A failure stops `up`.
-  ensureConfigDir();
-  // The folder is made private when it is opened. One that cannot be (a disk
-  // without per-user permissions) does not stop `up`: what it holds is read,
-  // and a secret is refused at the moment it would be written there
-  // (STATE_FILE_NOT_PRIVATE). Said now, so the refusal is no surprise.
-  const notPrivate = homeNotPrivateNotice();
-  if (notPrivate !== null) console.log(chalk.yellow(notPrivate));
 
   // What a config written by an older version lacks (serverActionsKey,
   // authSecret), minted through the one writer: only the missing fields, into

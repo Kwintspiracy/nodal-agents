@@ -35,6 +35,8 @@ import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
   makeFolderPrivate,
+  planPrivacy,
+  privateFileFault,
   privateFolderFault,
 } from '../private-folder';
 
@@ -315,12 +317,13 @@ function sddlOf(path: string): string {
   const sid = /"(S-1-[0-9-]+)"\s*$/.exec(
     execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
       encoding: 'utf-8',
+      windowsHide: true,
     }).trim(),
   )![1]!;
   const out = execFileSync(
     join(windowsTool('WindowsPowerShell'), 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:SDDL_OF).Sddl'],
-    { encoding: 'utf-8', env: { ...process.env, SDDL_OF: path } },
+    { encoding: 'utf-8', windowsHide: true, env: { ...process.env, SDDL_OF: path } },
   );
   // SDDL writes some accounts by an alias (the built-in Administrator, RID 500,
   // is `LA`: the CI Windows runner): `<me>` too.
@@ -349,6 +352,20 @@ const PRIVATE_FILE_ACL = {
   entries: ['A;ID;FA;;;<me>', 'A;ID;FA;;;BA', 'A;ID;FA;;;SY'],
 };
 
+/**
+ * Whether this process runs as an elevated administrator: `net session`
+ * answers 0 only to one (its output is localized, its exit code is not).
+ */
+function elevated(): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    execFileSync(windowsTool('net.exe'), ['session'], { stdio: 'ignore', windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Make `folder` readable by others, the way a disk that keeps no per-user permissions leaves it. */
 function openToOthers(folder: string): void {
   if (process.platform === 'win32') {
@@ -356,6 +373,7 @@ function openToOthers(folder: string): void {
     // and the profile's (SYSTEM, Administrators). Granting Users makes it plain.
     execFileSync(windowsTool('icacls.exe'), [folder, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
       stdio: 'ignore',
+      windowsHide: true,
     });
   } else {
     chmodSync(folder, 0o755);
@@ -446,31 +464,31 @@ describe('a file that carries a secret is written only into a private folder @ca
         protectedList: false,
         entries: ['A;OICIID;FA;;;<me>', 'A;OICIID;FA;;;BA', 'A;OICIID;FA;;;SY'],
       });
-      makeFolderPrivate(inside);
+      expect(makeFolderPrivate(inside)).toEqual([]);
       replaceStateFile(join(inside, 'config.json'), '{"n":1}', SECRET);
       // Still inherited: nothing was set on the folder.
       expect(sddlOf(inside)).toBe(inherited);
     },
   );
 
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: a folder that was already there is checked, owner included, before its first secret; making it private does not vouch for its owner',
+  it.skipIf(process.platform !== 'win32' || !elevated())(
+    'Windows, elevated (CI): a folder owned by another account is refused, and NOTHING in its permissions is changed',
     () => {
-      // The folder exists (made by someone, at some time): its access list is
-      // made private, but only the owner check says who may change it again.
-      makeFolderPrivate(dir);
-      _setSystemToolTimeoutForTests(1);
-      try {
-        // The owner is read now (a tool that, here, cannot answer in time):
-        // nothing is written on the strength of the access list alone.
-        const err = catchError(() => replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET));
-        expect(err.code).toBe('STATE_FILE_TOOL_TIMEOUT');
-      } finally {
-        _setSystemToolTimeoutForTests(null);
-      }
-      expect(existsSync(join(dir, 'config.json'))).toBe(false);
-      replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET);
-      expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"n":1}');
+      // Only an elevated administrator can give a folder to another owner
+      // (here, the Users group): the CI Windows runner is one.
+      openToOthers(dir);
+      const theirs = join(dir, 'theirs');
+      mkdirSync(theirs);
+      execFileSync(windowsTool('icacls.exe'), [theirs, '/setowner', '*S-1-5-32-545'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const before = sddlOf(theirs);
+      expect(before).toMatch(/^O:BU/);
+      const err = catchError(() => makeFolderPrivate(theirs));
+      expect(err.message).toContain('its owner is BU, another account');
+      expect(err.message).toContain('nothing was changed');
+      expect(sddlOf(theirs)).toBe(before);
     },
   );
 
@@ -497,19 +515,12 @@ describe('a file that carries a secret is written only into a private folder @ca
   it.skipIf(process.platform !== 'win32')(
     'Windows, measured: a folder this account creates is owned by it, or by Administrators when the account runs elevated; both are accepted',
     () => {
-      // `net session` answers 0 only to an elevated administrator (its
-      // output is localized, its exit code is not).
-      let elevated = true;
-      try {
-        execFileSync(windowsTool('net.exe'), ['session'], { stdio: 'ignore' });
-      } catch {
-        elevated = false;
-      }
+      const isElevated = elevated();
       openToOthers(dir);
       const fresh = join(dir, 'fresh');
       mkdirSync(fresh);
       const owner = /^O:([^:]+?)(?=[GDS]:)/.exec(sddlOf(fresh))?.[1];
-      expect({ elevated, owner }).toEqual({ elevated, owner: elevated ? 'BA' : '<me>' });
+      expect({ isElevated, owner }).toEqual({ isElevated, owner: isElevated ? 'BA' : '<me>' });
       makeFolderPrivate(fresh);
       expect(aclOf(sddlOf(fresh))).toEqual(PRIVATE_FOLDER_ACL);
     },
@@ -545,6 +556,23 @@ describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarr
     ).toBeNull();
     // A deny entry gives nothing to anyone.
     expect(privateFolderFault(`O:${ME}D:PAI(D;OICI;FA;;;BU)${THREE}`, ME)).toBeNull();
+    // CREATOR OWNER and OWNER RIGHTS stand for whoever creates or owns: only an
+    // account already let in can create there, and the owner is checked.
+    expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICIIO;GA;;;CO)(A;;RC;;;OW)`, ME)).toBeNull();
+  });
+  it('a file that carries a secret: its owner, and nobody else let in, whatever it inherits', () => {
+    expect(
+      privateFileFault(`O:${ME}G:${ME}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${ME})`, ME),
+    ).toBeNull();
+    expect(privateFileFault(`O:${ME}D:PAI(A;;FA;;;${ME})`, ME)).toBeNull();
+    expect(privateFileFault(`O:${ME}D:PAI(A;;FA;;;${ME})(A;;FR;;;BU)`, ME)).toContain(
+      'lets other accounts in (BU',
+    );
+    expect(privateFileFault(`O:${OTHER}D:PAI(A;;FA;;;${ME})`, ME)).toContain(
+      `its owner is ${OTHER}`,
+    );
+    // CREATOR OWNER and OWNER RIGHTS may not OWN it.
+    expect(privateFileFault(`O:COD:PAI(A;;FA;;;${ME})`, ME)).toContain('its owner is CO');
   });
   it('another owner, another account or group let in, the account not handed down: not private, and said why', () => {
     expect(privateFolderFault(`O:${OTHER}D:PAI${THREE}`, ME)).toContain(`its owner is ${OTHER}`);
@@ -576,6 +604,60 @@ describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarr
       'does not hand the account full control down',
     );
     expect(privateFolderFault('', ME)).toContain('could not be read');
+    // No access list at all: every account may open it.
+    expect(privateFolderFault(`O:${ME}D:NO_ACCESS_CONTROL`, ME)).toContain(
+      'it has no access list, so every account may open it',
+    );
+  });
+});
+
+describe('planPrivacy: what is read decides what is written @cap:installer-et-demarrer/moteur', () => {
+  const ME = 'S-1-5-21-1-2-3-1001';
+  const OTHER = 'S-1-5-21-1-2-3-1002';
+  const OPEN = `D:AI(A;OICI;FR;;;BU)(A;OICIID;FA;;;${ME})`;
+  it('another owner refuses the whole before anything is written, the open list included', () => {
+    expect(
+      planPrivacy('/n', { me: ME, folder: { sddl: `O:${OTHER}${OPEN}` }, files: new Map() }),
+    ).toEqual({
+      refuse: `its owner is ${OTHER}, another account, which could change who may open it`,
+    });
+    expect(
+      planPrivacy('/n', { me: 1000, folder: { uid: 1001, mode: 0o755 }, files: new Map() }),
+    ).toEqual({
+      refuse: 'it belongs to user 1001, not to the user running Nodal (1000)',
+    });
+    // A secret file of another account refuses its folder too.
+    expect(
+      planPrivacy('/n', {
+        me: 1000,
+        folder: { uid: 1000, mode: 0o700 },
+        files: new Map([['/n/secrets.key', { uid: 0, mode: 0o600 }]]),
+      }),
+    ).toEqual({
+      refuse: '/n/secrets.key: it belongs to user 0, not to the user running Nodal (1000)',
+    });
+  });
+  it('what is ours and open is changed, what is private is left alone', () => {
+    expect(
+      planPrivacy('/n', {
+        me: 1000,
+        folder: { uid: 1000, mode: 0o755 },
+        files: new Map([
+          ['/n/config.json', { uid: 1000, mode: 0o600 }],
+          ['/n/secrets.key', { uid: 1000, mode: 0o644 }],
+        ]),
+      }),
+    ).toEqual({
+      change: ['/n', '/n/secrets.key'],
+      why: 'its mode 755 lets other users in; /n/secrets.key: its mode 644 lets other users in',
+    });
+    expect(
+      planPrivacy('C:\\n', {
+        me: ME,
+        folder: { sddl: `O:${ME}D:PAI(A;OICI;FA;;;${ME})` },
+        files: new Map([['C:\\n\\secrets.key', { sddl: `O:${ME}D:AI(A;ID;FA;;;${ME})` }]]),
+      }),
+    ).toEqual({ change: [], why: '' });
   });
 });
 
@@ -595,6 +677,7 @@ function holdLocked(
     `Start-Sleep -Milliseconds ${ms}; $f.Close()`;
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     stdio: 'ignore',
+    windowsHide: true,
   });
   const released = new Promise<void>((resolve) => child.on('exit', () => resolve()));
   return new Promise((resolve, reject) => {

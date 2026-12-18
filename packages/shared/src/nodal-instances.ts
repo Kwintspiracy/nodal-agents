@@ -20,11 +20,27 @@
 // ignorer une laisserait les secrets de cette instance lisibles.
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { z } from 'zod';
-import { PrivateFolderError, makeFolderPrivate } from './private-folder';
+import {
+  PRIVATE_FOLDER_ADVICE,
+  PrivateFolderError,
+  assertPrivateFolder,
+  describePrivacyChange,
+  makeFolderPrivate,
+  type PrivacyChange,
+} from './private-folder';
+import { secretStateFiles } from './state-files';
 import {
   NODAL_HOME_OVERRIDES,
   type NodalHomeEntry,
@@ -138,46 +154,79 @@ export function registerNodalInstance(
 }
 
 /**
- * OUVRIR le dossier d'une instance : l'inscrire au registre, PUIS le créer.
- * C'est l'unique porte par laquelle un processus commence à écrire dans un
- * dossier de Nodal — le CLI (`ensureConfigDir`), le runner au démarrage
- * (`server.ts`), la clé maîtresse avant d'être écrite (`@nodal-agents/secrets`).
- * Une instance démarrée sans `up` (runner seul, outil de test, `up` mort en
- * route) est donc connue des autres AVANT que la moindre donnée existe.
- * L'inscription d'abord : un dossier qui ne peut pas être créé laisse une
- * entrée périmée, sans effet ; l'ordre inverse laisserait des secrets non
- * déclarés.
+ * OUVRIR le dossier d'une instance : l'inscrire au registre, PUIS le créer,
+ * PUIS le rendre privé. C'est l'unique porte par laquelle un processus
+ * commence à écrire dans un dossier de Nodal — le CLI (`ensureConfigDir`), le
+ * runner au démarrage (`server.ts`), le tableau de bord au démarrage
+ * (`instrumentation-node.ts`), la clé maîtresse avant d'être écrite
+ * (`@nodal-agents/secrets`). Une instance démarrée sans `up` (runner seul,
+ * outil de test, `up` mort en route) est donc connue des autres AVANT que la
+ * moindre donnée existe. L'inscription d'abord : un dossier qui ne peut pas
+ * être créé laisse une entrée périmée, sans effet ; l'ordre inverse laisserait
+ * des secrets non déclarés.
+ *
+ * PRIVÉ (private-folder.ts), à chaque ouverture : le dossier, et les fichiers
+ * porteurs de secret déjà là (`secretStateFiles`). Ce qui ne peut pas l'être (un
+ * dossier ou un fichier d'un autre compte, un disque sans droits par
+ * utilisateur, un outil au-delà de sa borne) LÈVE `NodalHomeNotPrivateError` :
+ * ce qui démarre Nodal s'arrête là, avant d'avoir rien démarré ni écrit. Un
+ * dossier de la config hors du dossier de Nodal (NODALAI_CONFIG_PATH) est lu,
+ * jamais changé. Ce qui a été changé est rendu, et dit une fois ici.
  */
 export function openNodalHome(
   env: Env = process.env,
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
-): string {
+): OpenedNodalHome {
   registerNodalInstance(env, userHome, platform);
   const dir = ensureNodalHome(nodalHome(env, userHome, platform));
-  // PRIVÉ au compte qui fait tourner Nodal (private-folder.ts), à chaque
-  // ouverture : une installation d'avant reçoit ainsi son dossier privé. Un
-  // dossier qui ne peut pas l'être (disque sans droits par utilisateur) ne
-  // bloque PAS l'ouverture : on y lit, et on y écrit ce qui n'est pas secret ;
-  // ce qui porte un secret y est refusé au moment de l'écrire (state-files.ts,
-  // STATE_FILE_NOT_PRIVATE). La raison est gardée : `nodalHomeNotPrivate` la
-  // rend, pour qui doit la dire tout de suite (`up`).
-  try {
-    makeFolderPrivate(dir);
-    homesNotPrivate.delete(dir);
-  } catch (err) {
-    if (!(err instanceof PrivateFolderError)) throw err;
-    homesNotPrivate.set(dir, err);
+  const p = pathFor(platform);
+  const byFolder = new Map<string, string[]>();
+  for (const file of secretStateFiles(env, userHome, platform)) {
+    const folder = p.resolve(p.dirname(file));
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
   }
-  return dir;
+  const home = p.resolve(dir);
+  let madePrivate: PrivacyChange[] = [];
+  try {
+    madePrivate = makeFolderPrivate(dir, byFolder.get(home) ?? []);
+    for (const [folder, files] of byFolder) {
+      if (folder !== home && existsSync(folder)) assertPrivateFolder(folder, files);
+    }
+  } catch (err) {
+    if (err instanceof PrivateFolderError) throw new NodalHomeNotPrivateError(err);
+    throw err;
+  }
+  for (const change of madePrivate) console.warn(describePrivacyChange(change));
+  return { dir, madePrivate };
 }
 
-/** Les dossiers de Nodal qu'on n'a pas pu rendre privés à leur ouverture, et pourquoi. */
-const homesNotPrivate = new Map<string, PrivateFolderError>();
+/** Ce qu'une ouverture a trouvé : le dossier, et les droits qu'elle a dû changer. */
+export interface OpenedNodalHome {
+  readonly dir: string;
+  readonly madePrivate: readonly PrivacyChange[];
+}
 
-/** Pourquoi le dossier `dir` n'a pas pu être rendu privé à sa dernière ouverture, ou null. */
-export function nodalHomeNotPrivate(dir: string = nodalHome()): PrivateFolderError | null {
-  return homesNotPrivate.get(dir) ?? null;
+/**
+ * Le dossier de Nodal ne peut pas être privé : ce qui démarre Nodal refuse de
+ * démarrer. Le message porte le code, la raison, et quoi faire.
+ */
+export class NodalHomeNotPrivateError extends Error {
+  readonly code: PrivateFolderError['code'];
+  readonly folder: string;
+  constructor(cause: PrivateFolderError) {
+    super(
+      `${cause.code}: ${cause.message}\n` +
+        'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
+        (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+          ? 'Try again; if the machine is busy, once it is not.'
+          : PRIVATE_FOLDER_ADVICE),
+      { cause },
+    );
+    this.name = 'NodalHomeNotPrivateError';
+    this.code = cause.code;
+    this.folder = cause.folder;
+  }
 }
 
 /** Retire l'entrée de l'instance de ces variables ; absente, rien à faire. */

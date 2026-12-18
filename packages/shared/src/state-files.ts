@@ -54,7 +54,12 @@ import {
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
-import { PrivateFolderError, assertPrivateFolder, makeFolderPrivate } from './private-folder';
+import {
+  PRIVATE_FOLDER_ADVICE,
+  PrivateFolderError,
+  assertPrivateFolder,
+  makeFolderPrivate,
+} from './private-folder';
 import { createFileExclusive } from './exclusive-create';
 import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
 import { nodalHome, nodalHomeEntry } from './nodal-home';
@@ -276,34 +281,36 @@ export interface StateFileWriteSeams {
 //
 // A file that carries a secret (`config.json`: the database password and the
 // install's secrets; `secrets.key`: the master key) is written only into a
-// folder PRIVATE to the account running Nodal (private-folder.ts): POSIX, the
-// folder in 0700 and owned by that account; Windows, the folder protected from
-// inheritance with ONE entry, for that account, handed down to every file it
-// holds, and owned by that account (or Administrators). A file created there
-// is private from its creation: no per-file permission tool, no second write
-// of permissions, no window where it is not. On POSIX it is also created with
-// mode 0600 (`open(O_CREAT | O_EXCL, 0600)`).
+// folder PRIVATE to the account running Nodal (private-folder.ts, where the
+// one definition lives): POSIX, the folder in 0700 and owned by that account;
+// Windows, no entry letting in another account than that account, SYSTEM and
+// Administrators, the account's full control handed down to what the folder
+// holds, and an owner among the three. A file created there inherits it: no
+// per-file permission tool, no window where it is not private. On POSIX it is
+// also created with mode 0600 (`open(O_CREAT | O_EXCL, 0600)`).
 //
-// The folder is checked before the first byte of every such file (Windows:
-// once per process and folder, reading costs a PowerShell start). A folder
-// Nodal creates for one is created private; an existing folder that is not is
-// refused (`STATE_FILE_NOT_PRIVATE`), nothing written, with the way out. Nodal
-// makes its own folder private when it opens it (`ensureNodalHome`); a folder
-// elsewhere (NODALAI_CONFIG_PATH) is checked, never changed.
+// WHEN IT IS DECIDED. What starts Nodal (`up`, the runner, the dashboard)
+// opens the Nodal folder first (nodal-instances.ts, `openNodalHome`): the
+// folder and the secret files already in it (`secretStateFiles`) are made
+// private there, or Nodal does not start. The check below is the last guard,
+// before the first byte of every such file: a folder Nodal creates for one is
+// created private; an existing folder that is not is refused
+// (`STATE_FILE_NOT_PRIVATE`), nothing written, with the way out. It reads a
+// folder once per process (`assertPrivateFolder`, private-folder.ts), and only
+// that folder, not the ones above it.
 //
-// A disk that keeps no per-user permissions (FAT, exFAT, a share that does not
-// keep them, a Windows drive seen from WSL without the `metadata` option) can
-// therefore not receive a secret; reading one, and every other file, still
-// works there. A system tool that does not answer within its bound is its own
-// error (`STATE_FILE_TOOL_TIMEOUT`).
+// A system tool that does not answer within its bound is its own error
+// (`STATE_FILE_TOOL_TIMEOUT`).
 
-/** Where the Nodal folder can live, and what to do when it cannot. */
-const PRIVATE_DISK_ADVICE =
-  'The Nodal folder must be on a disk that keeps per-user permissions (NTFS on Windows; ' +
-  'ext4, APFS and the like elsewhere). FAT and exFAT drives, network shares that do not ' +
-  'keep permissions, and a Windows drive seen from WSL (/mnt/c) without the `metadata` ' +
-  'mount option cannot hold it. Move the folder to such a disk and point NODALAI_HOME at ' +
-  'it; under WSL, keep it in the Linux file system (the default, ~/.nodalai).';
+/** The state files that carry a secret, where they live: the one list of them. */
+export function secretStateFiles(
+  env: Env = process.env,
+  userHome: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const config = nodalConfigPath(env, userHome, platform);
+  return [config, lastGoodCopyPath(config), masterKeyFilePath(env, userHome, platform)];
+}
 
 /** The refusal of a secret write: its folder is not private, or could not be checked. */
 function notPrivate(target: string, err: PrivateFolderError): StateFileError {
@@ -322,7 +329,7 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
     `Refused to write ${target}: it carries a secret, and its folder ${err.folder} is not ` +
       `private to the account running Nodal (${err.reason}).\n` +
       'Nothing secret was written, and the file on disk is the one that was there before.\n' +
-      PRIVATE_DISK_ADVICE,
+      PRIVATE_FOLDER_ADVICE,
   );
 }
 
@@ -333,6 +340,8 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
 function assertFolderTakesSecret(path: string, target: string): void {
   const dir = dirname(path);
   try {
+    // A folder created here, for this file: what it inherited for an instant
+    // before its permissions were set is not worth a word, so the change is not said.
     if (existsSync(dir)) assertPrivateFolder(dir);
     else makeFolderPrivate(dir);
   } catch (err) {
@@ -465,9 +474,9 @@ function lastGoodStale(path: string, err: unknown): StateFileError {
  * that the copy is older than the version just replaced
  * (`STATE_FILE_LAST_GOOD_STALE`). Whatever happens, the target is a whole,
  * valid version, and the copy is the version before it or an older one, never
- * a newer one. When the writers of a file are serialised (the config's are, by
- * `updateNodalConfigFile`), the copy is exactly the version that preceded the
- * current one, unless a failure was reported.
+ * a newer one. The writers of a file are NOT serialised across processes (see
+ * the head of this file): when two write at once, the copy is the version one
+ * of them read, which may not be the one just before the current file.
  */
 export function replaceStateFile<T>(
   path: string,
