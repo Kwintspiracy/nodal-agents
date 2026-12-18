@@ -344,10 +344,12 @@ export class MxcBroker {
    * processus hors conteneur : la somme du Node y est vérifiée d'abord. Rend
    * pourquoi aucun courtier ne sert, sans rien lancer : fermé, une somme
    * fausse (code SANDBOX_BROKER_NODE_UNAVAILABLE), un lancement qui lève.
+   * Fermé se lit EN PREMIER : un courtier encore en vie pendant que `close()`
+   * attend son départ ne sert plus personne.
    */
   private start(): BrokerProcess | SandboxStartError {
-    if (serving(this.proc)) return this.proc;
     if (this.closed) return new SandboxStartError(BROKER_CLOSED);
+    if (serving(this.proc)) return this.proc;
     if (this.expectedSha256 !== undefined) {
       try {
         verifyPinnedNodeSync(this.nodePath, this.expectedSha256);

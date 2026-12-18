@@ -505,6 +505,35 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       sdk.cleanup();
     }
   }, 30_000);
+
+  it('an opening asked while close() waits for the broker to leave: refused at once with SANDBOX_BROKER_CLOSED, registered nowhere', async () => {
+    const sdk = fakeMxcSdk('silent');
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    const internals = broker as unknown as {
+      proc: { child: ChildProcess; pending: Map<number, unknown> } | null;
+    };
+    try {
+      const waiting = broker.open(request);
+      waiting.catch(() => undefined);
+      for (let i = 0; i < 100 && (await sdk.held()).brokers.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // The broker is frozen: close() waits for it for its whole grace.
+      const closing = settled(broker.close(20_000), 30_000);
+      const proc = internals.proc!;
+      expect(proc.child.exitCode, 'the broker is still leaving').toBeNull();
+      const late = await settled(broker.open(request), 1_000);
+      expect(
+        'err' in late && late.err instanceof SandboxStartError ? late.err.backendMessage : late,
+      ).toBe('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
+      expect(proc.pending.size, 'nothing registered on the leaving broker').toBe(0);
+      proc.child.kill();
+      await closing;
+    } finally {
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 40_000);
 });
 
 /**

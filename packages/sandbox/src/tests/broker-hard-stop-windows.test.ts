@@ -46,7 +46,7 @@ async function processes(): Promise<Row[]> {
       '-Command',
       'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress',
     ],
-    { maxBuffer: 64 * 1024 * 1024 },
+    { maxBuffer: 64 * 1024 * 1024, windowsHide: true },
   );
   return JSON.parse(stdout) as Row[];
 }
@@ -195,6 +195,7 @@ describe.runIf(realMxc)(
       const child = spawn(process.execPath, [tsx, script], {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: process.env,
+        windowsHide: true,
       });
       let errors = '';
       child.stderr?.on('data', (d: Buffer) => (errors += String(d)));
@@ -265,7 +266,11 @@ function killIgnoredInBroker(): { set: () => void; restore: () => void; cleanup:
 // par sa POIGNÉE, la même mort que le premier test de ce fichier. Ce test ne
 // prouve donc pas une troisième façon de mourir (mxc-broker.ts,
 // `BROKER_STOP_GRACE_MS`) : il prouve ce cas de bout en bout, l'hôte nommé, dit
-// une fois, et parti avec le courtier.
+// une fois, et parti avec le courtier. Il EXIGE la fin par la poignée : s'il
+// rougit sur un courtier sorti de lui-même à sa borne (code 3, sans
+// `SANDBOX_BROKER_STOPPED`), c'est la troisième fin, jamais observée. Elle
+// aurait une conséquence : rien dans Nodal n'arrêterait alors cet hôte, que
+// `close()` nomme seulement (`SANDBOX_BROKER_LEFT_OPEN`).
 describe.runIf(realMxc)(
   'a broker of the real MXC that reaches its bound with a container it could not stop (#1243, base-container tier) @cap:executer-une-commande/moteur',
   () => {
@@ -297,11 +302,11 @@ describe.runIf(realMxc)(
         expect(logged.map((l) => l.code)).toEqual(['SANDBOX_RELEASE_FAILED']);
         const remaining = logged[0]!.fields['remaining'] as string[];
         expect(remaining).toHaveLength(1);
-        // Named, with the host's pid: by the broker at its bound, and by the
-        // runner if it had to stop it through its handle.
+        // Named, with the host's pid, by the broker at its bound; then the
+        // runner stopped it through its handle at its grace, and says so.
         expect(remaining[0]).toMatch(
           new RegExp(
-            `^the sandbox broker: (SANDBOX_BROKER_STOPPED: .*; it had said: )?SANDBOX_BROKER_LEFT_OPEN: the sandbox broker reached its 3 s bound with container host\\(s\\) still running \\(pid ${String(host.pid)}\\)$`,
+            `^the sandbox broker: SANDBOX_BROKER_STOPPED: the sandbox broker did not leave within its 4 s grace and was stopped through its handle; it had said: SANDBOX_BROKER_LEFT_OPEN: the sandbox broker reached its 3 s bound with container host\\(s\\) still running \\(pid ${String(host.pid)}\\)$`,
           ),
         );
         await mustDie(broker, 'the broker', 'its bound');
