@@ -367,10 +367,15 @@ export interface OwnedLockOptions {
    *      takeover lock's. A holder whose mark was read in this take is not
    *      read again (the marks read are kept by the lock's nonce);
    *   3. `waitMs`, while a live holder has the lock, then one last try, which
-   *      may start as the wait ends.
-   * Each reading is bounded by PROBE_TIMEOUT_MS. So with no wait and one live
-   * holder met: up to PROBE_TIMEOUT_MS for its mark, plus PROBE_TIMEOUT_MS for
-   * this process's own the first time.
+   *      may start as the wait ends;
+   *   4. on Windows only, for each takeover it makes (of its own lock or of a
+   *      takeover lock): the removal of the ended holder's file, then the
+   *      reading and the removal of the takeover lock. Each is retried under
+   *      `retryTransientHold` while Windows answers EPERM, EACCES or EBUSY,
+   *      so each can add up to RENAME_RETRY_MS, plus its last try.
+   * Each reading of a mark is bounded by PROBE_TIMEOUT_MS. So with no wait and
+   * one live holder met: up to PROBE_TIMEOUT_MS for its mark, plus
+   * PROBE_TIMEOUT_MS for this process's own the first time.
    */
   waitMs?: number;
   /** Interval between two tries while waiting, in ms (default 20). */
