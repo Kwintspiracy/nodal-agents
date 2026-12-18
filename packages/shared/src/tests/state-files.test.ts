@@ -35,6 +35,7 @@ import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
   makeFolderPrivate,
+  PrivateFolderError,
   planPrivacy,
   privateFileFault,
   privateFolderFault,
@@ -485,9 +486,16 @@ describe('a file that carries a secret is written only into a private folder @ca
       });
       const before = sddlOf(theirs);
       expect(before).toMatch(/^O:BU/);
-      const err = catchError(() => makeFolderPrivate(theirs));
-      expect(err.message).toContain('its owner is BU, another account');
-      expect(err.message).toContain('nothing was changed');
+      let err: unknown = null;
+      try {
+        makeFolderPrivate(theirs);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(PrivateFolderError);
+      expect((err as PrivateFolderError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+      expect((err as Error).message).toContain('its owner is BU, another account');
+      expect((err as Error).message).toContain('nothing was changed');
       expect(sddlOf(theirs)).toBe(before);
     },
   );

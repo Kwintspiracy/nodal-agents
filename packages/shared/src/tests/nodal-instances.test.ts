@@ -14,7 +14,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { _forgetPrivateFoldersForTests, _setSystemToolTimeoutForTests } from '../private-folder';
+import {
+  _forgetPrivateFoldersForTests,
+  _setSystemToolTimeoutForTests,
+  privateFolderFault,
+} from '../private-folder';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -261,9 +265,11 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
       expect((err as Error).message).toContain(dir);
       expect((err as Error).message).toContain('Nodal did not start');
       expect((err as Error).message).toContain('Try again');
-      // Opened again once the tool answers: made private.
+      // Opened again once the tool answers: private, whether the folder had to
+      // be changed or already was (a CI's temporary folder may hand down only
+      // the account, SYSTEM and Administrators).
       openNodalHome({ NODALAI_HOME: dir }, user);
-      expect(folderSddl(dir)).toMatch(/D:P?AI/);
+      expect(privateFolderFault(folderSddl(dir), currentSid())).toBeNull();
     },
   );
 });
