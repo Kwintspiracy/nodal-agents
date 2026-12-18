@@ -9,6 +9,8 @@
 // arguments, same PORT and HOSTNAME, a child process the test holds):
 //   - a request sent the instant 127.0.0.1 first accepts is answered only once
 //     [::1] answers too;
+//   - then the same request answers the same, status, type and body, whether
+//     it comes by 127.0.0.1 or by [::1];
 //   - with another program already on [::1], the dashboard exits
 //     LOOPBACK_TWIN_IN_USE and that request is never answered;
 //   - the server listens on 127.0.0.1 and [::1] of its port and on no other
@@ -21,6 +23,7 @@
 // the build), skipped everywhere else, and says so in its title.
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect, createServer } from 'node:net';
@@ -92,14 +95,44 @@ function get(host: string, port: number): Promise<string> {
   });
 }
 
+/**
+ * One GET of /api/health, the whole answer: status, content type and body. The
+ * Host header is the one a browser sends for `localhost`, whichever address
+ * `localhost` resolved to.
+ */
+function whole(host: string, port: number): Promise<string> {
+  return new Promise((done) => {
+    const q = request(
+      { host, port, path: '/api/health', agent: false, headers: { host: `localhost:${port}` } },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => (body += c));
+        res.on('end', () =>
+          done(`${res.statusCode} ${String(res.headers['content-type'])} ${body}`),
+        );
+      },
+    );
+    q.on('error', (e: NodeJS.ErrnoException) => done(`ERR ${e.code ?? e.message}`));
+    q.setTimeout(60_000, () => q.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })));
+    q.end();
+  });
+}
+
 type Form = 'next start' | 'standalone server.js' | 'next dev';
 
-/** The dashboard, launched as the CLI launches it (lib/processes.ts, spawnWeb). */
+/** The dashboard, launched as the CLI launches it (lib/processes.ts spawnWeb, lib/env.ts buildEnvForWeb). */
 function launch(form: Form, port: number): { child: ChildProcess; output: () => string } {
   const env = {
     ...process.env,
     PORT: String(port),
     HOSTNAME: '127.0.0.1',
+    BIND: '127.0.0.1',
+    // The install's door, as buildEnvForWeb sets it: without a secret the
+    // proxy refuses every request before it reaches a route.
+    AUTH_MODE: 'local-trust',
+    WORKER_SECRET: randomBytes(32).toString('hex'),
+    NEXT_PUBLIC_APP_URL: `http://localhost:${port}`,
     NODE_ENV: (form === 'next dev' ? 'development' : 'production') as 'development' | 'production',
     NEXT_TELEMETRY_DISABLED: '1',
   };
@@ -200,6 +233,13 @@ describe.skipIf(!RUN)(
         expect(output()).toContain(
           `[loopback-twin] web LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
         );
+        // The same request by the two addresses `localhost` can resolve to:
+        // the same answer, status, type and body, not merely an answer.
+        const byV4 = await whole('127.0.0.1', port);
+        const byV6 = await whole('::1', port);
+        console.warn(`[first-answer] ${form} by 127.0.0.1: ${byV4} | by [::1]: ${byV6}`);
+        expect(byV4, output()).toMatch(/^\d{3} \S/);
+        expect(byV6, output()).toBe(byV4);
         for (const address of machineAddresses()) {
           expect(await accepts(address, port), `${address}:${port}`).toBe(false);
         }

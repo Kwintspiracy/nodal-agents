@@ -2,10 +2,21 @@
 //
 // Nodal holds both loopback addresses of the ports it serves
 // (@nodal-agents/shared/loopback-twin): the dashboard holds the twin of ITS OWN
-// port, in its own process, so the two fall together. Next calls `register()`
-// once per server process, before that server handles its first request, in
-// the three ways the dashboard is launched (`next dev`, `next start`, the
-// package's standalone `server.js`).
+// port, in its own process, so the two fall together. Next's contract for
+// `register()`, as its documentation states it (Next 16.5,
+// node_modules/next/dist/docs/app/api-reference/file-conventions/instrumentation.md):
+//   "The file exports a `register` function that is called **once** when a new
+//   Next.js server instance is initiated, and must complete before the server
+//   is ready to handle requests."
+// That holds in the three ways the dashboard is launched (`next dev`,
+// `next start`, the package's standalone `server.js`).
+//
+// `next build` does not call it: in Next 16.5 the only callers of
+// `ensureInstrumentationRegistered` are the server (`next-server.js`
+// `prepareImpl`, `next-dev-server.js`) and the middleware template, which
+// runs per request in a server. Measured: five `next build` runs printed no
+// `[loopback-twin]` line and took no port (a call without PORT would have
+// ended the build with LOOPBACK_TWIN_BAD_PORT, exit 71).
 //
 // Next listens on its address BEFORE it calls `register()`: for a moment
 // 127.0.0.1 accepts connections while [::1] is not held yet. No request is
