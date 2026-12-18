@@ -20,8 +20,8 @@
 // server may run: it runs in the CI's e2e job (NODAL_REAL_WEB_BUILD=1, after
 // the build), skipped everywhere else, and says so in its title.
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect, createServer } from 'node:net';
 import { networkInterfaces } from 'node:os';
@@ -94,48 +94,6 @@ function get(host: string, port: number): Promise<string> {
 
 type Form = 'next start' | 'standalone server.js' | 'next dev';
 
-/** `pid` and all its descendants, while they live (/proc on Linux; on Windows `taskkill /T` walks the tree). */
-function processTree(pid: number | undefined): number[] {
-  if (pid === undefined) return [];
-  if (process.platform === 'linux') {
-    const out = [pid];
-    for (let i = 0; i < out.length; i++) {
-      try {
-        const kids = readFileSync(`/proc/${out[i]}/task/${out[i]}/children`, 'utf8');
-        for (const k of kids.split(/\s+/).filter(Boolean)) out.push(Number(k));
-      } catch {
-        // Gone already: nothing below it to find.
-      }
-    }
-    return out;
-  }
-  return [pid];
-}
-
-function killTree(pids: number[]): void {
-  if (process.platform === 'win32') {
-    // taskkill /T walks the tree itself.
-    for (const pid of pids.slice(0, 1)) {
-      try {
-        execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {
-          stdio: 'ignore',
-          windowsHide: true,
-        });
-      } catch {
-        // Already gone.
-      }
-    }
-    return;
-  }
-  for (const pid of pids.reverse()) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  }
-}
-
 /** The dashboard, launched as the CLI launches it (lib/processes.ts, spawnWeb). */
 function launch(form: Form, port: number): { child: ChildProcess; output: () => string } {
   const env = {
@@ -159,14 +117,14 @@ function launch(form: Form, port: number): { child: ChildProcess; output: () => 
   child.stderr?.on('data', (c: Buffer) => (out += c.toString()));
   const exited = new Promise<void>((r) => child.once('exit', () => r()));
   cleanups.push(async () => {
-    // The WHOLE tree: `next dev` serves from a worker process of its own, which
-    // outlives a parent killed alone, keeps its port and the dev lock of this
-    // directory, and makes the next `next dev` refuse to start. Asked to stop
-    // first (Next releases its lock), then whatever is left is killed.
-    const tree = processTree(child.pid);
+    // Through the handle only, never by a number (#841). Asked to stop first:
+    // `next dev` serves from a worker of its own, and on SIGTERM it stops that
+    // worker and releases the dev lock of this directory; killed outright, it
+    // left the worker alive with its port and its lock, and the next `next dev`
+    // refused to start (seen in CI). Then killed, if it is still there.
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await Promise.race([exited, new Promise((r) => setTimeout(r, 10_000))]);
-    killTree([...new Set([...tree, ...processTree(child.pid)])]);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
   });
   return { child, output: () => out };
