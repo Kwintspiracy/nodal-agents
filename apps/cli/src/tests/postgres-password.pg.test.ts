@@ -47,7 +47,7 @@ import {
   stopOrphanPostgres,
 } from '../lib/postgres.ts';
 import { isPortBindable } from '../lib/ports.ts';
-import { isPidAlive, waitForPidDead } from '../lib/processes.ts';
+import { waitForPidDead } from '../lib/processes.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const lockFixture = fileURLToPath(
@@ -93,18 +93,16 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 }, 120_000);
 
-/** Stop the postmaster its lockfile names, if any; true when none is left running. */
+/**
+ * Stop the postmaster its lockfile names, if any, through `pg_ctl stop`; true
+ * when none is left running. Never a kill by number (#841): a postmaster that
+ * outlives `pg_ctl` is reported, and its folder kept, by the callers.
+ */
 async function stopCluster(install: Install): Promise<boolean> {
   const pid = livePostmasterPid(install.dataDir);
   if (pid === null) return true;
   await stopOrphanPostgres(pid, install.dataDir);
-  if (await waitForPidDead(pid, 15_000)) return true;
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    /* gone in between */
-  }
-  return waitForPidDead(pid, 15_000);
+  return waitForPidDead(pid, 30_000);
 }
 
 // Ports given by the system (bound on 0, then released), never one of the
@@ -257,8 +255,8 @@ function launch(install: Install): Launched {
  * or two seconds after a launcher said "Postgres ready", whichever comes first
  * — the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
  * fails at its next database step, the migrations, and never reaches the
- * runner or the web. A launcher still alive a minute later is killed with its
- * whole tree.
+ * runner or the web. A launcher still alive a minute later is killed through
+ * the handle this test holds, never by its number (#841).
  *
  * The teardown runs whatever happens in between (an assertion inside `watch`
  * included): a postmaster is never left running over a folder `afterAll` is
@@ -337,25 +335,14 @@ async function teardown(install: Install, launched: readonly Launched[]): Promis
           new Promise<boolean>((r) => setTimeout(() => r(false), 60_000)),
         ]);
         if (!settled) {
-          killTree(l.child.pid);
+          // Through the handle we hold (#841). Its cluster, if it started one,
+          // is stopped by the `finally` below.
+          l.child.kill('SIGKILL');
           await l.exited;
         }
       }
     } finally {
       expect(await stopCluster(install), `no postmaster left in ${install.dataDir}`).toBe(true);
-    }
-  }
-}
-
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-  } else {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      /* already gone */
     }
   }
 }
@@ -690,9 +677,9 @@ function holdStartLock(install: Install): { held: Promise<number>; kill: () => P
   return {
     held,
     kill: async () => {
-      killTree(child.pid);
+      // Outright, through the handle we hold (#841): no exit hook runs.
+      child.kill('SIGKILL');
       await exited;
-      expect(isPidAlive(child.pid!)).toBe(false);
     },
   };
 }

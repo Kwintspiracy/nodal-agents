@@ -7,7 +7,7 @@
 // process.exit, and killed outright.
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -243,14 +243,6 @@ describe('the start lock with the real OS probes @cap:installer-et-demarrer/mote
     return { child, held, exited };
   }
 
-  function killHard(pid: number): void {
-    if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true });
-    } else {
-      process.kill(pid, 'SIGKILL');
-    }
-  }
-
   it('held by a live process: refused; killed outright: taken over by the next start', async () => {
     const dir = newDir();
     const holderProcess = holdIn(dir, 'hold');
@@ -260,7 +252,8 @@ describe('the start lock with the real OS probes @cap:installer-et-demarrer/mote
       expect(err.code).toBe('START_LOCK_HELD');
       expect(err.message).toContain(`pid ${holderProcess.child.pid}`);
     } finally {
-      killHard(holderProcess.child.pid!);
+      // Outright, through the handle we hold (#841): no exit hook runs.
+      holderProcess.child.kill('SIGKILL');
       await holderProcess.exited;
     }
     // Killed outright: nothing released the file.
