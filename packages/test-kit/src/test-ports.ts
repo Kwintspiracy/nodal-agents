@@ -213,36 +213,49 @@ export function readEphemeralRanges(
   platform: NodeJS.Platform,
   io: { run: (cmd: string, args: string[]) => string; read: (path: string) => string },
 ): PortRange[] {
-  const two = (text: string, from: string): [number, number] => {
+  // Every way the reading fails is this one error, saying what was read and
+  // why: a command absent, failing or out of time, a file that cannot be
+  // read, an answer that is not two port numbers, a system with no known way.
+  const unreadable = (what: string, why: string, cause?: unknown): Error =>
+    new Error(`TEST_PORT_RANGE_UNREADABLE: ${what}: ${why}`, { cause });
+  const two = (what: string, get: () => string): [number, number] => {
+    let text: string;
+    try {
+      text = get();
+    } catch (err) {
+      throw unreadable(what, `failed (${(err as Error).message})`, err);
+    }
     const n = (text.match(/\d+/g) ?? []).map(Number);
-    if (n.length !== 2) {
-      throw new Error(`TEST_PORT_RANGE_UNREADABLE: ${from} gave ${JSON.stringify(text.trim())}`);
+    if (n.length !== 2 || !n.every((p) => p >= 1 && p <= 65_535)) {
+      throw unreadable(what, `gave ${JSON.stringify(text.trim())}`);
     }
     return [n[0]!, n[1]!];
   };
+  const checked = (what: string, range: PortRange): PortRange => {
+    if (range.first > range.last || range.last > 65_535) {
+      throw unreadable(what, `gave the range ${range.first}-${range.last}`);
+    }
+    return range;
+  };
   if (platform === 'linux') {
-    const [first, last] = two(
-      io.read('/proc/sys/net/ipv4/ip_local_port_range'),
-      'ip_local_port_range',
-    );
-    return [{ first, last }];
+    const file = '/proc/sys/net/ipv4/ip_local_port_range';
+    const [first, last] = two(file, () => io.read(file));
+    return [checked(file, { first, last })];
   }
   if (platform === 'win32') {
     // Le numéro et le nombre, dans cet ordre, quelle que soit la langue.
     return ['ipv4', 'ipv6'].map((v) => {
-      const [start, count] = two(
-        io.run('netsh', ['int', v, 'show', 'dynamicport', 'tcp']),
-        `netsh ${v}`,
-      );
-      return { first: start, last: start + count - 1 };
+      const args = ['int', v, 'show', 'dynamicport', 'tcp'];
+      const what = `netsh ${args.join(' ')}`;
+      const [start, count] = two(what, () => io.run('netsh', args));
+      return checked(what, { first: start, last: start + count - 1 });
     });
   }
   if (platform === 'darwin') {
-    const [first, last] = two(
-      io.run('sysctl', ['-n', 'net.inet.ip.portrange.first', 'net.inet.ip.portrange.last']),
-      'sysctl',
-    );
-    return [{ first, last }];
+    const args = ['-n', 'net.inet.ip.portrange.first', 'net.inet.ip.portrange.last'];
+    const what = `sysctl ${args.join(' ')}`;
+    const [first, last] = two(what, () => io.run('sysctl', args));
+    return [checked(what, { first, last })];
   }
-  throw new Error(`TEST_PORT_RANGE_UNKNOWN: no known way to read ${platform}'s ephemeral ports`);
+  throw unreadable(platform, 'no known way to read its ephemeral ports');
 }

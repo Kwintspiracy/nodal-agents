@@ -212,12 +212,49 @@ describe('readEphemeralRanges', () => {
       { first: 49_152, last: 65_535 },
     ]);
   });
-  it('une réponse illisible ou un système inconnu : une erreur nommée, jamais une plage supposée', () => {
-    expect(() => readEphemeralRanges('linux', { run: none, read: () => '' })).toThrow(
-      /TEST_PORT_RANGE_UNREADABLE/,
-    );
-    expect(() => readEphemeralRanges('aix', { run: none, read: none })).toThrow(
-      /TEST_PORT_RANGE_UNKNOWN/,
-    );
+  it('toute lecture qui échoue est UNE erreur nommée, avec ce qui était lu et la cause', () => {
+    const failing = (code: string) => (): string => {
+      throw Object.assign(new Error(`${code}: test`), { code });
+    };
+    const cases: Array<[NodeJS.Platform, Parameters<typeof readEphemeralRanges>[1], string]> = [
+      // une commande absente, en échec, hors délai
+      [
+        'win32',
+        { run: failing('ENOENT'), read: none },
+        'netsh int ipv4 show dynamicport tcp: failed (ENOENT: test)',
+      ],
+      [
+        'win32',
+        { run: failing('ETIMEDOUT'), read: none },
+        'netsh int ipv4 show dynamicport tcp: failed (ETIMEDOUT: test)',
+      ],
+      [
+        'darwin',
+        { run: failing('EPERM'), read: none },
+        'sysctl -n net.inet.ip.portrange.first net.inet.ip.portrange.last: failed (EPERM: test)',
+      ],
+      // un fichier illisible
+      [
+        'linux',
+        { run: none, read: failing('EACCES') },
+        '/proc/sys/net/ipv4/ip_local_port_range: failed (EACCES: test)',
+      ],
+      // une réponse qui n'est pas deux numéros de port
+      ['linux', { run: none, read: () => '' }, '/proc/sys/net/ipv4/ip_local_port_range: gave ""'],
+      ['linux', { run: none, read: () => '32768 99999' }, 'gave "32768 99999"'],
+      ['linux', { run: none, read: () => '60999 32768' }, 'gave the range 60999-32768'],
+      // un système sans moyen connu
+      ['aix', { run: none, read: none }, 'aix: no known way to read its ephemeral ports'],
+    ];
+    for (const [platform, io, said] of cases) {
+      let err: unknown = null;
+      try {
+        readEphemeralRanges(platform, io);
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).toMatch(/^TEST_PORT_RANGE_UNREADABLE: /);
+      expect((err as Error).message).toContain(said);
+    }
   });
 });
