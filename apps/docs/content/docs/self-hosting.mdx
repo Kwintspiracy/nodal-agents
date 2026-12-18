@@ -58,7 +58,7 @@ All persistent data lives at `~/.nodalai/`, or in the folder the `NODALAI_HOME` 
 
 This folder must live on a file system that honours exclusive file creation (every local file system does, and so do SMB and NFS version 3 or later): the embedded database's lock file and the one-time dashboard links depend on it.
 
-It should also keep per-user permissions. Nodal makes the folder private to the account that runs it each time it opens it: on Windows, an access list that names this account alone and hands it down to everything inside; on Linux and macOS, mode `0700`. The files created inside are private from their creation. NTFS on Windows, ext4, APFS and the other usual Linux and macOS file systems do this. These do not:
+It should also keep per-user permissions. Nodal makes the folder private to the account that runs it each time it opens it: on Windows, no other ordinary account has access (only this account, SYSTEM and Administrators, which is what a folder of your profile already inherits: nothing is written then), handed down to everything inside; on Linux and macOS, mode `0700`. The files created inside are private from their creation. NTFS on Windows, ext4, APFS and the other usual Linux and macOS file systems do this. These do not:
 
 - a FAT or exFAT drive (a USB stick, an SD card);
 - a network share that does not keep permissions;

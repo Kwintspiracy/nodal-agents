@@ -328,6 +328,27 @@ function sddlOf(path: string): string {
   return /-500$/.test(sid) ? mine.replace(/;;;LA\)/g, ';;;<me>)') : mine;
 }
 
+/** The entries of the access list in `sddl`, sorted, and whether it is protected. */
+function aclOf(sddl: string): { protectedList: boolean; entries: string[] } {
+  const dacl = /D:([A-Z]*)((?:\([^)]*\))*)/.exec(sddl);
+  return {
+    protectedList: (dacl?.[1] ?? '').includes('P'),
+    entries: [...(dacl?.[2] ?? '').matchAll(/\(([^)]*)\)/g)].map((m) => m[1] ?? '').sort(),
+  };
+}
+
+/** What Nodal writes on a folder it makes private: three entries, handed down. */
+const PRIVATE_FOLDER_ACL = {
+  protectedList: true,
+  entries: ['A;OICI;FA;;;<me>', 'A;OICI;FA;;;BA', 'A;OICI;FA;;;SY'],
+};
+
+/** What a file created inside such a folder inherits. */
+const PRIVATE_FILE_ACL = {
+  protectedList: false,
+  entries: ['A;ID;FA;;;<me>', 'A;ID;FA;;;BA', 'A;ID;FA;;;SY'],
+};
+
 /** Make `folder` readable by others, the way a disk that keeps no per-user permissions leaves it. */
 function openToOthers(folder: string): void {
   if (process.platform === 'win32') {
@@ -383,9 +404,9 @@ describe('a file that carries a secret is written only into a private folder @ca
     if (process.platform === 'win32') {
       // The folder: protected, one entry for this account handed down to what
       // it holds. The files: that entry alone, inherited, never set one by one.
-      expect(sddlOf(home)).toMatch(/D:PAI\(A;OICI;FA;;;<me>\)$/);
+      expect(aclOf(sddlOf(home))).toEqual(PRIVATE_FOLDER_ACL);
       for (const f of [file, lastGoodCopyPath(file)]) {
-        expect(sddlOf(f)).toMatch(/D:AI\(A;ID;FA;;;<me>\)$/);
+        expect(aclOf(sddlOf(f))).toEqual(PRIVATE_FILE_ACL);
       }
     } else {
       expect(statSync(home).mode & 0o777).toBe(0o700);
@@ -402,11 +423,31 @@ describe('a file that carries a secret is written only into a private folder @ca
     replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET);
     expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"n":1}');
     if (process.platform === 'win32') {
-      expect(sddlOf(before)).toMatch(/D:AI\(A;ID;FA;;;<me>\)$/);
+      expect(aclOf(sddlOf(before))).toEqual(PRIVATE_FILE_ACL);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
   });
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a folder that already lets in only the account, SYSTEM and Administrators is left as it is: no permission is written',
+    () => {
+      // A folder of the user's profile inherits exactly that: built here as a
+      // folder inside a private one, whose list is inherited, not set on it.
+      makeFolderPrivate(dir);
+      const inside = join(dir, 'inside');
+      mkdirSync(inside);
+      const inherited = sddlOf(inside);
+      expect(aclOf(inherited)).toEqual({
+        protectedList: false,
+        entries: ['A;OICIID;FA;;;<me>', 'A;OICIID;FA;;;BA', 'A;OICIID;FA;;;SY'],
+      });
+      makeFolderPrivate(inside);
+      replaceStateFile(join(inside, 'config.json'), '{"n":1}', SECRET);
+      // Still inherited: nothing was set on the folder.
+      expect(sddlOf(inside)).toBe(inherited);
+    },
+  );
 
   it.skipIf(process.platform !== 'win32')(
     'Windows: a folder that was already there is checked, owner included, before its first secret; making it private does not vouch for its owner',
@@ -465,7 +506,7 @@ describe('a file that carries a secret is written only into a private folder @ca
       const owner = /^O:([^:]+?)(?=[GDS]:)/.exec(sddlOf(fresh))?.[1];
       expect({ elevated, owner }).toEqual({ elevated, owner: elevated ? 'BA' : '<me>' });
       makeFolderPrivate(fresh);
-      expect(sddlOf(fresh)).toMatch(/D:PAI\(A;OICI;FA;;;<me>\)$/);
+      expect(aclOf(sddlOf(fresh))).toEqual(PRIVATE_FOLDER_ACL);
     },
   );
 });
@@ -473,33 +514,61 @@ describe('a file that carries a secret is written only into a private folder @ca
 describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarrer/moteur', () => {
   const ME = 'S-1-5-21-1-2-3-1001';
   const OTHER = 'S-1-5-21-1-2-3-1002';
-  it('the account alone, handed down, owned by it or by Administrators: private', () => {
-    expect(privateFolderFault(`O:${ME}G:${ME}D:PAI(A;OICI;FA;;;${ME})`, ME)).toBeNull();
-    expect(privateFolderFault(`O:BAG:${ME}D:PAI(A;OICI;FA;;;${ME})`, ME)).toBeNull();
+  const THREE = `(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`;
+  it('the account, SYSTEM and Administrators only, the account handed full control down: private', () => {
+    // What Nodal writes when it protects a folder.
+    expect(privateFolderFault(`O:${ME}G:${ME}D:PAI${THREE}`, ME)).toBeNull();
+    // What a folder of the user's profile inherits: private with nothing written.
+    expect(
+      privateFolderFault(
+        `O:${ME}G:${ME}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
+        ME,
+      ),
+    ).toBeNull();
+    // The account alone; owners SYSTEM and Administrators, by SID or alias.
+    expect(privateFolderFault(`O:${ME}D:PAI(A;OICI;FA;;;${ME})`, ME)).toBeNull();
+    expect(privateFolderFault(`O:BAG:${ME}D:PAI${THREE}`, ME)).toBeNull();
     expect(privateFolderFault(`O:S-1-5-32-544G:SYD:PAI(A;OICI;0x1f01ff;;;${ME})`, ME)).toBeNull();
+    expect(privateFolderFault(`O:SYD:PAI${THREE}`, ME)).toBeNull();
     // LocalSystem and the built-in Administrator are written by their alias.
     expect(privateFolderFault('O:SYG:SYD:PAI(A;OICI;FA;;;SY)', 'S-1-5-18')).toBeNull();
-    expect(privateFolderFault('O:LAG:LAD:PAI(A;OICI;FA;;;LA)', 'S-1-5-21-1-2-3-500')).toBeNull();
-    // A folder created inside a private one: the same entry, inherited.
-    expect(privateFolderFault(`O:${ME}G:${ME}D:AI(A;OICIID;FA;;;${ME})`, ME)).toBeNull();
+    expect(
+      privateFolderFault(
+        'O:LAG:LAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)',
+        'S-1-5-21-1-2-3-500',
+      ),
+    ).toBeNull();
+    // A deny entry gives nothing to anyone.
+    expect(privateFolderFault(`O:${ME}D:PAI(D;OICI;FA;;;BU)${THREE}`, ME)).toBeNull();
   });
-  it('another owner, another entry, an entry not handed down: not private, and said why', () => {
-    expect(privateFolderFault(`O:${OTHER}D:PAI(A;OICI;FA;;;${ME})`, ME)).toContain(
-      `its owner is ${OTHER}`,
-    );
-    expect(privateFolderFault(`O:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;FR;;;BU)`, ME)).toContain(
-      'not the account',
-    );
-    expect(privateFolderFault(`O:${ME}D:PAI(A;;FA;;;${ME})`, ME)).toContain('not the account');
-    // Inherited, but with what the parent hands down to others.
-    expect(privateFolderFault(`O:${ME}D:AI(A;OICIID;FA;;;${ME})(A;OICIID;FA;;;BA)`, ME)).toContain(
-      'not the account',
-    );
-    expect(privateFolderFault(`O:${ME}D:PAI(A;OICI;FA;;;${OTHER})`, ME)).toContain(
-      'not the account',
-    );
+  it('another owner, another account or group let in, the account not handed down: not private, and said why', () => {
+    expect(privateFolderFault(`O:${OTHER}D:PAI${THREE}`, ME)).toContain(`its owner is ${OTHER}`);
     expect(privateFolderFault('O:LAD:PAI(A;OICI;FA;;;LA)', 'S-1-5-21-1-2-3-1001')).toContain(
       'its owner is LA',
+    );
+    // Users, Authenticated Users, Everyone, another account: let in.
+    for (const who of ['BU', 'AU', 'WD', OTHER]) {
+      expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICI;FR;;;${who})`, ME)).toContain(
+        `lets other accounts in (${who}`,
+      );
+    }
+    // What a folder at the root of another disk often inherits.
+    expect(
+      privateFolderFault(
+        `O:${ME}D:AI(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;AU)(A;OICIID;FA;;;${ME})`,
+        ME,
+      ),
+    ).toContain('lets other accounts in (AU');
+    // The account's entry not handed down, or not full control: files created
+    // inside would not inherit it.
+    expect(privateFolderFault(`O:${ME}D:PAI(A;;FA;;;${ME})(A;OICI;FA;;;SY)`, ME)).toContain(
+      'does not hand the account full control down',
+    );
+    expect(privateFolderFault(`O:${ME}D:PAI(A;OICIIO;FA;;;${ME})`, ME)).toContain(
+      'does not hand the account full control down',
+    );
+    expect(privateFolderFault(`O:${ME}D:PAI(A;OICI;FR;;;${ME})`, ME)).toContain(
+      'does not hand the account full control down',
     );
     expect(privateFolderFault('', ME)).toContain('could not be read');
   });

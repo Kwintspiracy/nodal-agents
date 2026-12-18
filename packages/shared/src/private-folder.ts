@@ -8,12 +8,13 @@
 //
 //   - POSIX : le dossier en 0700, appartenant à l'utilisateur qui fait tourner
 //     Nodal. Un fichier y est créé en 0600 (`open(O_CREAT|O_EXCL, 0600)`).
-//   - Windows : UNE entrée, héritable par les fichiers et les sous-dossiers,
-//     qui donne tout au compte et rien à personne d'autre, posée sur le
-//     dossier (protégé de l'héritage) ou héritée d'un parent privé ; son
-//     propriétaire est ce compte (ou le groupe Administrateurs, voir
-//     ACCEPTED_WINDOWS_OWNERS). Un fichier créé dedans reçoit cette entrée et
-//     elle seule (mesuré : `D:AI(A;ID;FA;;;<compte>)`).
+//   - Windows : aucun autre compte ordinaire n'a d'accès ; seuls le compte,
+//     SYSTEM et le groupe Administrateurs en ont (ADMITTED_WINDOWS_PRINCIPALS,
+//     la convention d'OpenSSH pour les clés privées), et le compte a le
+//     contrôle total transmis aux fichiers et sous-dossiers. C'est ce qu'un
+//     dossier du profil reçoit par héritage : une installation par défaut est
+//     privée sans qu'aucun droit soit écrit. Quand il faut le rendre privé,
+//     Nodal pose exactement ces trois entrées. Un fichier créé dedans en hérite.
 //
 // Coût sous Windows (mesuré) : lire la liste d'accès, `icacls /save`, ~15 ms ;
 // lire le propriétaire, un PowerShell, 0,3 à 0,8 s, une fois par dossier et par
@@ -124,23 +125,35 @@ function sddlNamesOf(sid: string): string[] {
 }
 
 /**
- * The owners a private folder may have besides the account itself: the
- * Administrators group, which Windows makes the owner of what an ELEVATED
- * administrator creates (measured, see the PR). Its members can take the
- * ownership of any file anyway (SeTakeOwnershipPrivilege): owning the folder
- * gives them nothing they do not have. Any other owner (another account) could
- * rewrite the access list, and is refused.
+ * Who may have access to a private folder besides the account itself: SYSTEM
+ * (S-1-5-18) and the Administrators group (S-1-5-32-544), in either form SDDL
+ * writes them. The convention OpenSSH applies to private keys on Windows, and
+ * what a folder of the user's profile inherits: a default install is private
+ * with no permission written. Leaving them out would add no security (an
+ * administrator can take ownership of any file) and can hinder backups and
+ * antivirus software. Any other account, a group of ordinary users included
+ * (Users, Authenticated Users, Everyone), makes the folder not private.
+ *
+ * The same principals may OWN it: an elevated administrator's folders are
+ * owned by Administrators (measured on CI Windows: `O:BA`).
  */
-const ACCEPTED_WINDOWS_OWNERS = ['S-1-5-32-544', 'BA'];
+const ADMITTED_WINDOWS_PRINCIPALS = ['S-1-5-18', 'SY', 'S-1-5-32-544', 'BA'];
+
+/** The SIDs `makeFolderPrivate` grants, the account's added at the call. */
+const GRANTED_WINDOWS_SIDS = ['S-1-5-18', 'S-1-5-32-544'];
+
+function admitted(principal: string, sid: string): boolean {
+  return sddlNamesOf(sid).includes(principal) || ADMITTED_WINDOWS_PRINCIPALS.includes(principal);
+}
 
 /**
  * What is wrong with the OWNER in `sddl` for a private folder of the account
- * `sid`, or null: the account itself, or Administrators.
+ * `sid`, or null: the account, SYSTEM or Administrators.
  */
 function ownerFault(sddl: string, sid: string): string | null {
   const owner = /^O:([^:]+?)(?=[GDS]:|$)/.exec(sddl)?.[1];
   if (owner === undefined) return `its owner could not be read (${sddl || 'nothing read'})`;
-  if (!sddlNamesOf(sid).includes(owner) && !ACCEPTED_WINDOWS_OWNERS.includes(owner)) {
+  if (!admitted(owner, sid)) {
     return `its owner is ${owner}, another account, which could change who may open it`;
   }
   return null;
@@ -148,21 +161,35 @@ function ownerFault(sddl: string, sid: string): string | null {
 
 /**
  * What is wrong with the ACCESS LIST in `sddl` for a private folder of the
- * account `sid`, or null: ONE entry, allow, full control, handed down to files
- * and subfolders, for the account.
+ * account `sid`, or null: no entry ALLOWS anyone but the account, SYSTEM and
+ * Administrators (a DENY entry gives nothing and is ignored), and the account
+ * has full control handed down to files and subfolders, so what Nodal creates
+ * inside inherits these entries rather than a default list. Set on the folder
+ * or inherited from its parent (a folder of the user's profile): the list as
+ * it applies now is what counts.
  */
 function daclFault(sddl: string, sid: string): string | null {
   const dacl = /D:([A-Z]*)((?:\([^)]*\))*)/.exec(sddl);
   if (!dacl) return `it has no access list (${sddl}): the disk does not keep per-user permissions`;
-  const entries = [...(dacl[2] ?? '').matchAll(/\(([^)]*)\)/g)].map((m) => m[1] ?? '');
-  // The list as it applies now. Set on the folder (`OICI`, protected) or
-  // inherited from a private parent (`OICIID`, a folder created inside the
-  // Nodal folder): either way the account alone, handed down to what is
-  // created in it. An entry not handed down (no `OICI`) would leave a new
-  // file to the system's default list: refused.
-  const only = /^A;OICI(?:ID)?;(?:FA|0x1f01ff);;;([^;]+)$/.exec(entries[0] ?? '')?.[1];
-  if (entries.length !== 1 || only === undefined || !sddlNamesOf(sid).includes(only)) {
-    return `its access list is not the account's alone, handed down to what it holds (D:${dacl[1] ?? ''}${dacl[2] ?? ''})`;
+  const listed = `D:${dacl[1] ?? ''}${dacl[2] ?? ''}`;
+  const entries = [...(dacl[2] ?? '').matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] ?? '').split(';'));
+  const others = entries
+    .filter(([type, , , , , who]) => /^(A|OA|XA|ZA)$/.test(type ?? '') && !admitted(who ?? '', sid))
+    .map((e) => e[5] ?? '?');
+  if (others.length > 0) {
+    return `its access list lets other accounts in (${[...new Set(others)].join(', ')}: ${listed})`;
+  }
+  const handedDown = entries.some(
+    ([type, flags, rights, , , who]) =>
+      type === 'A' &&
+      /OI/.test(flags ?? '') &&
+      /CI/.test(flags ?? '') &&
+      !/IO/.test(flags ?? '') &&
+      /^(FA|0x1f01ff)$/.test(rights ?? '') &&
+      sddlNamesOf(sid).includes(who ?? ''),
+  );
+  if (!handedDown) {
+    return `its access list does not hand the account full control down to what it holds (${listed})`;
   }
   return null;
 }
@@ -273,7 +300,8 @@ export function assertPrivateFolder(dir: string): void {
  * a secret is about to be written in it (`assertPrivateFolder`).
  *
  * Windows: `/inheritance:r` drops what the folder inherits and `/grant:r`
- * leaves one entry for the account, `(OI)(CI)` handing it down to every file
+ * leaves three entries, the account, SYSTEM and Administrators
+ * (ADMITTED_WINDOWS_PRINCIPALS), `(OI)(CI)` handing them down to every file
  * and subfolder, the ones already there included. Entries someone SET on the
  * folder survive that; `/reset` drops them first, which costs a second pass,
  * paid only then.
@@ -285,7 +313,12 @@ export function makeFolderPrivate(dir: string): void {
   let toolSaid = '';
   if (HOST_IS_WINDOWS) {
     try {
-      const grant = [dir, '/inheritance:r', '/grant:r', `*${windowsUserSid(dir)}:(OI)(CI)F`];
+      const grant = [
+        dir,
+        '/inheritance:r',
+        '/grant:r',
+        ...[windowsUserSid(dir), ...GRANTED_WINDOWS_SIDS].map((who) => `*${who}:(OI)(CI)F`),
+      ];
       runTool(dir, systemTool('icacls.exe'), grant);
       if (folderFault(dir, false) !== null) {
         runTool(dir, systemTool('icacls.exe'), [dir, '/reset']);

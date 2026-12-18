@@ -125,7 +125,7 @@ describe('openNodalHome makes the folder private', () => {
     openNodalHome({ NODALAI_HOME: dir }, user);
     expect(nodalHomeNotPrivate(dir)).toBeNull();
     if (process.platform === 'win32') {
-      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;(S-1-5-[0-9-]+|LA)\)$/);
+      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
@@ -141,7 +141,7 @@ describe('openNodalHome makes the folder private', () => {
     _forgetPrivateFoldersForTests();
     openNodalHome({ NODALAI_HOME: dir }, user);
     if (process.platform === 'win32') {
-      expect(folderSddl(dir)).toMatch(/D:PAI\(A;OICI;FA;;;(S-1-5-[0-9-]+|LA)\)$/);
+      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
     } else {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
@@ -171,6 +171,14 @@ describe('openNodalHome makes the folder private', () => {
 function windowsTool(name: string): string {
   return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
 }
+
+/**
+ * What Nodal writes on a folder it makes private: protected, three entries
+ * handed down, SYSTEM, Administrators and the account (a SID, or `LA` for the
+ * built-in Administrator), in the order Windows keeps them.
+ */
+const PRIVATE_FOLDER_SDDL =
+  /D:PAI(?=.*\(A;OICI;FA;;;SY\))(?=.*\(A;OICI;FA;;;BA\))(?:\(A;OICI;FA;;;(?:SY|BA|S-1-5-21-[0-9-]+|LA)\)){3}$/;
 
 /** Owner and access list of a folder, as Windows keeps them. */
 function folderSddl(dir: string): string {
