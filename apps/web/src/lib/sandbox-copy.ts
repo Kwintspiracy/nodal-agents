@@ -46,7 +46,9 @@ const UNAVAILABLE_WORDS: Record<string, string> = {
   SANDBOX_BROKER_START_FAILED: 'Its container host could not start',
   SANDBOX_BROKER_NODE_UNAVAILABLE: 'Its Node runtime could not be fetched',
   SANDBOX_PROXY_UNREACHABLE: 'Its network proxy cannot be reached',
-  SANDBOX_HOST_LOOPBACK_OPEN: 'Its network filter does not hold on this machine',
+  SANDBOX_EGRESS_OPEN: 'Its network filter lets commands reach the internet directly',
+  SANDBOX_NODAL_SECRETS_READABLE: "Commands could read Nodal's keys on this machine",
+  SANDBOX_DATABASE_PASSWORD_KNOWN: 'Its database password is one anyone could know',
   SANDBOX_NODAL_PORTS_UNKNOWN: "Nodal's own ports are unknown",
 };
 
@@ -156,14 +158,15 @@ export function perimeterWords(
       read: { value: "Nodal's data", subtle: 'Its keys, settings and database.', tone: 'default' },
       network: portsKnown
         ? {
-            value: 'Web only',
-            subtle: "Internet and local services, over HTTP and HTTPS. Nodal's ports refused:",
+            value: 'Internet via proxy',
+            subtle:
+              "Internet over HTTP and HTTPS. This computer stays reachable; Nodal's ports ask for its key:",
             tone: 'default',
           }
         : {
-            value: 'Web only',
+            value: 'Internet via proxy',
             subtle:
-              "Internet and local services, over HTTP and HTTPS. Nodal's ports are unknown, so none is refused.",
+              "Internet over HTTP and HTTPS. This computer stays reachable. Nodal's ports are unknown.",
             tone: 'warn',
           },
     };
@@ -198,10 +201,12 @@ export function perimeterWords(
 const LIMIT_WORDS: Record<string, string> = {
   SANDBOX_DATA_DIR_NEW_CHILD:
     "A file added to Nodal's data folder during a run is refused from the next run on. Its name can be seen, not its content.",
-  SANDBOX_NETWORK_RAW_TCP_LOCAL:
-    'Local services are reached over HTTP and HTTPS only. Other protocols have no route.',
-  SANDBOX_NETWORK_SERVER_UNREACHABLE:
-    'A server a command starts cannot be reached, by later commands or by your browser. To run one, turn the sandbox off.',
+  SANDBOX_NETWORK_LOCAL_OPEN:
+    "Commands reach every service on this computer, Nodal's too. Nodal answers only callers that hold its key.",
+  SANDBOX_NETWORK_INTERNET_PROXY_ONLY:
+    'The internet is reached over HTTP and HTTPS only, through the sandbox proxy. Other protocols have no route.',
+  SANDBOX_NETWORK_SERVER_SAME_JOB:
+    'A server a command starts is reached by the same run only, not by another run or your browser.',
 };
 
 /**
@@ -402,7 +407,10 @@ export function sandboxBannerWords(state: SandboxState | null): string | null {
     return 'The sandbox is not available on this system yet. Commands run without confinement.';
   }
   const code = state.status.state === 'unavailable' ? state.status.code : '';
-  return `The sandbox is unavailable: ${unavailableWords(code).toLowerCase()}. Commands run without confinement.`;
+  // La phrase continue celle du bandeau : sa PREMIÈRE lettre seulement passe en
+  // minuscule, un nom propre (Nodal, Windows) garde la sienne.
+  const words = unavailableWords(code);
+  return `The sandbox is unavailable: ${words.charAt(0).toLowerCase()}${words.slice(1)}. Commands run without confinement.`;
 }
 
 /** Où mène le lien « Sandbox » : la section, en tête de Safety. */

@@ -23,11 +23,22 @@ export type SandboxUnavailableCode =
   /** Le proxy réseau (côté hôte) n'est pas joignable depuis le conteneur. */
   | 'SANDBOX_PROXY_UNREACHABLE'
   /**
-   * La boucle locale de l'hôte, ouverte au conteneur pour joindre le proxy,
-   * laisse passer une connexion DIRECTE vers un autre de ses écouteurs : les
-   * ports de Nodal seraient joignables sans le proxy.
+   * Une connexion DIRECTE du conteneur vers internet n'est pas refusée par son
+   * filtre : une commande joindrait internet sans le proxy de Nodal.
    */
-  | 'SANDBOX_HOST_LOOPBACK_OPEN'
+  | 'SANDBOX_EGRESS_OPEN'
+  /**
+   * Un fichier qui prouve un appelant à Nodal (sa config, sa clé maîtresse) se
+   * lit depuis le conteneur : la boucle locale étant ouverte, une commande se
+   * présenterait à Nodal comme Nodal.
+   */
+  | 'SANDBOX_NODAL_SECRETS_READABLE'
+  /**
+   * La base de Nodal sur cette machine s'ouvre sans mot de passe, ou avec celui
+   * que toute installation avait avant SECRET-003 : la boucle locale étant
+   * ouverte, une commande confinée la lirait.
+   */
+  | 'SANDBOX_DATABASE_PASSWORD_KNOWN'
   /** Les ports de Nodal à refuser n'ont pas pu être déterminés (config absente). */
   | 'SANDBOX_NODAL_PORTS_UNKNOWN';
 
@@ -50,7 +61,7 @@ export type SandboxStatus =
       /**
        * Ce que la politique de l'étape 1 promet et que CETTE machine ne tient
        * pas sous ce backend, chaque limite commençant par son code stable
-       * (par ex. `SANDBOX_NETWORK_RAW_TCP_LOCAL: …`). Absent quand il n'y en a pas.
+       * (par ex. `SANDBOX_NETWORK_SERVER_SAME_JOB: …`). Absent quand il n'y en a pas.
        */
       readonly limits?: readonly string[];
     }

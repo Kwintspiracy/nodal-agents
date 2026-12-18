@@ -192,6 +192,24 @@ describe('buildRuntimeBlock — tunnel regression', () => {
     }
   });
 
+  // #1243: the sandbox's network form, as the engine applies it. The old
+  // sentence ("local services over HTTP/HTTPS only, through the sandbox proxy
+  // … Nodal's own ports are refused") described a form that is gone.
+  it('says what a confined command reaches: this machine directly, the internet through the proxy, a server for its own job', () => {
+    const d: DeploymentContext = {
+      os: 'Windows',
+      networkMode: 'loopback',
+      authMode: 'local-trust',
+    };
+    for (const block of [buildRuntimeBlock(d), buildRuntimeBlock(d, undefined, undefined, false)]) {
+      expect(block).toContain(
+        "When Nodal's sandbox confines a command (its result says `sandbox.confined: true`), local services stay reachable directly, over any protocol; the internet is reached over HTTP/HTTPS only, through the sandbox proxy that `HTTP_PROXY` and `HTTPS_PROXY` name (Windows PowerShell 5.1 web cmdlets need `-Proxy $env:HTTPS_PROXY`); and a server a confined command starts is reached only by the later commands of the same job, not by another job or by the user's browser.",
+      );
+      expect(block).not.toContain('raw-TCP client');
+      expect(block).not.toContain("Nodal's own ports are refused");
+    }
+  });
+
   it('switching networkMode flips the wording loopback ↔ LAN', () => {
     const lo = buildRuntimeBlock({
       os: 'Linux',

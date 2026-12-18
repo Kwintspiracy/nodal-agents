@@ -20,6 +20,7 @@ import {
   type ClaimVerdict,
   type LockfileClaim,
 } from './orphans.ts';
+import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
 
 /** What a reading found — and whether a process TABLE was behind it. */
 export interface ProcessTableReading {
@@ -535,13 +536,8 @@ export interface PostgresHandle {
  * (finding R3). `pg_ctl` is invoked here directly instead, and the return value
  * now reports what actually happened.
  */
-/**
- * The password every install used before SECRET-003 (audit 2026-08-07): the role
- * and the password were both the literal `nodalai`, identical everywhere, on a
- * predictable port. Kept as the fallback for clusters initialised before the
- * per-install password existed — `rotatePostgresPassword` replaces it on boot.
- */
-export const LEGACY_PG_PASSWORD = 'nodalai';
+/** The password every install used before SECRET-003: now in @nodal-agents/shared (the sandbox reads it too). */
+export { LEGACY_PG_PASSWORD };
 
 /** Postgres role name. Unchanged: rotating the role would orphan existing data. */
 export const PG_USER = 'nodalai';

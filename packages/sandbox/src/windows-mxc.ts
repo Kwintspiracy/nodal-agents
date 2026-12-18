@@ -9,25 +9,19 @@
 //     (mesure 0-ui). Presse-papiers et injection d'entrées restent refusés ;
 //   - chaque lecteur déclaré en LECTURE : tout chemin non déclaré est interdit
 //     en lecture aussi (mesure 2b-noroots) ;
-//   - réseau : l'étape 1 ne confine que les écritures, mais la BOUCLE LOCALE
-//     de la machine donne accès à Nodal (runner, web, Postgres) et
-//     `egress.deny` ne la filtre pas (mesuré). D'où le régime `proxy`
-//     (NetworkPolicy) : `egress deny`, tout le trafic passe par un proxy côté
-//     hôte (proxy.ts) qui laisse passer internet et les services tiers locaux
-//     et refuse les ports de Nodal. MXC n'accepte un proxy que sur la boucle
-//     locale. Le proxy étant tenu par un processus ordinaire (le runner), le
-//     conteneur l'atteint par la forme que le guide de MXC prévoit pour lui :
-//     aucun pair nommé, `ingress.hostLoopback: 'allow'`, et le filtre du
-//     conteneur limité à l'adresse et au port du proxy (`networkSetup`, #1243).
-//     Windows ne vérifie pas quel processus de l'hôte tient ce port : c'est la
-//     limite de cette forme, telle que Microsoft la décrit. La sonde mesure
-//     les deux faits sur lesquels le régime s'appuie (le proxy répond, un autre
-//     écouteur de la boucle locale non) ; l'un ou l'autre manquant, le bac à
-//     sable est indisponible (`SANDBOX_PROXY_UNREACHABLE`,
-//     `SANDBOX_HOST_LOOPBACK_OPEN`), et une machine qui ne sait pas tenir la
-//     forme la refuse avant de créer le conteneur, ce que la sonde cite. Un
-//     client NON-HTTP vers un service local n'a pas de route : limite nommée
-//     (`limits`) ;
+//   - réseau (#1243, décision du propriétaire du 18/12/2026, la forme de
+//     Codex) : internet SEULEMENT par le proxy de Nodal, la boucle locale de
+//     la machine OUVERTE. `egress deny` refuse toute connexion directe vers
+//     internet ; `ingress.hostLoopback: 'allow'` ouvre la boucle locale de
+//     l'hôte, entière : services locaux (ComfyUI, Ollama, une base), quel que
+//     soit le protocole, et les ports de Nodal, que protège la preuve de
+//     l'appelant (#1225) et non un mur réseau. Nodal nomme son proxy (proxy.ts,
+//     côté hôte) aux commandes par les variables que lisent les clients HTTP
+//     (`networkSetup`). La sonde MESURE ce que cette forme promet : le proxy
+//     répond, une connexion directe vers internet est refusée, les fichiers
+//     secrets de Nodal sont illisibles, la base de Nodal ne se contente pas du
+//     mot de passe livré ; un fait manquant rend le bac à sable indisponible,
+//     avec son code. Ce qui reste hors de portée est dit dans `limits` ;
 //   - l'environnement passé EN ENTIER (`inheritDefaultEnvironment: false`) :
 //     l'environnement par défaut de MXC est le bloc du profil utilisateur,
 //     variables persistées comprises — une clé d'API posée par `setx` y
@@ -45,12 +39,12 @@
 // (`SANDBOX_BACKEND_MISSING`) au lieu de faire tomber le runner au démarrage.
 
 import { existsSync } from 'node:fs';
-import { once } from 'node:events';
-import { createServer, type AddressInfo } from 'node:net';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as MxcSdk from '@microsoft/mxc-sdk/v1';
 import type { ContainerRequest } from '@microsoft/mxc-sdk/v1';
+import { MASTER_KEY_FILE, nodalHomeEntry, nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
 import { sandboxDeniedPaths, nodalDeniedEndpoints, NodalPortsUnknown } from './policy';
 import { startNodalProxy, type NodalProxy } from './proxy';
 import { ensureJobHostScript, sandboxHostDir } from './job-host';
@@ -80,15 +74,12 @@ const ACCEPTED_TIER = 'base-container';
  * Node du courtier. Le produit n'en passe qu'UNE valeur, `proxy`, depuis un
  * seul endroit (status.ts) ; il ne vient ni d'une config, ni d'une variable,
  * ni d'un réglage.
- *   - `proxy` (PRODUIT) : `egress deny`, tout le trafic sortant passe par un
- *     proxy que Nodal tient CÔTÉ HÔTE (proxy.ts). Le proxy laisse passer
- *     internet et les services tiers locaux de l'hôte (ComfyUI, Ollama) et
- *     REFUSE les ports de Nodal (runner, web, Postgres).
- *     MXC n'accepte un proxy que sur la boucle locale ; le conteneur le joint
- *     par la boucle locale de l'hôte, ouverte pour lui (`networkSetup`). Là où
- *     le proxy ne répond pas, ou bien où un autre écouteur de cette boucle
- *     répond, le bac à sable se dit indisponible (`SANDBOX_PROXY_UNREACHABLE`,
- *     `SANDBOX_HOST_LOOPBACK_OPEN`).
+ *   - `proxy` (PRODUIT) : `egress deny`, internet passe par un proxy que Nodal
+ *     tient CÔTÉ HÔTE (proxy.ts), nommé aux commandes par `HTTP(S)_PROXY` ; la
+ *     boucle locale de l'hôte est ouverte, en direct (`NO_PROXY`). Le proxy
+ *     refuse encore les ports de Nodal à qui passe par lui ; en direct, c'est
+ *     la preuve de l'appelant qui les garde (#1225). La sonde mesure les faits
+ *     sur lesquels la forme s'appuie (`probe`).
  *   - `deny-all` : `egress deny`, AUCUN proxy, aucun réseau. Jamais construit
  *     par le produit — c'est la valeur que la CI passe aux suites qui prouvent
  *     le mur des FICHIERS, le refus de lecture et le blocage du forge, lesquels
@@ -99,24 +90,29 @@ export type NetworkPolicy = 'proxy' | 'deny-all';
 export const DEFAULT_NETWORK_POLICY: NetworkPolicy = 'proxy';
 
 /**
- * Les limites nommées du régime proxy, dites dans le statut (`limits`) :
- *   - un client NON-HTTP n'a pas de route vers un service local ;
- *   - un serveur qu'une commande confinée lance n'est joignable par PERSONNE
- *     tant que le bac à sable est actif (#1243, mesuré le 18/12/2026 sur
- *     Windows 11 26300.10251, SDK 1.0.0, 1.1.0 et 1.2.0) : ni par la commande
- *     suivante du même job (par le proxy : 502, l'hôte ne joint pas
- *     l'écouteur ; en direct : refusé, le filtre ne laisse sortir que vers le
- *     proxy), ni par une commande d'un autre job, ni depuis la machine hors du
- *     conteneur (le navigateur de la personne compris). Windows n'ouvre pas à
- *     l'hôte un écouteur du conteneur sous cette forme : c'est la « Unresolved
- *     ingress limitation » du guide réseau de MXC. Le jour où ce chemin
- *     s'ouvre, les tests qui l'affirment (sandbox-proxy-windows.test.ts)
- *     rougissent, et cette limite se retire.
+ * Les limites nommées du régime proxy, dites dans le statut (`limits`) et dans
+ * le résultat de chaque commande confinée (shell-engine.ts), là où l'agent les
+ * rencontre. Mesurées le 18/12/2026 sur Windows 11 26300.10251 :
+ *   - LE PRIX de la forme : une commande confinée parle à tout ce qui écoute
+ *     sur la machine, ports de Nodal compris (ceux-ci exigent la preuve de
+ *     l'appelant, #1225) ;
+ *   - internet n'est joint qu'en HTTP(S), par le proxy, et par un client qui
+ *     lit `HTTP(S)_PROXY`. Windows PowerShell 5.1 ne les lit pas (mesuré :
+ *     connexion directe, refusée) ; `-Proxy $env:HTTPS_PROXY` le répare ;
+ *   - un serveur qu'une commande lance n'est joint que par les commandes
+ *     suivantes du MÊME job : chaque job a son conteneur, et Windows ne laisse
+ *     rien de l'extérieur d'un conteneur se connecter à un écouteur qui y est
+ *     (ni un autre job, ni un programme de la machine, le navigateur compris :
+ *     délai dépassé). C'est la « Unresolved ingress limitation » du guide
+ *     réseau de MXC. Le jour où ce chemin s'ouvre, les tests qui l'affirment
+ *     (sandbox-proxy-windows.test.ts) rougissent, et la limite se retire.
  */
-const RAW_TCP_LIMIT =
-  'SANDBOX_NETWORK_RAW_TCP_LOCAL: a confined command reaches local services (ComfyUI, Ollama) and the internet only over HTTP/HTTPS, through the sandbox proxy; a non-HTTP (raw TCP/UDP) client to a local service has no route';
+const LOCAL_OPEN_LIMIT =
+  "SANDBOX_NETWORK_LOCAL_OPEN: a confined command reaches every service that listens on this machine, over any protocol: local tools (ComfyUI, Ollama), databases, and Nodal's own ports, which answer only a caller that proves Nodal's key";
+const INTERNET_LIMIT =
+  'SANDBOX_NETWORK_INTERNET_PROXY_ONLY: a confined command reaches the internet only over HTTP and HTTPS, through the sandbox proxy that HTTP_PROXY and HTTPS_PROXY name; a direct connection (ssh, raw TCP, UDP, or a client that ignores those variables) is refused. Windows PowerShell 5.1 web cmdlets ignore them: pass -Proxy $env:HTTPS_PROXY';
 const SERVER_LIMIT =
-  "SANDBOX_NETWORK_SERVER_UNREACHABLE: a server a confined command starts is reachable by no one while the sandbox is on: not by the next command of the same job (through the sandbox proxy the host cannot connect to it; directly the container's filter refuses), not by a command of another job, not from this machine outside the container (a browser included). Windows does not let the host connect to a listener inside the container under this network form (MXC: unresolved ingress limitation)";
+  'SANDBOX_NETWORK_SERVER_SAME_JOB: a server a confined command starts is reached by the later commands of the same job only, not by a command of another job and not by a program on this machine outside the sandbox (a browser included): Windows lets nothing outside a container connect to a listener inside it (MXC: unresolved ingress limitation)';
 /** La limite du refus du dossier de données (policy.ts, `sandboxDeniedPaths`). */
 const DATA_DIR_LIMIT =
   "SANDBOX_DATA_DIR_NEW_CHILD: Nodal's data folder is refused child by child, computed when a container opens; a child created while a container runs is refused only at the next open, and the names of the folder's children are visible (their contents are not)";
@@ -127,18 +123,22 @@ interface NetworkSetup {
   readonly extraEnv: Record<string, string>;
 }
 
+/** Ce qui part en direct, sans le proxy : la boucle locale, sous ses trois noms. */
+const LOCAL_NO_PROXY = 'localhost,127.0.0.1,::1';
+
 /**
- * Construit la config réseau d'un régime ; en `proxy`, pointe sur `proxyUrl`.
+ * Construit la config réseau d'un régime ; en `proxy`, nomme `proxyUrl`.
  *
- * Le proxy de Nodal est tenu par le RUNNER, un processus ordinaire : ni
- * empaqueté, ni AppContainer. Il n'a donc aucune des identités qu'un
- * `allowedProxyPeer` de MXC désigne (nom de famille de paquet, profil
- * AppContainer). Pour un tel proxy, le guide réseau de MXC
- * (docs/backends/process-container/networking.md, « Proxy deployment
- * choices ») prévoit cette forme-ci : aucun pair, la boucle locale de l'hôte
- * ouverte (`ingress.hostLoopback: 'allow'`), et le filtre du conteneur limité
- * à l'adresse et au port du proxy (`runtimeConfig.networkProxy`). Ce filtre est
- * ce qui protège les ports de Nodal : la sonde le MESURE (#1243).
+ * UNE forme (#1243) : `egress deny` (aucune connexion directe hors de la
+ * machine), la boucle locale de l'hôte ouverte (`ingress.hostLoopback`), et le
+ * proxy de Nodal nommé aux commandes par Nodal lui-même, dans les variables
+ * que lisent curl, git, npm, pip et Node (`NODE_USE_ENV_PROXY`), majuscules et
+ * minuscules. `NO_PROXY` envoie la boucle locale en direct.
+ *
+ * Le mode proxy de MXC (`runtimeConfig.networkProxy`) n'est PAS employé : il
+ * ferme la boucle locale de l'hôte sauf le port du proxy, donc les services
+ * locaux et le serveur qu'un job lance (mesuré), et la forme qui nommait un
+ * pair (`allowedProxyPeer: 'CLI'`) ne désignait rien.
  */
 export function networkSetup(policy: NetworkPolicy, proxyUrl: string | null): NetworkSetup {
   if (policy === 'deny-all' || proxyUrl === null) {
@@ -148,11 +148,17 @@ export function networkSetup(policy: NetworkPolicy, proxyUrl: string | null): Ne
     network: {
       egress: { default: 'deny' },
       ingress: { default: 'allow', hostLoopback: 'allow' },
-      runtimeConfig: { networkProxy: proxyUrl },
     },
-    // Node n'honore `HTTP(S)_PROXY` (injectés par MXC) que si on le lui dit.
-    // curl et Python les lisent d'office. Propagé à chaque commande par l'hôte.
-    extraEnv: { NODE_USE_ENV_PROXY: '1' },
+    // Propagé à chaque commande par l'hôte (job-host.ts).
+    extraEnv: {
+      HTTP_PROXY: proxyUrl,
+      HTTPS_PROXY: proxyUrl,
+      http_proxy: proxyUrl,
+      https_proxy: proxyUrl,
+      NO_PROXY: LOCAL_NO_PROXY,
+      no_proxy: LOCAL_NO_PROXY,
+      NODE_USE_ENV_PROXY: '1',
+    },
   };
 }
 
@@ -199,7 +205,7 @@ function hostRequest(
     network: setup.network,
     ui: { disable: false },
     workingDirectory: dirname(script),
-    // L'env de l'hôte, plus ce que le régime ajoute (NODE_USE_ENV_PROXY) : l'hôte
+    // L'env de l'hôte, plus ce que le régime ajoute (le proxy nommé) : l'hôte
     // le propage à chaque commande comme une surcharge (job-host.ts).
     environment: { ...environment, ...setup.extraEnv },
     inheritDefaultEnvironment: false,
@@ -241,65 +247,159 @@ export function observedOutcome({ end, stderr }: ProbeRun): string {
   return stderr ? `${head}: ${stderr}` : head;
 }
 
-/**
- * La commande d'épreuve qui tente une connexion TCP DIRECTE à 127.0.0.1:`port`
- * depuis le conteneur : sortie 0 si la connexion s'établit, 7 sur une erreur
- * (son code sur stderr), 8 sans réponse en 5 s.
- */
-function connectCommand(port: number): string {
-  return `"${process.execPath}" -e "const s=require('net').connect(${port},'127.0.0.1');s.on('connect',()=>process.exit(0));s.on('error',e=>{console.error(e.code||e.message);process.exit(7)});setTimeout(()=>{console.error('no answer in 5 s');process.exit(8)},5000)"`;
+/** Une commande d'épreuve qui lance `script` dans le Node du runner, `arg` en `process.argv[1]`. */
+function nodeProbe(script: string, arg: string): string {
+  return `"${process.execPath}" -e "${script}" "${arg}"`;
 }
 
 /**
- * LE FILTRE DU CONTENEUR, mesuré (#1243). En régime proxy, la boucle locale
- * de l'hôte est ouverte au conteneur (`hostLoopback`) pour joindre le proxy,
- * et c'est le filtre de MXC, limité à l'adresse et au port du proxy, qui tient
- * les autres ports de la boucle locale fermés — ceux de Nodal compris (runner,
- * web, Postgres). Le proxy les refuse, mais seulement si le conteneur ne peut
- * pas les joindre EN DIRECT. Cette épreuve ouvre côté hôte un écouteur jetable
- * sur 127.0.0.1, qui n'est PAS le proxy, et lance dans le conteneur une
- * connexion directe vers lui : elle doit échouer.
- *
- * Rend `null` quand le filtre tient ; sinon le statut indisponible, avec ce qui
- * a été mesuré. L'écouteur est fermé dans tous les chemins, levée comprise.
- * `run` lance une commande dans le conteneur (la sonde passe le sien).
+ * La commande d'épreuve qui tente une connexion TCP DIRECTE vers `host`:`port`
+ * depuis le conteneur : sortie 0 si la connexion s'établit, 7 sur une erreur
+ * (son code SEUL sur stderr), 8 sans réponse en 5 s.
  */
-export async function hostLoopbackFilterCheck(
+function connectCommand(host: string, port: number): string {
+  return nodeProbe(
+    `const s=require('net').connect(${port},process.argv[1]);s.on('connect',()=>process.exit(0));s.on('error',e=>{console.error(e.code||e.message);process.exit(7)});setTimeout(()=>{console.error('no answer in 5 s');process.exit(8)},5000)`,
+    host,
+  );
+}
+
+/** La commande d'épreuve qui LIT un fichier : sortie 0 s'il se lit, 7 sinon (son code SEUL sur stderr). */
+function readCommand(path: string): string {
+  return nodeProbe(
+    `try{require('fs').readFileSync(process.argv[1]);process.exit(0)}catch(e){console.error(e.code||e.message);process.exit(7)}`,
+    path,
+  );
+}
+
+/** Sortie 7 avec ce code d'erreur sur stderr. */
+function failedWith(attempt: ProbeRun, codes: readonly string[]): boolean {
+  return (
+    attempt.end.kind === 'exit' && attempt.end.exitCode === 7 && codes.includes(attempt.stderr)
+  );
+}
+
+/**
+ * Une adresse d'internet que personne ne sert (TEST-NET-1, RFC 5737) : une
+ * connexion directe vers elle mesure le filtre du conteneur sans dépendre d'un
+ * service, ni d'internet. Hors conteneur, elle part et reste sans réponse ;
+ * dans le conteneur, le filtre la refuse sur-le-champ (EACCES, mesuré).
+ */
+export const EGRESS_PROBE_TARGET = { host: '192.0.2.1', port: 9 } as const;
+
+/**
+ * INTERNET EN DIRECT EST REFUSÉ, mesuré (#1243). La boucle locale de l'hôte
+ * est ouverte ; ce qui garde internet derrière le proxy de Nodal, c'est
+ * `egress deny`. L'épreuve tente une connexion directe vers une adresse
+ * d'internet : le filtre doit la refuser (`EACCES`).
+ *
+ * Rend `null` quand le filtre a refusé ; `SANDBOX_EGRESS_OPEN` quand la
+ * connexion est sortie (établie, refusée par l'autre bout, ou partie sans
+ * réponse) ; `SANDBOX_SELF_TEST_FAILED` quand l'épreuve n'a rien mesuré (pas
+ * de route, plantage) : rien n'est supposé fermé sans l'avoir vu.
+ */
+export async function directEgressCheck(
   run: (command: string) => Promise<ProbeRun>,
 ): Promise<SandboxStatus | null> {
-  let accepted = 0;
-  const listener = createServer((socket) => {
-    accepted++;
-    // Le client de l'épreuve part dès qu'il est connecté : un reset est sa sortie.
-    socket.on('error', () => undefined);
-    socket.end();
-  });
-  listener.listen(0, '127.0.0.1');
-  try {
-    await once(listener, 'listening');
-    const { port } = listener.address() as AddressInfo;
-    const attempt = await run(connectCommand(port));
-    const reached = accepted > 0 || (attempt.end.kind === 'exit' && attempt.end.exitCode === 0);
-    if (reached) {
+  const { host, port } = EGRESS_PROBE_TARGET;
+  const attempt = await run(connectCommand(host, port));
+  if (failedWith(attempt, ['EACCES'])) return null;
+  const left =
+    (attempt.end.kind === 'exit' && (attempt.end.exitCode === 0 || attempt.end.exitCode === 8)) ||
+    failedWith(attempt, ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT']);
+  if (left) {
+    return {
+      state: 'unavailable',
+      code: 'SANDBOX_EGRESS_OPEN',
+      reason: `a direct connection from the container to an internet address (${host}:${port}) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy (the container's connect: ${observedOutcome(attempt)})`,
+    };
+  }
+  return {
+    state: 'unavailable',
+    code: 'SANDBOX_SELF_TEST_FAILED',
+    reason: `the check that the container cannot reach the internet directly did not measure the filter (the container's connect to ${host}:${port}: ${observedOutcome(attempt)})`,
+  };
+}
+
+/**
+ * Les fichiers de Nodal qu'une commande confinée ne doit JAMAIS lire : la
+ * config de l'instance (le secret de l'installation, le mot de passe de la
+ * base) et la clé maîtresse des identifiants stockés. Ce sont eux qui gardent
+ * les ports de Nodal, ouverts au conteneur : qui les lit se présente comme
+ * Nodal (#1225).
+ */
+export function nodalSecretFiles(): string[] {
+  return [nodalHomeEntry('config.json'), nodalHomePath(MASTER_KEY_FILE)];
+}
+
+/**
+ * LES SECRETS DE NODAL SONT ILLISIBLES, mesuré (#1243) : chaque fichier de
+ * `files` présent sur la machine est lu depuis le conteneur, et la lecture
+ * doit être refusée (`EPERM`/`EACCES`, le refus du dossier de données,
+ * policy.ts). Un fichier absent n'a rien à protéger : il n'est pas lu.
+ *
+ * Rend `null` quand chaque lecture a été refusée ; sinon le statut
+ * indisponible, avec le fichier et ce qui a été observé.
+ */
+export async function secretFilesCheck(
+  run: (command: string) => Promise<ProbeRun>,
+  files: readonly string[],
+): Promise<SandboxStatus | null> {
+  for (const file of files) {
+    if (!existsSync(file)) continue;
+    const attempt = await run(readCommand(file));
+    if (failedWith(attempt, ['EPERM', 'EACCES'])) continue;
+    if (attempt.end.kind === 'exit' && attempt.end.exitCode === 0) {
       return {
         state: 'unavailable',
-        code: 'SANDBOX_HOST_LOOPBACK_OPEN',
-        reason: `a listener on the host loopback that is not the sandbox proxy (127.0.0.1:${port}) was reached by a direct connection from the container, so Nodal's own ports would be too (the container's connect: ${observedOutcome(attempt)}; connections the listener accepted: ${accepted})`,
+        code: 'SANDBOX_NODAL_SECRETS_READABLE',
+        reason: `a command in the container read ${file}, which holds what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
       };
     }
-    if (attempt.end.kind === 'exit' && (attempt.end.exitCode === 7 || attempt.end.exitCode === 8)) {
-      return null;
-    }
-    // Ni connectée, ni refusée : l'épreuve n'a pas mesuré le filtre. Rien n'est
-    // supposé fermé sans l'avoir vu.
     return {
       state: 'unavailable',
       code: 'SANDBOX_SELF_TEST_FAILED',
-      reason: `the check that the host loopback is closed to the container, except for the sandbox proxy, did not run (the container's connect: ${observedOutcome(attempt)})`,
+      reason: `the check that ${file} is unreadable from the container did not run (the container's read: ${observedOutcome(attempt)})`,
     };
-  } finally {
-    listener.close();
   }
+  return null;
+}
+
+/** Un hôte de la boucle locale, sous la forme qu'en donne `URL.hostname`. */
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(hostname);
+}
+
+/**
+ * LA BASE DE NODAL EXIGE UN SECRET QUE LE CONTENEUR N'A PAS (#1243). La boucle
+ * locale est ouverte : une base Postgres de cette machine est joignable depuis
+ * une commande confinée, et seule son authentification la garde. Une base
+ * locale sans mot de passe dans `DATABASE_URL`, ou avec celui que toute
+ * installation avait avant SECRET-003 (`LEGACY_PG_PASSWORD`), est lisible par
+ * qui la joint : le bac à sable se dit alors indisponible. Une base hors de la
+ * machine n'est pas joignable en direct (`egress deny`).
+ */
+export function databasePasswordCheck(databaseUrl: string | undefined): SandboxStatus | null {
+  if (!databaseUrl) return null;
+  let u: URL;
+  try {
+    u = new URL(databaseUrl);
+  } catch {
+    // Une URL illisible est refusée plus tôt, nommée (NodalPortsUnknown, policy.ts).
+    return null;
+  }
+  if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') return null;
+  if (!isLoopbackHost(u.hostname)) return null;
+  const password = decodeURIComponent(u.password);
+  if (password !== '' && password !== LEGACY_PG_PASSWORD) return null;
+  return {
+    state: 'unavailable',
+    code: 'SANDBOX_DATABASE_PASSWORD_KNOWN',
+    reason:
+      password === ''
+        ? `Nodal's database on this machine (${u.host}) is reached without a password, so a confined command that connects to it could read it`
+        : `Nodal's database on this machine (${u.host}) still uses the password every install shipped with, so a confined command that connects to it could read it; Nodal tries to set a password of its own at each start`,
+  };
 }
 
 function messageOf(e: unknown): string {
@@ -459,29 +559,34 @@ export function mxcBackend(
           reason: observedOutcome(selfTest),
         };
       }
-      // En régime proxy, la sonde mesure les DEUX faits sur lesquels le régime
-      // s'appuie, depuis le conteneur :
-      //   (a) le proxy côté hôte répond (par la boucle locale, ouverte pour
-      //       lui). Sinon une commande tournerait avec un réseau qu'on croit
-      //       filtré et qui ne mène nulle part : on le dit ;
-      //   (b) un autre écouteur de la boucle locale de l'hôte ne répond PAS :
-      //       c'est ce qui garde les ports de Nodal hors d'atteinte directe
-      //       (hostLoopbackFilterCheck).
+      // En régime proxy, la sonde MESURE, depuis le conteneur, chaque fait sur
+      // lequel la forme s'appuie (#1243) ; un seul manquant rend le bac à
+      // sable indisponible, avec son code :
+      //   (a) le proxy côté hôte répond. Sinon une commande tournerait avec un
+      //       internet qu'on croit filtré et qui ne mène nulle part ;
+      //   (b) une connexion directe vers internet est refusée (directEgressCheck) ;
+      //   (c) les fichiers qui prouvent un appelant à Nodal sont illisibles
+      //       (secretFilesCheck) : la boucle locale est ouverte, les ports de
+      //       Nodal ne sont gardés que par cette preuve ;
+      //   (d) la base de Nodal n'est pas sur un mot de passe connu de tous
+      //       (databasePasswordCheck, sans conteneur : lu de DATABASE_URL).
       if (networkPolicy === 'proxy') {
         const url = new URL((await proxy()).url);
         const box = container;
-        const reach = await runProbeCommand(box, connectCommand(Number(url.port)), env);
+        const run = (command: string): Promise<ProbeRun> => runProbeCommand(box, command, env);
+        const reach = await run(connectCommand('127.0.0.1', Number(url.port)));
         if (reach.end.kind !== 'exit' || reach.end.exitCode !== 0) {
           return {
             state: 'unavailable',
             code: 'SANDBOX_PROXY_UNREACHABLE',
-            reason: `the sandbox proxy at ${(await proxy()).url} is not reachable from the container on this Windows build (the container's connect: ${observedOutcome(reach)})`,
+            reason: `the sandbox proxy at ${url.href} is not reachable from the container on this Windows build (the container's connect: ${observedOutcome(reach)})`,
           };
         }
-        const filter = await hostLoopbackFilterCheck((command) =>
-          runProbeCommand(box, command, env),
-        );
-        if (filter) return filter;
+        const failed =
+          (await directEgressCheck(run)) ??
+          (await secretFilesCheck(run, nodalSecretFiles())) ??
+          databasePasswordCheck(process.env['DATABASE_URL']);
+        if (failed) return failed;
       }
     } catch (e) {
       if (e instanceof SandboxStartError) {
@@ -500,7 +605,7 @@ export function mxcBackend(
       backend: MXC_BACKEND_NAME,
       limits:
         networkPolicy === 'proxy'
-          ? [DATA_DIR_LIMIT, RAW_TCP_LIMIT, SERVER_LIMIT]
+          ? [DATA_DIR_LIMIT, LOCAL_OPEN_LIMIT, INTERNET_LIMIT, SERVER_LIMIT]
           : [DATA_DIR_LIMIT],
     };
   };

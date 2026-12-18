@@ -1,19 +1,16 @@
 // proxy.ts — le proxy filtrant que Nodal tient CÔTÉ HÔTE, pour le régime
 // réseau du bac à sable sous Windows (#628, D2).
 //
-// MXC n'accepte un proxy que sur la boucle locale (« networkProxy must use
-// localhost, 127.0.0.1, or [::1] », mesuré). En régime proxy, le conteneur a
-// `egress deny` : TOUT son trafic sortant passe par ce proxy. Le proxy laisse
-// passer internet et les services locaux TIERS (ComfyUI, Ollama, un serveur
-// de dev), et REFUSE les propres services de Nodal (runner, web, Postgres) —
-// sinon une commande confinée pilaterait Nodal lui-même sur la boucle locale.
+// En régime proxy, le conteneur a `egress deny` : il ne joint internet QUE par
+// ce proxy, que Nodal lui nomme dans `HTTP(S)_PROXY` (windows-mxc.ts,
+// `networkSetup`). La boucle locale de la machine lui est ouverte en direct
+// (`NO_PROXY`, #1243) : ce proxy n'est pas ce qui garde les services de Nodal,
+// c'est la preuve de l'appelant (#1225). Il refuse quand même les propres
+// services de Nodal (runner, web, Postgres) à qui passe par lui : un client qui
+// ignore `NO_PROXY` ne s'en sert pas comme d'un relais vers eux.
 //
 // Il écoute sur 127.0.0.1 seulement : jamais joignable depuis le réseau local.
-// Le conteneur l'atteint par la boucle locale de l'hôte, que MXC lui ouvre
-// (`ingress.hostLoopback`) et que son filtre limite à l'adresse et au port de
-// ce proxy (windows-mxc.ts, `networkSetup`). Ce processus n'a pas d'identité
-// de paquet ni de profil AppContainer : il ne peut pas être nommé comme pair
-// (`allowedProxyPeer`), et Windows ne vérifie pas qui tient ce port.
+// Le conteneur l'atteint par la boucle locale de l'hôte (`ingress.hostLoopback`).
 //
 // Trois chemins HTTP à filtrer, chacun par (hôte, port) de destination :
 //   - requête en forme absolue (`GET http://host:port/…`) ;
@@ -91,7 +88,7 @@ function isLocalIp(addr: string, locals: Set<string>): boolean {
 }
 
 export interface NodalProxy {
-  /** `http://127.0.0.1:<port>` à donner à MXC (`runtimeConfig.networkProxy`). */
+  /** `http://127.0.0.1:<port>`, nommé aux commandes dans `HTTP(S)_PROXY`. */
   readonly url: string;
   /** Combien de connexions ont été refusées (pour les tests/journaux). */
   readonly refusedCount: () => number;

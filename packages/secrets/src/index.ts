@@ -8,7 +8,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname } from 'node:path';
-import { nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { MASTER_KEY_FILE, nodalHomePath } from '@nodal-agents/shared/nodal-home';
 import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
 
 /**
@@ -44,7 +44,7 @@ const IV_BYTES = 12;
 let cachedMasterKey: Buffer | null = null;
 
 export function masterKeyPath(): string {
-  return nodalHomePath('secrets.key');
+  return nodalHomePath(MASTER_KEY_FILE);
 }
 
 /**

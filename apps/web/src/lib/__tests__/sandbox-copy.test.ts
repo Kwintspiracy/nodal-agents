@@ -57,29 +57,57 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
     );
   });
 
-  it('the network filter that does not hold has its own words (#1243)', () => {
-    expect(
-      sandboxBannerWords(
-        state({
-          status: { state: 'unavailable', code: 'SANDBOX_HOST_LOOPBACK_OPEN', reason: 'x' },
-        }),
-      ),
-    ).toBe(
-      'The sandbox is unavailable: its network filter does not hold on this machine. Commands run without confinement.',
+  it.each([
+    [
+      'SANDBOX_EGRESS_OPEN',
+      'The sandbox is unavailable: its network filter lets commands reach the internet directly. Commands run without confinement.',
+    ],
+    [
+      'SANDBOX_NODAL_SECRETS_READABLE',
+      "The sandbox is unavailable: commands could read Nodal's keys on this machine. Commands run without confinement.",
+    ],
+    [
+      'SANDBOX_DATABASE_PASSWORD_KNOWN',
+      'The sandbox is unavailable: its database password is one anyone could know. Commands run without confinement.',
+    ],
+  ] as const)('a fact the probe could not measure has its own words: %s (#1243)', (code, words) => {
+    expect(sandboxBannerWords(state({ status: { state: 'unavailable', code, reason: 'x' } }))).toBe(
+      words,
     );
   });
 
-  it('a server a command starts is said unreachable, with what to do; the shared-loopback limit is gone (#1243)', () => {
-    expect(limitWords('SANDBOX_NETWORK_SERVER_UNREACHABLE: what the backend said')).toEqual({
-      code: 'SANDBOX_NETWORK_SERVER_UNREACHABLE',
+  it('the network limits say what the engine applies: this machine open, the internet through the proxy, a server for its own run (#1243)', () => {
+    expect(limitWords('SANDBOX_NETWORK_LOCAL_OPEN: what the backend said')).toEqual({
+      code: 'SANDBOX_NETWORK_LOCAL_OPEN',
       words:
-        'A server a command starts cannot be reached, by later commands or by your browser. To run one, turn the sandbox off.',
+        "Commands reach every service on this computer, Nodal's too. Nodal answers only callers that hold its key.",
       detail: 'what the backend said',
     });
-    // It no longer holds, so this version no longer describes it.
-    expect(limitWords('SANDBOX_NETWORK_SHARED_LOOPBACK: x').words).toBe(
-      'This version of Nodal does not describe this limit yet.',
+    expect(limitWords('SANDBOX_NETWORK_INTERNET_PROXY_ONLY: x').words).toBe(
+      'The internet is reached over HTTP and HTTPS only, through the sandbox proxy. Other protocols have no route.',
     );
+    expect(limitWords('SANDBOX_NETWORK_SERVER_SAME_JOB: x').words).toBe(
+      'A server a command starts is reached by the same run only, not by another run or your browser.',
+    );
+    // They no longer hold, so this version no longer describes them.
+    for (const gone of [
+      'SANDBOX_NETWORK_RAW_TCP_LOCAL',
+      'SANDBOX_NETWORK_SERVER_UNREACHABLE',
+      'SANDBOX_NETWORK_SHARED_LOOPBACK',
+    ]) {
+      expect(limitWords(`${gone}: x`).words).toBe(
+        'This version of Nodal does not describe this limit yet.',
+      );
+    }
+  });
+
+  it('the network card says the internet goes through the proxy and this computer stays reachable', () => {
+    expect(perimeterWords(state({ network: { deniedPorts: [3000] } })).network).toEqual({
+      value: 'Internet via proxy',
+      subtle:
+        "Internet over HTTP and HTTPS. This computer stays reachable; Nodal's ports ask for its key:",
+      tone: 'default',
+    });
   });
 
   it('a code it does not know is shown as it is, never replaced by a made-up sentence', () => {
