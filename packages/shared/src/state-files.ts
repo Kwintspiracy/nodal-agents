@@ -51,7 +51,6 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -62,6 +61,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, posix, win32 } from 'node:path';
 import { createFileExclusive } from './exclusive-create';
+import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
 import { nodalHome, nodalHomeEntry } from './nodal-home';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -207,10 +207,7 @@ function unusableError(
 }
 
 /** How long a read or rename refused by a transient lock (Windows) is retried. */
-export const RENAME_RETRY_MS = 3_000;
-
-/** The codes Windows answers while another process holds the file open. */
-const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+export { RENAME_RETRY_MS };
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -590,22 +587,6 @@ function removeQuietly(path: string): void {
     unlinkSync(path);
   } catch {
     /* a temporary file that cannot be removed is not worth a second failure */
-  }
-}
-
-function renameWithRetry(from: string, to: string): void {
-  const deadline = Date.now() + RENAME_RETRY_MS;
-  let wait = 10;
-  for (;;) {
-    try {
-      renameSync(from, to);
-      return;
-    } catch (err) {
-      const code = errnoOf(err);
-      if (!code || !TRANSIENT_RENAME_CODES.has(code) || Date.now() >= deadline) throw err;
-      sleepSync(Math.min(wait, Math.max(1, deadline - Date.now())));
-      wait = Math.min(wait * 2, 250);
-    }
   }
 }
 
