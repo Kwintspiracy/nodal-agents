@@ -32,6 +32,7 @@ import { execFileSync, execSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fetchInstall, waitForInstall } from './lib/install-probe.mjs';
 import { isolatedNodalEnv } from './lib/nodal-home.mjs';
 
 const WANTED = process.argv[2] ?? 'latest';
@@ -41,19 +42,6 @@ const PORTS = { web: 3410, runner: 3411, postgres: 25840 };
 
 const step = (m) => console.log(`\n▶ ${m}`);
 const ok = (m) => console.log(`  ✔ ${m}`);
-
-async function waitForHttp(url, budgetMs) {
-  const deadline = Date.now() + budgetMs;
-  while (Date.now() < deadline) {
-    try {
-      if ((await fetch(url, { signal: AbortSignal.timeout(2_000) })).ok) return true;
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 1_000));
-  }
-  return false;
-}
 
 const sandbox = mkdtempSync(join(tmpdir(), 'nodal-published-'));
 const installDir = join(sandbox, 'install');
@@ -112,16 +100,18 @@ try {
 
   step('nodal-agents up  ← the gate');
   child = spawn(process.execPath, [cli, 'up'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
-  if (!(await waitForHttp(`http://localhost:${PORTS.web}/api/health`, 300_000))) {
+  // With the install's proof, on the address the dashboard listens on
+  // (lib/install-probe.mjs): it admits no caller without it.
+  if (
+    !(await waitForInstall({ port: PORTS.web, path: '/api/health', configPath, budgetMs: 300_000 }))
+  ) {
     throw new Error(`nodal-agents@${installed.version} never became healthy from a clean install`);
   }
   ok('runner + web healthy');
 
   // /api/health proved nothing in 0.8.0: it stayed green while every page 500'd.
   step('Fetching a real dashboard page');
-  const res = await fetch(`http://localhost:${PORTS.web}/`, {
-    signal: AbortSignal.timeout(30_000),
-  });
+  const res = await fetchInstall({ port: PORTS.web, path: '/', configPath });
   const html = await res.text();
   if (!res.ok || !html.includes('<h1')) {
     throw new Error(`the dashboard did not render (HTTP ${res.status})`);

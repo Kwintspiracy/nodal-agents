@@ -210,7 +210,12 @@ function makeDeps(): RunnerDeps {
   };
 }
 
-const runnerEnv = { APP_URL: 'http://runner.test', WORKER_SECRET: 'secret' } as RunnerEnv;
+const runnerEnv = {
+  APP_URL: 'http://runner.test',
+  PORT: 1,
+  BIND: '127.0.0.1',
+  WORKER_SECRET: 'secret',
+} as RunnerEnv;
 
 /** Une conversation du dashboard et sa tête, comme l'escalade du chat la crée. */
 async function headJob(

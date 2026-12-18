@@ -57,8 +57,6 @@ import { logLauncherEvent, LAUNCHER_LOG } from '../lib/launcher-log.ts';
 import {
   spawnRunner,
   spawnWeb,
-  waitForHealth,
-  assertWebRenders,
   clearPids,
   readPids,
   recordServiceTree,
@@ -75,7 +73,10 @@ import {
   type SpawnResult,
 } from '../lib/processes.ts';
 import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
-import { startHealthWatchdog, probeRunnerHealth, type Watchdog } from '../lib/watchdog.ts';
+import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
+import { installProbes } from '../lib/install-probes.ts';
+import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
+import { installServerUrl } from '@nodal-agents/shared/own-server';
 
 async function killSilent(child: SpawnResult): Promise<void> {
   // Kill the whole process tree — see killProcessTree for the Windows
@@ -182,6 +183,11 @@ export interface RunUpOptions {
    * detection — to do the same three statements.
    */
   repairMigrations?: boolean;
+  /**
+   * Do not download the page renderer at this start (#1082). The same as
+   * `"pageRenderer": { "autoInstall": false }` in config.json, for one start.
+   */
+  skipRendererInstall?: boolean;
 }
 
 export async function runUp(opts: RunUpOptions = {}): Promise<void> {
@@ -284,6 +290,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     runnerPort: config.ports.runner,
     webPort: config.ports.web,
     dataDir: PG_DATA_DIR,
+    workerSecret: config.workerSecret,
   });
   if (!startVerdict.proceed) {
     logLauncherEvent('refused-kill', `already-running runner=${config.ports.runner}`);
@@ -744,14 +751,16 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     console.log(chalk.gray(`  Updated ${CONFIG_FILE}.\n`));
   }
 
-  // Now that ports are finalised, derive the user-facing URLs.
+  // Now that ports are finalised, derive the URLs. `webUrl` is the address a
+  // PERSON is given (printed, opened in a browser). The probes carry the
+  // install's secret: `installProbes` builds them from the config and calls
+  // each server on the address it listens on, never on a name
+  // (`@nodal-agents/shared/own-server`). On Windows `localhost` resolves to
+  // ::1 first, where Nodal's servers do not listen in loopback mode: whatever
+  // else answers there would get the secret. `runnerUrl` is only logged.
   const webUrl = `http://localhost:${config.ports.web}`;
-  // 127.0.0.1, not localhost: in loopback mode the runner binds IPv4 127.0.0.1
-  // only (see buildEnvForRunner). On Windows `localhost` resolves to ::1 (IPv6)
-  // first, so a health probe to http://localhost:<runner> hits an address the
-  // runner never listens on → the check times out even though the runner is up.
-  // The web is fine on localhost because Next.js binds 0.0.0.0 (incl. ::1).
-  const runnerUrl = `http://127.0.0.1:${config.ports.runner}`;
+  const runnerUrl = installServerUrl(config, 'runner');
+  const probes = installProbes(config);
 
   // ── 2. Start embedded Postgres ────────────────────────────────────────────
 
@@ -1042,10 +1051,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   try {
     await Promise.all([
-      waitForHealth(runnerUrl, runnerHealthMs).then(() => {
+      probes.waitForRunner(runnerHealthMs).then(() => {
         pending.delete('runner');
       }),
-      waitForHealth(webUrl, webHealthMs).then(() => {
+      probes.waitForWeb(webHealthMs).then(() => {
         pending.delete('web');
       }),
     ]);
@@ -1056,7 +1065,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // compile of `/` can take minutes on a cold cache (see assertWebRenders).
     pending.add('web page render');
     healthSpinner.text = describeWait();
-    await assertWebRenders(webUrl, webHealthMs);
+    await probes.assertWebRenders(webHealthMs);
     pending.delete('web page render');
     clearInterval(ticker);
     healthSpinner.succeed(chalk.green('All services healthy'));
@@ -1130,9 +1139,14 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // ── 8. Open browser ───────────────────────────────────────────────────────
   // NODALAI_NO_BROWSER=1 disables this — set it on headless servers / CI
   // runners with no desktop, where `open` would either hang or crash.
+  //
+  // In the mode with no password, what is opened is a launch link made from
+  // the install's secret (lib/dashboard-link.ts): the dashboard lets a browser
+  // in only through one, once, and leaves it a cookie.
+  const entry = dashboardEntry(config);
   if (!process.env['NODALAI_NO_BROWSER']) {
     try {
-      await open(webUrl);
+      await open(entry.url);
     } catch {
       /* best-effort — headless environments without xdg-open shouldn't crash up */
     }
@@ -1149,6 +1163,34 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   if (config.bind === 'lan') {
     console.log(chalk.cyan(`  LAN mode — sign up at ${webUrl}/login`));
   }
+  if (entry.oneTime) {
+    // The link goes to a terminal a person reads, never to a file: when the
+    // output is not a terminal (a service, a log), the command is named.
+    if (process.stdout.isTTY) {
+      console.log(chalk.cyan(`  Open the dashboard: ${entry.url}`));
+      console.log(
+        chalk.gray(
+          `  (works once, within ${LAUNCH_TTL_MINUTES} minutes; \`nodal-agents open\` makes another)`,
+        ),
+      );
+    } else {
+      console.log(chalk.cyan('  Open the dashboard with `nodal-agents open`'));
+    }
+  }
+
+  // ── 9a. The page renderer, downloaded once (#1082) ───────────────────────
+  // AFTER "All services healthy" and the ready line, never before: the
+  // download cannot delay the start. It never fails it either: a failure is
+  // said here and by render_pdf, with the command to install it later.
+  // Foreground: it runs while the services serve. Detached: the prompt comes
+  // back once it is done, so the progress is seen and nothing is cut halfway.
+  const { ensureRendererAtStart, rendererInstallTurnedOff } =
+    await import('../lib/page-renderer.ts');
+  const rendererStart = ensureRendererAtStart({
+    turnedOff: rendererInstallTurnedOff(config, opts.skipRendererInstall === true),
+  }).then((outcome) => {
+    logLauncherEvent('page-renderer', `outcome=${outcome}`);
+  });
 
   // ── 9b. Detached: hand the terminal back and leave everything running ─────
   // The order matters. We return only AFTER the health + render checks above,
@@ -1159,6 +1201,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // to kill the services when the foreground CLI dies, which is precisely what
   // must not happen here.
   if (opts.detach) {
+    await rendererStart;
     logLauncherEvent('detached', `web=${webUrl} runner=${runnerUrl}`);
     console.log(chalk.gray('  Detached — the terminal is yours again.'));
     console.log(chalk.gray('  nodal-agents logs runner   follow a service'));
@@ -1192,7 +1235,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // Foreground uniquement : en --detach le lanceur est déjà sorti, la vérité
   // vit alors dans /api/health (runner ET web pingent la base désormais).
   const watchdog: Watchdog = startHealthWatchdog({
-    probe: () => probeRunnerHealth(runnerUrl),
+    probe: () => probes.runnerHealth(),
     onTransition: (state, detail) => {
       const at = new Date().toLocaleTimeString();
       // The terminal gets local time for whoever is watching; the file gets a

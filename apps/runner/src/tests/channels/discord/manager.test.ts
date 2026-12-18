@@ -16,7 +16,12 @@ import type {
 import type { RunnerDeps } from '../../../deps.ts';
 import type { RunnerEnv } from '../../../env.ts';
 
-const testEnv = { WORKER_SECRET: 's', APP_URL: 'http://localhost:3099' } as unknown as RunnerEnv;
+const testEnv = {
+  WORKER_SECRET: 's',
+  APP_URL: 'http://localhost:3099',
+  PORT: 3099,
+  BIND: '127.0.0.1',
+} as unknown as RunnerEnv;
 
 function makeDeps(db: TestDb): RunnerDeps {
   return {

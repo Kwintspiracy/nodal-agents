@@ -10,6 +10,410 @@ nodal-agents update   # upgrade in place — your data is preserved
 
 ---
 
+## v0.9.11 — Dec 18, 2026
+
+A release about who may call Nodal, and about PDFs. Every request to the runner
+and to the dashboard is now checked by one set of rules, in every sign-in mode,
+and every caller proves it holds the install's secret. The git that Nodal starts
+for itself runs with a fixed configuration and a scrubbed environment. Next.js,
+which serves the dashboard, moves from 16.3.0 to 16.5.3. Agents get a tool that
+renders a page to a PDF without your browser. Eight pull requests, one database
+migration. If you run 0.9.10, update, and read "Upgrading: what changes for
+you" first: a script of your own that calls the runner needs one more header.
+
+**Security**
+
+- **Next.js 16.3.0 to 16.5.3.** The dashboard and the docs site move to the
+  maintenance and security releases of Next.js between the two. The release
+  notes of Next.js 16.3.3, 16.4.1, 16.4.5 and 16.5.2 list the security
+  advisories those releases fix. The build settings of
+  the dashboard work unchanged. (#1239)
+- **One admission rule for every request, on both servers.** The runner and the
+  dashboard now apply the same rules to every request, in the same order. The
+  `Host` must name this machine. A request that a browser sends on behalf of a
+  web page is served only if it carries a credential in an explicit header, or
+  if it is a request of the dashboard's own pages; a session cookie is never
+  that credential, and where a page lives (another port of this machine, a
+  private address) never counts. A request with a body must declare a content
+  type its route takes, JSON unless the route says otherwise; otherwise it is
+  refused with `415`. A refusal is logged with the route and the reason, never
+  with a header value. (#1187)
+- **Every caller proves the install's secret, in every sign-in mode.** "No
+  password", the default, still means there is no password to type. It no
+  longer means a request is served without a proof. Every `/api/*` route of the
+  runner asks for an `Authorization: Bearer` header carrying `workerSecret` (the
+  `BEARER_TOKEN` is accepted too in bearer-token mode, scoped to its workspace;
+  a paired device uses its own key on its own routes), except the two a device
+  calls to ask for its pairing, which grant nothing until you confirm the
+  pairing from a caller that proved who it is. A request with no proof answers
+  `401 proof_required`, one with a wrong proof `401 proof_invalid`. The gate is
+  one decision of the admission, not a list of routes, so a new route cannot be
+  added outside it. The runner refuses to start with an empty secret. (#1225)
+- **A person who answers an approval, a question or an MCP server's form must
+  belong to that request's workspace.** Otherwise the answer is refused with
+  `403 responder_not_member` and nothing is recorded, whichever surface carried
+  it. A channel answers by its authorised conversation, and a device by the card
+  it holds, as before. (#1225)
+- **The git that Nodal starts for itself runs the same way everywhere.** The
+  checkpoints, the probe of a workspace at the start of a job, the audit of what
+  a tool wrote, and the initialisation of a project all go through one
+  launcher. It gives git a fixed configuration and a scrubbed environment
+  (none of the runner's secrets), and a program that a repository or a user
+  setting names (a hook, a filter, a diff or merge driver, a credential helper)
+  is not run. If the configuration of a repository cannot be read, the call
+  stops with an error instead of running git half configured. (#1190)
+
+**Upgrading: what changes for you**
+
+- **The dashboard without a password opens through a link.** `nodal-agents up`
+  opens a launch link itself, and prints it when it writes to a terminal.
+  The link works once, within 10 minutes, and leaves a cookie (`HttpOnly`,
+  `SameSite=Strict`, bound to this install) that keeps that browser in for
+  400 days. `nodal-agents open` makes a new link (`--print` prints it instead
+  of opening it). A browser with no cookie, on any path, gets a page that says
+  to run `nodal-agents open`: a tab left open from before the update shows that
+  page once. There is still no password to type. (#1225)
+- **A script of your own that calls the runner sends the secret.** Read
+  `workerSecret` from `config.json` and send it as `Authorization: Bearer` on
+  every call, with `Content-Type: application/json` when the call has a
+  body; a `text/plain` body is now `415`. Without the header the call answers
+  `401 proof_required`. An example is in `reference/api.mdx` (the HTTP API
+  page of the docs). A program that calls the dashboard sends the same bearer.
+  (#1187, #1225)
+- **What does not change.** Devices already paired (their key reaches their own
+  routes, and the two pairing routes a device calls before it has a key still
+  take none). Webhooks (`/webhooks/:slug/:secret` keeps the secret in its path).
+  The MCP server (`nodal-agents mcp serve`). The sign-in of local-auth and the
+  token of bearer-token mode. What the dashboard itself sends to the runner.
+  (#1225)
+- **Git reads files as they are on disk.** Because a repository's own programs
+  never run, a repository that depends on a filter to check files in (Git LFS,
+  for example) is read as the bytes on disk: checkpoints store and restore exact
+  bytes, and the probe and the audit may count such a file as changed. Your
+  global ignore file, global attributes and system line-ending settings no
+  longer apply to Nodal's own reads (a repository's own `.gitattributes` still
+  does). A repository owned by another user than the one running Nodal is
+  refused by Nodal's git: the probe says "unknown" and the audit falls back to
+  the disk. A snapshot of a 200-file workspace takes about 520 ms instead of
+  284 ms on Windows (median of 8). (#1190)
+- **One database migration, 0168**, applied on the next start. It copies every
+  rule on `file_write` to `render_pdf`, with the same action, scope and folder,
+  so an agent whose `file_write` is blocked has `render_pdf` blocked, and an
+  agent that must ask before `file_write` must ask before `render_pdf`. 0167 is not in this release. (#1121)
+- **The first start after the update downloads a page renderer.** After the
+  services are healthy, `nodal-agents up` downloads `chrome-headless-shell`
+  (about 120 MB, checked against a pinned hash) into the Nodal folder, with its
+  progress in the terminal. Turn it off with `nodal-agents up --skip-renderer-install`
+  or `"pageRenderer": { "autoInstall": false }` in `config.json`; install it
+  later with `nodal-agents renderer install`, and read where it stands with
+  `nodal-agents renderer status`. A download that fails never stops Nodal: `up`
+  says why, and `render_pdf` repeats it. The npm package gains about 24 MB
+  installed. (#1121)
+
+**An agent renders a page to a PDF**
+
+- **`render_pdf`.** Nothing in Nodal turned a page into a PDF: agents drove the
+  browser installed on your machine, which could put a window or a crash alert
+  on your desktop. Measured on one install, a request rendered the same file 6
+  times in 108 s to make it fit on one page. `render_pdf` renders an HTML page,
+  or a path in the agent's folders, with a headless browser that has no window,
+  and writes the PDF where the agent may write. Every agent holds it, in every
+  placement, like `file_move`. (#1121)
+- **It holds the number of pages asked.** Given `pages`, it renders at scale 1,
+  keeps that if it fits, and otherwise finds the largest scale that fits in one
+  call. It never enlarges a page, and never goes below 0.6: if the page still
+  does not fit there, it fails and says how many pages it takes at each scale,
+  with nothing written. The result says how many pages the PDF has, at what
+  scale, the paper, and each resource the page asked for and did not get, with
+  why. A page of about 1.3 pages asked on 1 took 0.27 s for the render itself
+  in one measurement on Windows. Paper (A3, A4, A5, Letter, Legal,
+  Tabloid), orientation and margins can be given; without them the page's own
+  CSS `@page` decides, and A4 when it says nothing. (#1121)
+- **What the page can load.** The page is served from a made-up origin, and
+  every file it asks for is read through the same folders and limits as
+  `file_read`. Its network goes through Nodal's filtering proxy in a mode that
+  refuses every loopback, private, link-local and reserved address, including a
+  public name that resolves to one, so the runner and the dashboard cannot be
+  reached from a page. Chrome's own sandbox stays on: where it cannot start (as
+  root on Linux, or on an Ubuntu that restricts unprivileged user namespaces),
+  the tool says what to change instead of turning it off. One browser per call,
+  closed at the end, 90 s at most. (#1121)
+- **Writing a PDF asks like writing a file.** It goes through the overwrite gate
+  of `file_write`, appears in the record of files an agent created, and is taken
+  into the checkpoint before the call. Pinned builds exist for Windows, macOS
+  (Intel and Apple silicon) and Linux on x64; there is no build for Linux on
+  arm64, and the installer says so. (#1121)
+
+**Windows sandbox, not changed by this release**
+
+On at least one Windows 11 build (26300.10251), the sandbox does not start: its
+container cannot reach Nodal's proxy, and the whole sandbox turns off for the
+life of the runner. The dashboard says "The sandbox is unavailable: its network
+proxy cannot be reached. Commands run without confinement." The cause is in the
+network settings Nodal gives the container, not in Windows. This release does
+not change that. The correction is in progress and tracked in #1243.
+
+**Docs, tests and CI**
+
+- The reports of a read-only audit of the harness, five of them, and their
+  index are in `docs/audits/`. (#1186)
+- The `sandbox-windows` job of the CI starts the tools of the workspace with
+  `pnpm exec`, not `npx`: with npm 11.21.3 the Windows launchers that pnpm
+  writes looked for the tool in the parent folder of the repository. (#1240)
+- Two tests no longer fail when a Windows machine is slow: the CLIs that
+  measure spoken turns check their arguments before they load the runner's
+  engine, and a render test judges the outcome of the render, not a clock that
+  included the browser's launch. (#1241)
+
+---
+
+## v0.9.10 — Nov 16, 2026
+
+A release about talking with your agents. You can hold a button in the chat and
+speak, and the agent answers aloud, sentence by sentence; a task you launch by
+voice tells you, in a short sentence, when it is done. Anything that is not the
+dashboard, a speaker, a desk companion or a script, can pair with your workspace
+as a device and talk with it the same way. Every agent now has a stored autonomy
+setting for every tool it holds. What an agent re-reads of a conversation says
+what its tools did and when each task ended. Forty-seven pull requests, ten
+database migrations.
+
+**Not in this release**
+
+Some of what follows was shown running before the release; these parts were
+not finished in time and are not in 0.9.10:
+
+- **Speaking and listening through a server you run yourself, named by its
+  address.** Voice goes through OpenRouter or Google in this release. (#1051)
+- **Following a print to its end, and saying "printed" only then**, when the
+  print tool can tell. (#1073)
+- **Telling you that a skill you edited has a newer version.** As in 0.9.9, an
+  upgrade never overwrites a skill you changed. (#896)
+- **Turning a page into a PDF without your browser.** Nodal has no tool that
+  renders a page to a PDF, so agents use the browser installed on your machine,
+  which can put a window or a crash alert on your desktop. Planned for the next
+  release. (#1082)
+
+**Upgrading: what changes for you**
+
+- **Ten database migrations (0156 to 0164, and 0166)**, applied on the next
+  start. There is no 0165 in this release.
+  - 0156 lets a setting limited to one folder and the tool's own setting exist
+    side by side, and marks when your existing agents received their autonomy
+    rows (below). (#921)
+  - 0157 records that a message was spoken, and how long it lasted, and whether
+    a task's reply will be read or heard. (#958)
+  - 0158 gives every workspace its voice setting, with exactly the voice Nodal
+    used before: OpenRouter, `google/gemini-3.8-flash-tts`, voice `Kore`. (#972)
+  - 0159 adds "Reasoning when spoken to" to every agent. (#978)
+  - 0160 adds the model that writes down what you say, `x-ai/grok-stt-1.0`, to
+    every workspace's voice setting. (#984)
+  - 0161 keeps what an agent said aloud when a task launched by voice ended.
+    (#992)
+  - 0162 archives the "preferred language" memory that onboarding used to write
+    (below). Nothing is deleted. (#989)
+  - 0163 and 0164 add devices, their pairing requests and their keys. (#1005,
+    #1015)
+  - 0166 keeps, with each MCP tool call, whether the server declared the tool
+    read-only when it ran. (#1076)
+- **Every agent has a stored autonomy setting for every tool it holds.** The
+  Autonomy tab used to paint a value nobody had set, while the engine applied a
+  different, computed one. Now the row on the tab is what the engine applies,
+  and nothing is computed between the two. At the first start after the
+  upgrade, each missing row is written with the value the tab showed, never
+  wider than what the engine applied: nothing that used to ask now runs on its
+  own, but some tools that used to run now ask. In particular, MCP tools of a
+  server with no setting of its own, and connector operations marked ⚠, under
+  "Autonomous, gate destructive" or "Fully autonomous", showed Ask first and now
+  do ask, until you set them to run without asking. A tool with no row is
+  refused, and the tab says "Not set: this tool is refused until you choose."
+  The workspace autonomy level is now what a new setting starts with, and
+  **Apply to all agents** sets every agent from it after a confirmation. (#921)
+- **"Replace or remove a shared file this agent did not create" means the
+  agent.** A file the agent wrote, or received for one of its jobs, in an
+  earlier run is its own: moving or rewriting it no longer asks. A file another
+  agent or a person wrote still asks. (#921)
+- **`file_move` never replaces an existing file unless it is asked to.** Without
+  `replace: true`, a move or a copy onto a name already taken fails, and the
+  result names the file that is there, with its size and its date. Two filing
+  tasks once moved two different documents to the same name 0.18 s apart, both
+  were told it worked, and one document was gone. With `replace: true`, a move
+  replaces the file as before, with the same approval. A rename that changes
+  only the case of a name (`scan.pdf` to `Scan.pdf`), refused before as "the
+  same file", now works. (#938)
+- **No preferred language.** An agent answers in the language of the message it
+  answers. Onboarding no longer asks for a language, and the memory it wrote
+  ("Operator — preferred language: …") is archived; you can restore it from the
+  Memory screen. That memory was what made an agent acknowledge an English
+  request in French: without it, a first measure found 0 French replies out of
+  10. It is not a complete fix: on one request to search the web, measured 20
+  times on this release's code, the acknowledgement of the launched task was
+  still in French 8 times. (#989)
+- **Voice needs an OpenRouter key.** Listening always goes through OpenRouter's
+  transcription endpoint with the workspace's OpenRouter key; speaking goes
+  through OpenRouter or Google, with that provider's key, as you choose in
+  Settings → Workspace → Voice. Without a key, a voice turn is refused with
+  `voice_key_missing` and the source it needs, and nothing is sent. (#958, #972,
+  #984)
+- **Existing agents start with "Reasoning when spoken to" off** where their
+  model offers it, and Auto elsewhere. Typed chat and tasks keep the agent's
+  Reasoning. (#978)
+
+**Talking with your agents**
+
+- **Push to talk in the chat.** Hold the microphone button, speak, release. What
+  you said appears as your message, marked "Spoken" with its length, and the
+  agent's reply is played aloud, with a "Speaking" mark and a Stop button.
+  Sliding away before you release cancels, and nothing is sent. With the
+  keyboard, hold Space on the button and release it to send; Escape cancels.
+  (#964)
+- **A spoken request gets a quick answer, or a task.** The agent answers a
+  question at once, or starts a task and says in one line what it is doing while
+  the task runs. A turn in which nothing was heard stores no message and says
+  so. (#958)
+- **The reply is spoken sentence by sentence.** On the first try of the
+  microphone, the first sound came 10.1 s and 12.1 s after the button was
+  released, because the whole reply was synthesised before anything played and
+  a second model call ran first. The reply now streams from the model, each
+  sentence is spoken as soon as it is written, and the second call no longer
+  delays the first sound. (#968)
+- **A spoken reply is short.** Asked by voice about the weather in Tokyo, an
+  agent used to answer in 77 words, about 25 seconds of speech. A spoken reply
+  is now usually one sentence, two at most, unless you asked for something long.
+  The form of a spoken reply is also said with the message it answers. On real
+  conversations, replies to a neutral message such as "Are you there?" that
+  restated earlier work went from 14 of 15 to 5 of 15 with that note, and to 0
+  of 30 once a task's report is replayed as the agent's own words (below).
+  (#990, #1097, #1111)
+- **The agent says what it is doing, not who does it.** A spoken acknowledgement
+  used to name the teammate it hands the task to, and why: 15 of 40 launches,
+  now 1 of 40. Whether it answers or starts a task is no longer said either.
+  (#1050, #978)
+- **A task launched by voice says when it is done.** When the task ends, the
+  same agent writes a short spoken announcement: it confirms in its own words
+  that what you asked is done, says a short result, and never reads a document
+  aloud. The result itself stays as it was, in the conversation and on Runs. The
+  dashboard plays it whatever page you are on; if nobody is listening, nothing is
+  said and the result waits as text. (#992)
+- **Choose the voice.** Settings → Workspace → Voice: the source (OpenRouter or
+  Google), the model and the voice, from the lists the provider gives, kept an
+  hour. "Play a sample" lets you hear a voice before you save it. The same
+  setting speaks in every voice turn and is the default of `generate_speech`. A
+  change applies from the next turn. (#972)
+- **The model that writes down what you say is a setting too.** It used to be a
+  chat model asked to write what it heard, taking 2.2 to 3.9 s on four measured
+  turns; the first value, `x-ai/grok-stt-1.0`, took 0.89 s at the median and was
+  exact 6 times out of 6, in English and in French. A new model is saved only after it wrote down
+  the workspace's own voice saying "OK." correctly. No language is sent to the
+  model; known limit: `deepgram/nova-3` returned empty text for French that way.
+  (#984)
+- **Reasoning when spoken to.** On an agent's Settings, next to Reasoning: the
+  effort of a turn whose reply is heard. Measured on one agent, the first word
+  of a spoken reply came 2.6 to 4.9 s after the transcript with Reasoning on
+  Auto, and 1.0 s with reasoning off. (#978)
+- **One speech package.** Listening and speaking, including `generate_speech`,
+  go through one path. A speech provider Nodal does not know is an error, never
+  a default. (#954)
+- **The time a spoken turn takes is marked in phases** in the runner's log, from
+  the transcript to the model's first word, so a slow turn says where its time
+  went. (#1064)
+
+**Devices**
+
+- **Anything can be a channel of Nodal.** A speaker, a desk companion, a small
+  board or a piece of software connects as a device: a request made on it is a
+  turn of its own conversation, with the workspace's root agent, and what the
+  request asks back (a question, an approval, a preview, the spoken
+  announcement) comes back to that device, as it does for Telegram. Nodal knows
+  no device by name. (#1005)
+- **A device pairs from its own side.** It asks Nodal for a 6-digit code, shows
+  or says it, and waits. You confirm or refuse it in Settings → Devices, which
+  shows the request with the code, what the device says it can do and where it
+  asks from. A confirmed device receives its own key, once; it never holds the
+  worker secret, and its key reaches only its own routes and its own
+  conversation. Rename or remove a device there; a removed device is refused at
+  its next request and its open streams are cut. Known limit: only a
+  single-user install can pair a device. (#1015)
+- **A client with no dependency, and a guide.** `nodal-device.mjs` pairs,
+  connects, speaks a turn, sends text, answers cards, reads a card's images and
+  cancels, in Node 20 or newer, Electron and browsers; a reference client in
+  `examples/device` runs a whole spoken turn. The new "Connect a device" guide
+  describes every event and gesture. (#1013)
+- **A question from an MCP server reaches the device as a card, with its
+  images.** A server's question that a list of choices answers (accept or
+  decline, or one choice among several) becomes a card on the device, as
+  approvals already did; any other form still reaches it as a message. (#1068)
+- **A device answers a card with the person's own words**, not only the button:
+  `answer(cardId, choice, { notes })`. Notes are limited to 5,000 characters,
+  the bound the dashboard already applied. (#1103)
+- **A push stream of a run's events.** The runner pushes when a job ends, a
+  question or an approval waits, or a job fails, on one stream that a device
+  reads as the dashboard does; a client that reconnects gets what it missed, or
+  is told to read again. The chat page is its first reader in the dashboard.
+  (#956)
+- **A device that drops its connection no longer leaves a listener behind.** A
+  stream whose request was gone before it opened stayed registered for good,
+  one per attempt. (#1035)
+
+**What an agent re-reads of a conversation**
+
+- **The record of a past exchange says what every tool did.** It used to name
+  only 21 built-in tools kept on a list: an MCP tool, the file tools and
+  `run_command` left nothing, and a model read its own earlier message as an
+  invention and redid the work. Every tool called is now named, and what each
+  call that was not declared read-only returned is quoted on one line. (#1076)
+- **A task that has not ended is named, not quoted.** The record of a running
+  task quoted a failed first attempt that the task was already redoing, and the
+  agent told you there was a problem. A task that has not ended now lists the
+  tools it called so far, and nothing they returned. A short answer is quoted
+  whole. Known limit: a long answer is still cut at 200 characters, and a cut
+  answer can still be read as the whole one. (#1106)
+- **The end of a task is placed when it ended.** A launched task's outcome used
+  to be replayed under the message that launched it, undated, so an agent could
+  take an older outcome for the latest one. It is now a dated moment of the
+  conversation, at the time the task ended. (#1080)
+- **The end of a task: what Nodal states, then what the agent said.** The
+  agent's own report is replayed as the agent's words, after Nodal's dated
+  record, so a neutral message is no longer answered by repeating the report
+  (5 times out of 5 before). While a task runs, its result now says that what
+  you say about it still reaches it, where it used to say "wait": with the old
+  wording, a correction said while a task ran started a reply 0 times out of 5;
+  with the new one, 15 times out of 15. (#1111)
+- **A task's result is the answer it gives when it ends.** It used to be the
+  last text seen, which could be a sentence written before the work, or a note
+  about a repair that replaced the report. (#1087)
+- **Your answer to an MCP server's question reaches the agent as your word.**
+  The agent used to read your answer only through what the server wrote back,
+  as untrusted data, and once told a person who had declined with a change
+  request that they had not asked for it. Nodal now hands the agent its own
+  record of the answer: the decision, the button, the form and your note, or
+  why nobody answered. (#1096)
+
+**Windows and the CLI**
+
+- **`nodal-agents down` on a slow Windows machine.** It read the process table,
+  then read it again for each process with a shorter budget; when those reads
+  timed out, it refused to stop what it had just identified, and failed after
+  56.9 s with the stack still running. One shutdown now keeps one reading. (#1052)
+- **PowerShell reads no longer depend on who started Nodal.** Started from a
+  service manager, a scheduled task or an IDE without `PSModulePath`, one read
+  of the process table took 18 to 25 s on GitHub's Windows image; it now takes
+  0.44 to 0.61 s there. (#1060)
+- **The sandbox switch shows what the engine applies.** Where the sandbox is
+  unavailable, for any reason, the switch shows off and is locked, and the card
+  says what your stored choice is; it used to show on while commands ran
+  unconfined. (#1001)
+
+**Tests and CI**
+
+- Tests no longer depend on the machine's speed or on the order of events, the
+  Windows unit tests run in the same six shards as Linux, the end-to-end
+  journeys play the built app, and the tools that measure spoken turns detect
+  more routing narration and can try a variant of an agent's personality. (#961, #971, #980, #993, #1000, #1002, #1024, #1026, #1030, #1036,
+  #1041, #1045, #1053, #1058, #1107, #1110; #1090 was reverted by #1095)
+
+---
+
 ## v0.9.9 — Nov 2, 2026
 
 A release about files, and about what comes back to you. A file sent to an agent

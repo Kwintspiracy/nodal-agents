@@ -341,6 +341,34 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
 }
 
 /**
+ * A program of the install calls the install's own servers on the address
+ * they listen on, never on a name: `@nodal-agents/shared/own-server`
+ * (`ownServerUrl`, `installServerUrl`). Such a call carries the install's
+ * secret, and `localhost` may resolve to `::1` first, where Nodal's servers
+ * do not listen in the default mode: whatever else answers there gets it.
+ *
+ * The fingerprint is an address built from the name `localhost` and a port
+ * held in a variable (a template placeholder right after `localhost:`): the
+ * form every copy took (the
+ * runner's self-call, the CLI's dashboard probes, the release smokes). A
+ * literal port (`localhost:11434`) is a third-party default (a local model
+ * server), not one of the install's ports, and is not aimed at.
+ *
+ * The addresses a BROWSER is given (launch links, the address printed for a
+ * person, the dashboard's public address) are built from the name on
+ * purpose: changing them changes the OAuth redirect addresses registered at
+ * providers. The caller lists each such LINE, so that a probe added next to
+ * one is still seen. Not caught: an address assembled at run time from a
+ * variable holding the name.
+ */
+export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
+  return scanForPattern(
+    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
+    { pattern: /\/\/localhost:\$\{/, rule: 'own-server-by-name' },
+  );
+}
+
+/**
  * The MCP tool prefix (`my-server` → `my_server`) lives in ONE place:
  * `packages/shared/src/mcp-tool-prefix.ts` (#661).
  *
@@ -411,6 +439,73 @@ export function scanForMcpToolPrefixCopies(opts: ScanOptions): Violation[] {
  */
 export function scanForMutatingSpawnOutsideIntent(opts: ScanOptions, pattern: RegExp): Violation[] {
   return scanForPattern(opts, { pattern, rule: 'mutating-spawn-outside-intent' });
+}
+
+/**
+ * Tout git que Nodal lance pour lui-même passe par UN lanceur :
+ * `runInternalGit` / `spawnInternalGit` (`packages/shared/src/internal-git.ts`).
+ * Lui seul pose la configuration fixe, écarte celle de l'utilisateur et du
+ * système, et nettoie l'environnement ; un git lancé à côté n'aurait rien de
+ * tout cela, et aucun test de comportement ne le verrait.
+ *
+ * Ce que la règle attrape, dans le code livré (les fichiers de test ne sont
+ * pas lus : ils lancent git en direct pour poser leurs dépôts) :
+ *   - la résolution du binaire de git (`resolveGitBinary`, le sous-chemin
+ *     `git-binary`) utilisée hors du lanceur : sans elle, pas de chemin
+ *     absolu de git à lancer ;
+ *   - `git` nommé comme programme d'un appel qui lance un processus
+ *     (`execFile`, `spawn`, `exec`, leurs variantes synchrones, `fork`, et la
+ *     méthode du même nom d'un lanceur de programmes), même sur plusieurs
+ *     lignes ;
+ *   - `git` passé en premier argument d'un appel QUELCONQUE suivi d'une liste
+ *     d'arguments (`run('git', [...])`) : le même lancement sous un autre nom
+ *     (`const run = promisify(execFile)`, un import renommé), la forme qu'il
+ *     a eue dans `packages/checkpoints` jusqu'au lanceur.
+ *
+ * Les commandes git qu'un AGENT lance (`run_command`) ne sont pas concernées :
+ * elles passent par l'outil de l'agent, sous ses règles, et ne nomment pas git
+ * dans le code. Le fichier du lanceur est passé en `skipFiles` par le paquet
+ * qui l'héberge ; ailleurs, rien n'est permis.
+ */
+export const GIT_SPAWN_RULES: ReadonlyArray<{ readonly rule: string; readonly pattern: RegExp }> = [
+  {
+    rule: 'git-binary-outside-launcher',
+    pattern:
+      /from\s+['"](?:@nodal-agents\/shared\/git-binary|\.{1,2}\/(?:[\w.-]+\/)*git-binary)['"]|\bresolveGitBinary\s*\(/g,
+  },
+  {
+    rule: 'git-spawn-outside-launcher',
+    pattern:
+      /\b(?:execFile|execFileSync|spawn|spawnSync|exec|execSync|fork)\s*\(\s*['"`]git(?:\.exe)?(?:['"`]|\s)/g,
+  },
+  {
+    rule: 'git-spawn-outside-launcher',
+    pattern: /\(\s*['"`]git(?:\.exe)?['"`]\s*,\s*\[/g,
+  },
+];
+
+/** Un fichier de test : il pose ses dépôts avec un git en direct, c'est son droit. */
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+export function scanForGitSpawnOutsideLauncher(opts: ScanOptions): Violation[] {
+  const files = collectTsFiles(
+    opts.srcDir,
+    opts.skipDirs ?? DEFAULT_SKIP,
+    [],
+    opts.extensions ?? ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'],
+  ).filter((f) => !isSkipped(f, opts.skipFiles ?? []) && !TEST_FILE.test(f));
+  const out: Violation[] = [];
+  for (const file of files) {
+    const text = readFileSync(file, 'utf-8');
+    const lines = text.split('\n');
+    for (const { rule, pattern } of GIT_SPAWN_RULES) {
+      for (const m of text.matchAll(new RegExp(pattern.source, pattern.flags))) {
+        const line = text.slice(0, m.index).split('\n').length;
+        out.push({ file, line, text: (lines[line - 1] ?? '').trim().slice(0, 120), rule });
+      }
+    }
+  }
+  return out;
 }
 
 /**

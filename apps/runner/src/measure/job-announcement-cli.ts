@@ -14,14 +14,13 @@
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { agents, createClient, entityLlmKeys, eq, type AnyDrizzleDb } from '@nodal-agents/db';
+import type { AnyDrizzleDb } from '@nodal-agents/db';
 import { masterKeyFileMissing, masterKeyPath } from '@nodal-agents/secrets';
 import { redactSecretsInText } from '@nodal-agents/shared';
-import {
-  measureJobAnnouncements,
-  summarizeAnnouncements,
-  summarizeSameness,
-} from './job-announcement.ts';
+
+// LES ARGUMENTS D'ABORD : la base et le moteur d'annonce sont importés plus bas,
+// par `import()`, une fois chaque argument et la clé maîtresse contrôlés (voir
+// spoken-reasoning-cli.ts : le chargement du moteur coûte plusieurs secondes).
 
 function say(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -58,6 +57,10 @@ if (!Number.isInteger(runs) || runs < 1) {
 if (masterKeyFileMissing()) {
   fail(`no master key at ${masterKeyPath()}: point NODALAI_HOME at the stack's Nodal home`);
 }
+
+const { agents, createClient, entityLlmKeys, eq } = await import('@nodal-agents/db');
+const { measureJobAnnouncements, summarizeAnnouncements, summarizeSameness } =
+  await import('./job-announcement.ts');
 
 const client = createClient(databaseUrl, { max: 2 });
 const db = client.db as unknown as AnyDrizzleDb;

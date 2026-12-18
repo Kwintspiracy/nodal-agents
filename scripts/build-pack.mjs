@@ -80,7 +80,7 @@ const packDir = resolve(repoRoot, 'pack');
 // autre lecteur que le dépôt) : 1 776 635 fichiers par page, 238 Mo par
 // manifeste, 12 Go de `.next`, 24,5 Go de pic et 16 min ce jour-là. Le besoin
 // suivait le contenu du dossier personnel, pas le code — 13 Go le 20/09, même
-// machine. Corrigé par patches/next@16.3.0.patch ; le build refuse désormais
+// machine. Corrigé par patches/next@16.5.3.patch ; le build refuse désormais
 // tout traçage hors du dépôt (étape qui suit le build web).
 //
 // Mesuré le 05/10 sur l'arbre corrigé, machine de release (24 cœurs, 64 Go,
@@ -291,7 +291,7 @@ if (existsSync(publicSrc)) {
 // `os.homedir()` et listait le dossier personnel entier de la machine qui
 // construit, posé sur un autre lecteur que le dépôt (238 Mo par manifeste ce
 // jour-là ; d'où aussi les « Failed to copy traced files »). Corrigé dans
-// patches/next@16.3.0.patch, gardé par le contrôle du traçage juste après le
+// patches/next@16.5.3.patch, gardé par le contrôle du traçage juste après le
 // build web. Les manifestes restent inutiles au serveur : on les retire quand
 // même.
 let tracesDropped = 0;
@@ -488,6 +488,12 @@ const packPkg = {
     docx: '^9.7.1',
     pptxgenjs: '^4.0.1',
     officeparser: '^7.1.0',
+    // ── Nodal's page renderer (#1082): the driver the runner loads
+    // (apps/runner/build.mjs EXTERNALS) and the installer the CLI and the
+    // runner load. Exact pins, like the chrome-headless-shell build they drive
+    // (packages/page-render/src/pin.ts).
+    'puppeteer-core': '25.17.0',
+    '@puppeteer/browsers': '3.2.7',
     // ── Community-skill install (fetch + unpack SKILL.md archives)
     tar: '^7.5.16',
     fflate: '^0.8.3',
