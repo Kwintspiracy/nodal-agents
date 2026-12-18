@@ -50,6 +50,7 @@
 import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve, win32 } from 'node:path';
+import { PIN_SYSTEM_MODULES } from './windows-powershell';
 
 /**
  * How long a system tool may run before its call is abandoned, in ms: one
@@ -348,7 +349,9 @@ function powershell(
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      ["$ErrorActionPreference = 'Stop'", ...lines].join('; '),
+      // The module path pinned first (windows-powershell.ts): Get-Acl is found
+      // among the modules that ship with Windows, whoever started Nodal.
+      PIN_SYSTEM_MODULES + ["$ErrorActionPreference = 'Stop'", ...lines].join('; '),
     ],
     { ...process.env, ...env },
     doing,

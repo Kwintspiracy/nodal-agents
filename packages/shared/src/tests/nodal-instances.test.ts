@@ -424,6 +424,38 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
       expect(privateFolderFault(folderSddl(dir), currentSid())).toBeNull();
     },
   );
+
+  // Nodal started from PowerShell 7 inherits its PSModulePath, which names
+  // PowerShell 7's own modules first. Windows PowerShell 5.1, which reads the
+  // permissions, then finds Get-Acl in a module it cannot load (measured on CI
+  // Windows: a step run from pwsh). Here the first directory of PSModulePath
+  // holds a Microsoft.PowerShell.Security that 5.1 cannot load, as PowerShell
+  // 7's is.
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: the permissions are read the same whatever PSModulePath started Nodal (a module PowerShell 5.1 cannot load first in it)',
+    () => {
+      const modules = join(user, 'modules of another powershell');
+      const security = join(modules, 'Microsoft.PowerShell.Security');
+      mkdirSync(security, { recursive: true });
+      writeFileSync(
+        join(security, 'Microsoft.PowerShell.Security.psd1'),
+        "@{ ModuleVersion = '7.4.0.0'; PowerShellVersion = '7.4'; CompatiblePSEditions = @('Core'); " +
+          "CmdletsToExport = @('Get-Acl', 'Set-Acl'); RootModule = 'missing.dll' }\n",
+      );
+      const dir = join(user, 'home from pwsh');
+      widen(user, 0o755);
+      _forgetPrivateFoldersForTests();
+      const before = process.env['PSModulePath'];
+      process.env['PSModulePath'] = [modules, before ?? ''].join(';');
+      try {
+        openNodalHome({ NODALAI_HOME: dir }, user);
+      } finally {
+        if (before === undefined) delete process.env['PSModulePath'];
+        else process.env['PSModulePath'] = before;
+      }
+      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+    },
+  );
 });
 
 // The permissions are written by several writes (the folder, then each secret

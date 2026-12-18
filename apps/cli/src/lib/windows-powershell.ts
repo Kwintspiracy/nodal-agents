@@ -49,13 +49,12 @@
 // and is left as it is.
 
 import { execa } from 'execa';
+import { PIN_SYSTEM_MODULES } from '@nodal-agents/shared/windows-powershell';
 
-/**
- * The first statement of every script: module discovery limited to the system
- * modules of the running PowerShell. `$PSHOME` is an automatic variable, so the
- * statement resolves on whatever Windows runs it.
- */
-export const PIN_SYSTEM_MODULES = '$env:PSModulePath = "$PSHOME\\Modules"; ';
+// The pin lives in @nodal-agents/shared: the permission reader of the Nodal
+// folder (packages/shared/src/private-folder.ts) runs Windows PowerShell too,
+// and starts its scripts with the same statement.
+export { PIN_SYSTEM_MODULES };
 
 /** The arguments `powershell` is given for `script`. */
 export function windowsPowerShellArgs(script: string): string[] {
