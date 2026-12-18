@@ -33,7 +33,8 @@
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ChildProcess } from 'node:child_process';
 import { execa } from 'execa';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -220,5 +221,121 @@ setTimeout(() => process.exit(0), 3000);
         await new Promise((r) => setTimeout(r, 1_000));
       }
     }, 180_000);
+  },
+);
+
+// A MEASUREMENT, not a verdict: the clusters the TEST KIT starts
+// (`packages/test-kit/src/real-postgres.ts`) go through the package's own
+// spawns of initdb and postgres, not through Nodal's start. Run from a parent
+// WITH a console (a test worker started from a terminal) and from one WITHOUT
+// (a worker started by a tool that gives it none): how many consoles and
+// windows each spawn makes. Both spawns are replaced by stand-ins that keep
+// the package's options as they are (the real postgres does not start on this
+// administrator runner, #1260); every other spawn goes through untouched.
+
+const INITDB_STAND_IN = `
+const { spawn } = require('node:child_process');
+for (let i = 0; i < 3; i++) {
+  spawn('cmd.exe', ['/d', '/c', 'ping -n 12 127.0.0.1 >NUL'], { stdio: 'ignore' });
+}
+setTimeout(() => process.exit(0), 10000);
+`;
+const POSTGRES_STAND_IN = `
+const { spawn } = require('node:child_process');
+for (let i = 0; i < 3; i++) {
+  spawn('cmd.exe', ['/d', '/c', 'ping -n 30 127.0.0.1 >NUL'], { stdio: 'ignore' });
+}
+process.stderr.write('database system is ready to accept connections\\n');
+setTimeout(() => process.exit(0), 25000);
+`;
+const KIT_PARENT = `
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [status, dir, kitUrl, moduleUrl] = process.argv.slice(2);
+const say = (line) => appendFileSync(status, line + '\\n');
+try {
+  const cp = createRequire(import.meta.url)('node:child_process');
+  const real = cp.spawn;
+  const { importEmbeddedPostgresBinaries } = await import(moduleUrl);
+  const bins = await importEmbeddedPostgresBinaries();
+  cp.spawn = (...args) => {
+    const which = args[0] === bins.postgres ? 'POSTGRES' : args[0] === bins.initdb ? 'INITDB' : null;
+    if (which === null) return real(...args);
+    const options = (Array.isArray(args[1]) ? args[2] : args[1]) ?? {};
+    const c = real(process.execPath, [join(dir, which.toLowerCase() + '-stand-in.cjs')], options);
+    say(which + ' ' + c.pid + ' ' + JSON.stringify({ windowsHide: options.windowsHide, detached: options.detached, stdio: options.stdio }));
+    return c;
+  };
+  syncBuiltinESMExports();
+  say('ARMED ' + process.pid);
+  const { startOwnRealPostgres } = await import(kitUrl);
+  await startOwnRealPostgres().then(
+    () => say('ENDED started'),
+    (e) => say('ENDED ' + String(e && e.message).slice(0, 300)),
+  );
+} catch (e) {
+  say('ERROR ' + String(e && e.stack));
+}
+`;
+
+describe.runIf(PROBE && ON_WINDOWS)(
+  'MEASUREMENT: a cluster started by the test kit, from a parent with and without a console (#1263) @cap:installer-et-demarrer/moteur',
+  () => {
+    for (const parent of ['with a console', 'without a console'] as const) {
+      it(`real-postgres.ts as it is, parent ${parent}`, async () => {
+        const dir = scratch();
+        writeFileSync(join(dir, 'initdb-stand-in.cjs'), INITDB_STAND_IN);
+        writeFileSync(join(dir, 'postgres-stand-in.cjs'), POSTGRES_STAND_IN);
+        const script = join(dir, 'kit-parent.mts');
+        writeFileSync(script, KIT_PARENT);
+        const status = join(dir, 'status.txt');
+        writeFileSync(status, '');
+        const here = dirname(fileURLToPath(import.meta.url));
+        const kitUrl = pathToFileURL(
+          join(here, '..', '..', '..', '..', 'packages', 'test-kit', 'src', 'real-postgres.ts'),
+        ).href;
+        const moduleUrl = pathToFileURL(
+          join(here, '..', 'lib', 'embedded-postgres-module.ts'),
+        ).href;
+        const before = await read();
+        const child = realSpawn(
+          process.execPath,
+          ['--import', 'tsx', script, status, dir, kitUrl, moduleUrl],
+          parent === 'with a console'
+            ? { cwd: join(here, '..', '..'), windowsHide: true, stdio: 'ignore' }
+            : { cwd: join(here, '..', '..'), detached: true, stdio: 'ignore' },
+        );
+        started.push(child);
+        const results: string[] = [];
+        for (const which of ['INITDB', 'POSTGRES'] as const) {
+          const pattern = new RegExp(`${which} (\\d+) (.*)`);
+          await until(
+            `the kit's ${which.toLowerCase()} spawn`,
+            () =>
+              pattern.test(readFileSync(status, 'utf8')) ||
+              /ERROR|ENDED/.test(readFileSync(status, 'utf8')),
+            120_000,
+          ).catch(() => undefined);
+          const m = pattern.exec(readFileSync(status, 'utf8'));
+          if (m === null) {
+            results.push(
+              `${which}: never spawned; the parent said ${JSON.stringify(readFileSync(status, 'utf8').slice(0, 1500))}`,
+            );
+            continue;
+          }
+          await new Promise((r) => setTimeout(r, 3_000));
+          const seen = consolesUnder(before, await read(), Number(m[1]));
+          results.push(
+            `${which}: options ${m[2]}, consoles ${JSON.stringify(seen.consoles)}, ` +
+              `new windows ${JSON.stringify(seen.newWindows)}, tree ${JSON.stringify(seen.tree)}, ${seen.desktop}`,
+          );
+        }
+        console.log(`[console probe] test kit, parent ${parent}: ${results.join(' || ')}`);
+        expect(results).toHaveLength(2);
+        // The stand-ins end by themselves (25 s at most).
+        await new Promise((r) => setTimeout(r, 26_000));
+      }, 300_000);
+    }
   },
 );
