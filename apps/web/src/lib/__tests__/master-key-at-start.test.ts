@@ -18,11 +18,16 @@ import { register } from '../../instrumentation';
 /** When on, the Nodal folder cannot be made private (another account's, as the reader would say). */
 const privacy = vi.hoisted(() => ({ fails: false }));
 
+// The folder's privacy itself is proved where it is decided (packages/shared,
+// private-folder and nodal-instances tests). Here only its place in the start:
+// a refusal stops it before the key is looked at. The real reader is not run:
+// on a loaded CI Windows runner its PowerShell call once took more than its
+// 20 s bound, and these cases are about the key.
 vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
   const actual = await importOriginal<typeof PrivateFolderModule>();
   return {
     ...actual,
-    makeFolderPrivate: (dir: string, files?: readonly string[]) => {
+    makeFolderPrivate: (dir: string) => {
       if (privacy.fails) {
         throw new actual.PrivateFolderError(
           'PRIVATE_FOLDER_NOT_PRIVATE',
@@ -30,8 +35,9 @@ vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
           'its owner is S-1-5-21-1-2-3-1002, another account, which could change who may open it; nothing was changed',
         );
       }
-      return actual.makeFolderPrivate(dir, files);
+      return [];
     },
+    assertPrivateFolder: () => undefined,
   };
 });
 
@@ -113,7 +119,7 @@ describe("the dashboard checks the master key when it starts, by the runner's ru
 
     expect(exits).toEqual([]);
     expect(decrypt(encrypt('sk-new'), key)).toBe('sk-new');
-    expect(said.filter((l) => !l.startsWith('Nodal made '))).toEqual([]);
+    expect(said).toEqual([]);
   });
 
   it('a key that opens nothing in the database: it does not start, the reason said, nothing encrypted', async () => {
