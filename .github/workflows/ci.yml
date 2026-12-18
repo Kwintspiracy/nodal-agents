@@ -464,10 +464,10 @@ jobs:
     # The job bound is the SUM of its steps' bounds, so no step can be cut by
     # the job before its own bound (review of PR #516): ~2 setup, 10 install,
     # 2 Playwright version, 15 Playwright install, 8 web build (#748), 10 boot,
-    # 10 journeys, ~2 uploads = 59. Measured before
-    # #852: install 0.1 min, Playwright 0.4, boot 0.5, journeys 2.0. A JOB
-    # timeout kills everything; a step timeout still runs `if: failure()`.
-    timeout-minutes: 60
+    # 10 journeys, 10 real dashboard first answer, ~2 uploads = 69. Measured
+    # before #852: install 0.1 min, Playwright 0.4, boot 0.5, journeys 2.0. A
+    # JOB timeout kills everything; a step timeout still runs `if: failure()`.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v5
 
@@ -525,6 +525,7 @@ jobs:
             turbo-${{ runner.os }}-build-
 
       - name: Build the web app
+        id: web-build
         timeout-minutes: 8
         run: pnpm turbo run build --filter=@nodal-agents/web
 
@@ -572,6 +573,20 @@ jobs:
           tests/e2e/memory-kept.spec.ts
           tests/e2e/activity-runs.spec.ts
           tests/e2e/edrow-narrow.spec.ts
+
+      # The REAL dashboard, built above, launched three ways (`next start`, the
+      # package's standalone `server.js`, `next dev`) on ports the system
+      # gives: it answers no request before it holds both loopback addresses
+      # of its port, exits LOOPBACK_TWIN_IN_USE with another program on [::1],
+      # and listens on no other address (#1258). After the journeys, so that
+      # `next dev` cannot touch the build the stack serves; whenever the build
+      # succeeded, so that a failed journey does not hide it.
+      - name: The real dashboard answers only once it holds both loopback addresses
+        if: ${{ !cancelled() && steps.web-build.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          NODAL_REAL_WEB_BUILD: '1'
+        run: pnpm --filter @nodal-agents/web exec vitest run src/tests/loopback-twin-first-answer.real.test.ts --reporter=verbose
 
       - name: Upload the report on failure
         if: failure()

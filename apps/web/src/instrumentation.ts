@@ -7,6 +7,13 @@
 // the three ways the dashboard is launched (`next dev`, `next start`, the
 // package's standalone `server.js`).
 //
+// Next listens on its address BEFORE it calls `register()`: for a moment
+// 127.0.0.1 accepts connections while [::1] is not held yet. No request is
+// answered in that moment, since Next makes requests wait for `register()`;
+// and with another program on [::1] the process exits without answering one.
+// Proved on the real server, in the three launches, by
+// src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job).
+//
 // Its port is the one Next listens on (`PORT`, which Next sets once it
 // listens). Its bind is `HOSTNAME`: the standalone server listens there, and
 // the launcher hands `next dev` / `next start` the same value as `-H`
