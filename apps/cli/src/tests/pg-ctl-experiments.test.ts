@@ -47,7 +47,7 @@ import {
   importEmbeddedPostgres,
   importEmbeddedPostgresBinaries,
 } from '../lib/embedded-postgres-module.ts';
-import { applyPostgresLoggingConfig } from '../lib/pg-logging.ts';
+import { applyPostgresLoggingConfig, toPosixPath } from '../lib/pg-logging.ts';
 import { startEmbeddedPostgres, stopOrphanPostgres } from '../lib/postgres.ts';
 import { runWindowsPowerShell } from '../lib/windows-powershell.ts';
 import { consolesUnder, read } from './console-probe.ts';
@@ -789,7 +789,7 @@ describe.runIf(want('d') && !ROOT)(
 // the console-less case does with that is measured, not assumed.
 
 const LAUNCHER = `
-const { openSync, closeSync, writeFileSync } = require('node:fs');
+const { openSync, closeSync, writeFileSync, appendFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
 const o = JSON.parse(process.argv[2]);
 const say = (x) => writeFileSync(o.status, JSON.stringify(x));
@@ -799,12 +799,37 @@ try {
   const c = spawn(o.pgCtl, o.args, {
     cwd: o.cwd,
     env: { ...process.env, ...o.env },
-    stdio: fd === null ? 'ignore' : ['ignore', fd, fd],
+    stdio: fd !== null ? ['ignore', fd, fd] : o.output === 'pipes' ? ['ignore', 'pipe', 'pipe'] : 'ignore',
     windowsHide: true,
   });
   if (fd !== null) closeSync(fd);
+  let said = '';
+  let done = false;
+  const take = (d) => {
+    if (!done) said += d.toString();
+    else appendFileSync(o.status + '.after', '[' + (Date.now() - t0) + ' ms] ' + d.toString());
+  };
+  if (o.output === 'pipes') {
+    c.stdout.on('data', take);
+    c.stderr.on('data', take);
+    c.stdout.on('end', () => appendFileSync(o.status + '.events', 'stdout end at ' + (Date.now() - t0) + ' ms\n'));
+    c.stderr.on('end', () => appendFileSync(o.status + '.events', 'stderr end at ' + (Date.now() - t0) + ' ms\n'));
+  }
   c.on('error', (e) => { say({ error: e.message }); process.exit(2); });
-  c.on('exit', (code) => { say({ code, ms: Date.now() - t0, pgCtlPid: c.pid }); process.exit(0); });
+  c.on('exit', (code) => {
+    const ms = Date.now() - t0;
+    // What pg_ctl wrote just before exiting may arrive a moment after the exit.
+    setTimeout(() => {
+      done = true;
+      say({ code, ms, pgCtlPid: c.pid, launcherPid: process.pid, said: o.output === 'pipes' ? said : undefined });
+      if (o.linger) {
+        setTimeout(() => process.exit(0), o.linger);
+        return;
+      }
+      if (o.output === 'pipes') { c.stdout.destroy(); c.stderr.destroy(); }
+      process.exit(0);
+    }, o.output === 'pipes' ? 200 : 0);
+  });
 } catch (e) {
   say({ error: e.message });
   process.exit(3);
@@ -823,10 +848,18 @@ type LauncherKind = 'console' | 'no console';
  *     popen, exec.c l.330-332), the same lookup the postmaster itself makes at
  *     every start under EXEC_BACKEND (postmaster.c l.1470-1475).
  */
-type StartForm = 'a3' | 'w';
+type StartForm = 'a3' | 'w' | 'wp';
 
 interface A3Start {
-  pgCtl: { code?: number; ms?: number; pgCtlPid?: number; error?: string } | null;
+  pgCtl: {
+    code?: number;
+    ms?: number;
+    pgCtlPid?: number;
+    launcherPid?: number;
+    said?: string;
+    error?: string;
+  } | null;
+  status: string;
   launcherReturnedMs: number | null;
   launcherPid: number;
   desktop: string;
@@ -840,6 +873,7 @@ async function startA3(
   postOpts: string,
   kind: LauncherKind,
   form: StartForm = 'a3',
+  linger = 0,
 ): Promise<A3Start> {
   const base = scratch();
   const script = join(base, 'launcher.cjs');
@@ -871,7 +905,9 @@ async function startA3(
           cwd: dirname(log),
           args: ['start', '-l', basename(log), '-o', postOpts, '-w', '-t', '60'],
           env: { PGDATA: data },
-          output: 'ignore',
+          output: form === 'wp' ? 'pipes' : 'ignore',
+          linger,
+
           log,
           status,
         };
@@ -890,7 +926,15 @@ async function startA3(
     if (kind === 'console') child.on('close', () => resolve(Date.now() - t0));
     else child.on('exit', () => resolve(Date.now() - t0));
   });
-  const launcherReturnedMs = await Promise.race([returned, sleep(150_000).then(() => null)]);
+  // A launcher told to linger keeps its pipes open on purpose: the caller acts
+  // while it is alive, so the wait is for its word, not for its exit.
+  let launcherReturnedMs: number | null = null;
+  if (linger > 0) {
+    const end = Date.now() + 150_000;
+    while (!existsSync(status) && Date.now() < end) await sleep(200);
+  } else {
+    launcherReturnedMs = await Promise.race([returned, sleep(150_000).then(() => null)]);
+  }
   if (kind === 'no console') {
     // A detached child's exit is not always reported to its parent: the
     // status file is what says it has finished.
@@ -915,7 +959,7 @@ async function startA3(
       `new windows ${JSON.stringify(seen.newWindows)}, ` +
       `tree from pg_ctl ${JSON.stringify(fromPgCtl?.tree ?? [])}`;
   }
-  return { pgCtl, launcherReturnedMs, launcherPid, desktop };
+  return { pgCtl, launcherReturnedMs, launcherPid, desktop, status };
 }
 
 async function stopA3(bin: string, data: string): Promise<string> {
@@ -1230,6 +1274,244 @@ describe.runIf(want('log') && !ROOT)(
       }
       say(`log, ${sf}, the whole start log after three starts: ${JSON.stringify(tail(log, 6000))}`);
       expect(report).toHaveLength(3);
+    }, 600_000);
+  },
+);
+
+// ── wp ─────────────────────────────────────────────────────────────────────
+//
+// Form w with pg_ctl's OWN output in pipes (`['ignore', 'pipe', 'pipe']`):
+// libuv still sets CREATE_NO_WINDOW, a pipe not being an inherited descriptor
+// (src/win/process.c, `UV_INHERIT_FD`), and what pg_ctl says before it has
+// opened `-l` is no longer lost. pg_ctl hands its handles to cmd
+// (`InheritStdHandles`, pg_ctl.c l.1744-1756), which holds them while the
+// server lives; the server itself writes to the log through the `>> log 2>&1`
+// of the line. The launcher reads until pg_ctl exits, then lets go.
+//
+// And a way to decide the installation-folder refusal that is neither a list
+// of characters nor an imitation of the interpreter: ASK the interpreter. The
+// postmaster passes its own path to `popen` (exec.c l.330-332), which on
+// Windows is `pgwin32_popen` (port.h l.361-368): the command wrapped in one more
+// pair of quotes (system.c l.86-108), run by `_popen`, i.e. `cmd.exe /c`. The
+// probe runs the same line with a program that only prints its argument, and
+// compares what comes back with the path given.
+
+const PRINTER = `process.stdout.write(process.argv[2] ?? '(nothing)');\n`;
+
+/** What `cmd.exe /c` makes of `path` on the line Postgres builds, and how long it took. */
+async function askTheInterpreter(
+  path: string,
+  dir: string,
+): Promise<{ unchanged: boolean; ms: number; exit: number | undefined }> {
+  const printer = join(dir, 'print-arg.cjs');
+  if (!existsSync(printer)) writeFileSync(printer, PRINTER);
+  // `"` + `"<program>" "<printer>" "<path>"` + `"`, as pgwin32_popen wraps
+  // `"<path>" -V`: the path sits inside its own quotes, the whole inside one
+  // more pair.
+  const line = `""${process.execPath}" "${printer}" "${path}""`;
+  const t0 = Date.now();
+  const r = await execa(process.env['ComSpec'] ?? 'cmd.exe', ['/c', line], {
+    windowsVerbatimArguments: true,
+    windowsHide: true,
+    reject: false,
+    timeout: 30_000,
+  });
+  return { unchanged: String(r.stdout) === path, ms: Date.now() - t0, exit: r.exitCode };
+}
+
+const DE_KEYS = {
+  HKLM: 'HKLM\\Software\\Microsoft\\Command Processor',
+  HKCU: 'HKCU\\Software\\Microsoft\\Command Processor',
+} as const;
+
+async function readDelayedExpansion(hive: keyof typeof DE_KEYS): Promise<string> {
+  const r = await execa('reg', ['query', DE_KEYS[hive], '/v', 'DelayedExpansion'], {
+    reject: false,
+  });
+  return r.exitCode === 0 ? (String(r.stdout).trim().split(/\s+/).pop() ?? '?') : 'absent';
+}
+
+async function putDelayedExpansion(hive: keyof typeof DE_KEYS, value: string): Promise<void> {
+  if (value === 'absent') {
+    await execa('reg', ['delete', DE_KEYS[hive], '/v', 'DelayedExpansion', '/f'], {
+      reject: false,
+    });
+    return;
+  }
+  const r = await execa(
+    'reg',
+    ['add', DE_KEYS[hive], '/v', 'DelayedExpansion', '/t', 'REG_DWORD', '/d', value, '/f'],
+    { reject: false },
+  );
+  if (r.exitCode !== 0) throw new Error(`reg add ${hive} exit ${String(r.exitCode)}`);
+}
+
+describe.runIf(want('wp') && WIN)(
+  'EXPERIMENT wp: pg_ctl output in pipes, and the interpreter asked @cap:installer-et-demarrer/moteur',
+  () => {
+    it('every folder, under each delayed-expansion setting: what the interpreter returns, and whether the start works', async () => {
+      const b = await binaries();
+      const nativeDir = dirname(dirname(b.pgCtl));
+      const original = {
+        HKLM: await readDelayedExpansion('HKLM'),
+        HKCU: await readDelayedExpansion('HKCU'),
+      };
+      say(`wp, delayed expansion as found on the runner: ${JSON.stringify(original)}`);
+      const lines: string[] = [];
+      try {
+        // One copy of the installation per folder, made once.
+        const prepared = SHELL_FOLDERS.map(([name, folder]) => {
+          const base = scratch();
+          const odd = join(base, `q ${folder}`);
+          mkdirSync(odd, { recursive: true });
+          let copied = true;
+          try {
+            cpSync(nativeDir, join(odd, 'pg'), { recursive: true });
+          } catch {
+            copied = false;
+          }
+          return { name, folder, base, odd, copied };
+        });
+        for (const setting of ['default', 'HKLM = 1', 'HKCU = 1'] as const) {
+          await putDelayedExpansion('HKLM', setting === 'HKLM = 1' ? '1' : 'absent');
+          await putDelayedExpansion('HKCU', setting === 'HKCU = 1' ? '1' : 'absent');
+          for (const p of prepared) {
+            for (const placement of [
+              'installation folder',
+              'installation, data and log folders',
+            ] as const) {
+              const n = lines.length;
+              const holder =
+                placement === 'installation folder'
+                  ? join(p.base, `plain-${n}`)
+                  : join(p.odd, `c-${n}`);
+              const data = join(holder, 'data');
+              const logs = join(holder, 'logs');
+              const bin = join(p.odd, 'pg', 'bin');
+              // The path as the postmaster passes it: find_my_exec's result,
+              // canonicalised with forward slashes (exec.c, canonicalize_path).
+              const asked = p.copied
+                ? await askTheInterpreter(`${toPosixPath(bin)}/postgres.exe`, p.base)
+                : null;
+              let line: string;
+              try {
+                mkdirSync(logs, { recursive: true });
+              } catch (err) {
+                line = `wp, ${setting}, ${p.name}, ${placement}: folders not created (${(err as Error).message})`;
+                lines.push(neutral(line, p.folder));
+                say(neutral(line, p.folder));
+                continue;
+              }
+              const failed = await initCluster(b.initdb, data);
+              const askedText =
+                asked === null
+                  ? 'installation not copied'
+                  : `interpreter returned it ${asked.unchanged ? 'UNCHANGED' : 'REWRITTEN'} (exit ${String(asked.exit)}, ${asked.ms} ms)`;
+              if (failed !== null) {
+                line = `wp, ${setting}, ${p.name}, ${placement}: ${askedText}; ${failed}`;
+              } else {
+                clusters.push({ pgCtl: join(bin, 'pg_ctl.exe'), data });
+                const port = await pickFreePort();
+                const log = join(logs, 'postgres.log');
+                const started = await startA3(bin, data, log, `-p ${port}`, 'console', 'wp');
+                const ok = started.pgCtl?.code === 0;
+                const stop = ok ? await stopA3(bin, data) : 'not started';
+                line =
+                  `wp, ${setting}, ${p.name}, ${placement}: ${askedText}; START ${ok ? 'WORKS' : 'FAILS'} ` +
+                  `(pg_ctl ${String(started.pgCtl?.code)}, ${stop}); pg_ctl said ${JSON.stringify((started.pgCtl?.said ?? '').slice(-700))}` +
+                  (ok ? '' : `; log ${JSON.stringify(tail(log, 700))}`);
+              }
+              lines.push(neutral(line, p.folder));
+              say(neutral(line, p.folder));
+            }
+          }
+        }
+      } finally {
+        for (const hive of ['HKLM', 'HKCU'] as const) {
+          const v = original[hive];
+          await putDelayedExpansion(hive, v === 'absent' ? 'absent' : String(Number(v)));
+        }
+      }
+      expect(lines).toHaveLength(SHELL_FOLDERS.length * 2 * 3);
+    }, 2_400_000);
+
+    for (const kind of ['console', 'no console'] as const) {
+      it(`a launcher ${kind === 'console' ? 'with' : 'without'} a console that exits once pg_ctl has returned (the --detach shape)`, async () => {
+        const b = await binaries();
+        const base = scratch();
+        const data = join(base, 'data');
+        const logs = join(base, 'logs');
+        mkdirSync(logs, { recursive: true });
+        const failed = await initCluster(b.initdb, data);
+        if (failed !== null) throw new Error(failed);
+        const bin = dirname(b.pgCtl);
+        clusters.push({ pgCtl: b.pgCtl, data });
+        const port = await pickFreePort();
+        const log = join(logs, 'postgres.log');
+        const started = await startA3(bin, data, log, `-p ${port}`, kind, 'wp');
+        const launcherPid = started.pgCtl?.launcherPid;
+        await sleep(1_000);
+        const launcherAlive = launcherPid !== undefined && alive(launcherPid);
+        const read2 = started.pgCtl?.code === 0 ? await connectAndRead(data, port, 'trust') : 'no';
+        const stop = started.pgCtl?.code === 0 ? await stopA3(bin, data) : 'not started';
+        const line =
+          `wp, launcher ${kind}: ${describeStart(started)}; launcher alive 1 s after pg_ctl returned: ${String(launcherAlive)}; ` +
+          `the server answers after the launcher left: ${String(samePath(read2, data))}; ${stop}; ` +
+          `pg_ctl said ${JSON.stringify(started.pgCtl?.said ?? '')}`;
+        say(line);
+        expect(line).toContain('launcher');
+      }, 300_000);
+    }
+
+    it('the launcher killed outright while the server runs, its pipes broken; and a launcher that keeps them open to the end', async () => {
+      const b = await binaries();
+      const bin = dirname(b.pgCtl);
+      const report: string[] = [];
+      for (const ending of ['killed', 'kept open'] as const) {
+        const base = scratch();
+        const data = join(base, 'data');
+        const logs = join(base, 'logs');
+        mkdirSync(logs, { recursive: true });
+        const failed = await initCluster(b.initdb, data);
+        if (failed !== null) throw new Error(failed);
+        clusters.push({ pgCtl: b.pgCtl, data });
+        const port = await pickFreePort();
+        const log = join(logs, 'postgres.log');
+        const started = await startA3(bin, data, log, `-p ${port}`, 'console', 'wp', 60_000);
+        const launcherPid = started.pgCtl?.launcherPid;
+        const before = await connectAndRead(data, port, 'trust');
+        let how = '';
+        if (ending === 'killed' && launcherPid !== undefined) {
+          process.kill(launcherPid); // kill-by-pid: the launcher this test started, killed outright on purpose
+          await sleep(3_000);
+          how = `launcher killed, alive after: ${String(alive(launcherPid))}`;
+        }
+        const during = await connectAndRead(data, port, 'trust');
+        // Work for the server while the pipes are broken (killed) or open
+        // (kept open): connections, a checkpoint.
+        const stop = await stopA3(bin, data);
+        await sleep(2_000);
+        const port2 = await pickFreePort();
+        const again = await startA3(bin, data, log, `-p ${port2}`, 'console', 'wp');
+        const stop2 = again.pgCtl?.code === 0 ? await stopA3(bin, data) : 'not started';
+        if (ending === 'kept open' && launcherPid !== undefined) {
+          // Let it reach its own end, then read what it recorded.
+          for (let i = 0; i < 70 && alive(launcherPid); i++) await sleep(1_000);
+        }
+        const after = existsSync(`${started.status}.after`)
+          ? readFileSync(`${started.status}.after`, 'utf8')
+          : '(nothing)';
+        const events = existsSync(`${started.status}.events`)
+          ? readFileSync(`${started.status}.events`, 'utf8')
+          : '(none)';
+        const line =
+          `wp, launcher ${ending}: pg_ctl ${String(started.pgCtl?.code)}; ${how}; server answered before ${String(samePath(before, data))}, ` +
+          `after ${String(samePath(during, data))}; then ${stop}; next start ${String(again.pgCtl?.code)}, ${stop2}; ` +
+          `written into the pipes after pg_ctl returned: ${JSON.stringify(after.slice(0, 1500))}; pipe events: ${JSON.stringify(events)}`;
+        report.push(line);
+        say(line);
+      }
+      expect(report).toHaveLength(2);
     }, 600_000);
   },
 );
