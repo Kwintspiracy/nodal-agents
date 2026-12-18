@@ -163,14 +163,20 @@ export async function resolveWithinSkill(realRoot: string, requestedPath: string
 
 /**
  * `resolveWithinSkill` for a path `skill_file_write` is about to write: the
- * same boundary, then the `.git` guard of every file tool (`guardWritePath`).
+ * same boundary, then the `.git` guard of every file tool (`guardWritePath`),
+ * as `resolveWritePath` does for a workspace path.
  */
 export async function resolveSkillWritePath(
   realRoot: string,
   requestedPath: string,
 ): Promise<string> {
   const target = await resolveWithinSkill(realRoot, requestedPath);
-  await guardWritePath(target, requestedPath);
+  // The path AS WRITTEN under the skill folder: `target` has its links
+  // collapsed, and a `.git` that is a link would no longer show.
+  const lexical = isAbsolute(requestedPath)
+    ? resolvePath(requestedPath)
+    : resolvePath(realRoot, requestedPath);
+  await guardWritePath(lexical, requestedPath);
   return target;
 }
 

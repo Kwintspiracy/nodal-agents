@@ -16,6 +16,7 @@ import {
   resolve as resolvePath,
   relative as relativePath,
   join as joinPath,
+  parse as parsePath,
   sep,
   isAbsolute,
   dirname,
@@ -169,6 +170,19 @@ export async function resolveAndCheckPath(
   ctx: Pick<ToolContext, 'workspaces'>,
   requestedPath: string,
 ): Promise<string> {
+  return (await resolvePaths(ctx, requestedPath)).canonical;
+}
+
+/**
+ * `resolveAndCheckPath`, giving both forms of the path: `lexical`, as the
+ * agent wrote it joined under the workspace it selects (`..` resolved, links
+ * NOT followed), and `canonical`, the checked real path. The `.git` guard
+ * reads the first (`resolveWritePath`).
+ */
+async function resolvePaths(
+  ctx: Pick<ToolContext, 'workspaces'>,
+  requestedPath: string,
+): Promise<ResolvedPaths> {
   const workspaces = assertWorkspacesConfigured(ctx);
 
   if (isAbsolute(requestedPath)) {
@@ -545,7 +559,16 @@ export async function followLinks(
  *      exist yet (file_write creating a new file) — in that case we still
  *      realpath the PARENT to be safe.
  */
-async function resolveUnderRoot(workspaceRoot: string, requestedPath: string): Promise<string> {
+/** A path as written under its workspace, and its checked real form. */
+interface ResolvedPaths {
+  lexical: string;
+  canonical: string;
+}
+
+async function resolveUnderRoot(
+  workspaceRoot: string,
+  requestedPath: string,
+): Promise<ResolvedPaths> {
   const realRoot = await realpath(workspaceRoot).catch(() => {
     throw new WorkspaceError(
       'workspace_invalid',
@@ -606,16 +629,16 @@ async function resolveUnderRoot(workspaceRoot: string, requestedPath: string): P
   }
 
   await probeCanonical();
-  return probeCanonical();
+  return { lexical, canonical: await probeCanonical() };
 }
 
 // ─── The .git guard: file tools never write git's own data ────────────────────
 
 /**
- * Code points HFS+ ignores in a name, so `.g‌it` IS `.git` on a Mac
+ * Code points HFS+ ignores in a name, so `.g\u200cit` IS `.git` on a Mac
  * volume. The list git itself skips in `is_hfs_dotgit` (utf8.c).
  */
-const HFS_IGNORABLE = /[‌-‏‪-‮⁪-⁯﻿]/g;
+const HFS_IGNORABLE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
 
 /**
  * A path segment that names git's own directory (or its `gitdir:` file) on
@@ -654,23 +677,89 @@ function gitDirectoryRefusal(requestedPath: string, where: string): WorkspaceErr
 }
 
 /**
+ * The first name the path passes through that is a `.git`, reading it the way
+ * the system will: component by component from the root, and at each existing
+ * LINK (symlink, junction), the names of its target too, before going on from
+ * there. A `.git` that is itself a link to a folder named otherwise, or a link
+ * whose target passes through a `.git`, is seen here; `realpath` would have
+ * collapsed both. The part that does not exist yet is read as written.
+ * Null when no name is a `.git`.
+ */
+async function gitNameOnTheWay(lexical: string, requestedPath: string): Promise<string | null> {
+  const parse = (p: string) => {
+    const root = parsePath(p).root;
+    return {
+      root,
+      names: p
+        .slice(root.length)
+        .split(/[\\/]+/)
+        .filter(Boolean),
+    };
+  };
+  let { root: current, names: pending } = parse(lexical);
+  let hops = 0;
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    if (isGitDirectoryName(name)) return joinPath(current, name);
+    const next = joinPath(current, name);
+    const st = await lstat(next).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+      throw new WorkspaceError(
+        'workspace_invalid',
+        `Failed to read "${next}" while resolving "${requestedPath}": ${err.message}`,
+      );
+    });
+    if (st === null) {
+      // Nothing exists from here on: the rest is created as written.
+      const left = pending.find(isGitDirectoryName);
+      return left === undefined ? null : joinPath(next, ...pending);
+    }
+    if (st.isSymbolicLink()) {
+      if (++hops > MAX_LINK_HOPS) {
+        throw new WorkspaceError(
+          'path_traversal_blocked',
+          `Path "${requestedPath}" goes through more than ${MAX_LINK_HOPS} links.`,
+        );
+      }
+      const target = resolvePath(current, linkTargetAsPath(await readlink(next)));
+      // A link to a network share is never read further (no SMB handshake):
+      // its name is judged, the boundary check refuses the share itself.
+      if (/^[\\/]{2}/.test(target)) {
+        return gitDirectorySegment(target) === null ? null : target;
+      }
+      const followed = parse(target);
+      current = followed.root;
+      pending = [...followed.names, ...pending];
+      continue;
+    }
+    current = next;
+  }
+  return null;
+}
+
+/**
  * THE guard every write of a file tool goes through: throws
  * `WorkspaceError('git_directory_write_refused')` when `path` is, or is
  * inside, a `.git` directory or `.git` file.
  *
- * It judges where the write LANDS, not the text received: the path as given
- * (after `..` is resolved, so `foo/../.git/config` is caught, and a name that
- * does not exist yet, `.git./config`, too), then the same path with every
- * link followed, dangling ones included, from its deepest existing ancestor
- * (`followLinks`): a symlink or junction leading into a `.git`, an 8.3 short
- * name or a case variant of an existing `.git` all resolve to it.
+ * It judges where the write LANDS and every name on the way there, not the
+ * text received alone:
+ *   1. `..` resolved first (`foo/../.git/config` is `.git/config`);
+ *   2. every name the path passes through, links followed one by one
+ *      (`gitNameOnTheWay`): a `.git` in the path, in a link's target, or a
+ *      `.git` that is a link itself; and a name that does not exist yet
+ *      (`.git./config`, which Windows creates as `.git`);
+ *   3. the real path of the deepest existing ancestor (`followLinks`, then
+ *      `realpath`): what only the system knows, an 8.3 short name (`GIT~2`) or
+ *      the on-disk case of an existing `.git`.
  *
  * The whole path is judged, the workspace root included: no file tool writes
  * in a `.git`, whoever chose the folder.
  */
 export async function guardWritePath(path: string, requestedPath: string = path): Promise<void> {
   const lexical = resolvePath(path);
-  if (gitDirectorySegment(lexical) !== null) throw gitDirectoryRefusal(requestedPath, lexical);
+  const named = await gitNameOnTheWay(lexical, requestedPath);
+  if (named !== null) throw gitDirectoryRefusal(requestedPath, `it passes through ${named}`);
   const { canonical } = await followLinks(lexical, requestedPath);
   if (gitDirectorySegment(canonical) !== null) {
     throw gitDirectoryRefusal(requestedPath, `it resolves to ${canonical}`);
@@ -711,9 +800,11 @@ export async function resolveWritePath(
   ctx: Pick<ToolContext, 'workspaces'>,
   requestedPath: string,
 ): Promise<string> {
-  const resolved = await resolveAndCheckPath(ctx, requestedPath);
-  await guardWritePath(resolved, requestedPath);
-  return resolved;
+  const { lexical, canonical } = await resolvePaths(ctx, requestedPath);
+  // The path AS WRITTEN under its workspace: the canonical one has its links
+  // collapsed, and a `.git` that is a link would no longer show.
+  await guardWritePath(lexical, requestedPath);
+  return canonical;
 }
 
 // ─── Convenience: get first workspace root (for tools that need the root) ──────

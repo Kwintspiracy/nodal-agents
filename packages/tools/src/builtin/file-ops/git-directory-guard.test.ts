@@ -120,7 +120,21 @@ beforeEach(async () => {
   // and one that dangles towards a .git that does not exist yet.
   await symlink(join(WS, 'repo', '.git'), join(WS, 'j'), 'junction');
   await symlink(join(WS, 'later', '.git'), join(WS, 'dj'), 'junction');
+  // A `.git` that is itself a link to a folder named otherwise: git follows
+  // it, so the path as given is judged too, not only where it lands.
+  await mkdir(join(WS, 'gitdir-real'), { recursive: true });
+  await writeFile(join(WS, 'gitdir-real', 'config'), 'ORIGINAL');
+  await mkdir(join(WS, 'linked'), { recursive: true });
+  await symlink(join(WS, 'gitdir-real'), join(WS, 'linked', '.git'), 'junction');
   await mkdir(join(SKILLS, 'demo', '.git'), { recursive: true });
+  await mkdir(join(SKILLS, 'demo', 'gitdir-real'), { recursive: true });
+  await mkdir(join(SKILLS, 'demo', 'linked'), { recursive: true });
+  await symlink(
+    join(SKILLS, 'demo', 'gitdir-real'),
+    join(SKILLS, 'demo', 'linked', '.git'),
+    'junction',
+  );
+  await symlink(join(WS, 'linked', '.git'), join(WS, 'via'), 'junction');
   await writeFile(join(SKILLS, 'demo', '.git', 'config'), 'ORIGINAL');
   await writeFile(join(SKILLS, 'demo', 'SKILL.md'), '# demo');
 });
@@ -180,11 +194,16 @@ const DIR_CASES: DirCase[] = [
   { name: '".git. ." (trailing dots and spaces)', dir: () => 'repo/.git. .' },
   { name: 'GIT~1 (the 8.3 short name, as text)', dir: () => 'repo/GIT~1' },
   { name: 'backslash separators', dir: () => 'repo\\.git' },
-  { name: '.g<U+200C>it (HFS+ ignorable code point)', dir: () => 'repo/.g‌it' },
+  { name: '.g<U+200C>it (HFS+ ignorable code point)', dir: () => 'repo/.g\u200cit' },
   { name: 'absolute path', dir: () => join(WS, 'repo', '.git') },
   { name: 'a .git created where there is none', dir: () => 'fresh/.git' },
   { name: 'a junction / symlink into a .git', dir: () => 'j' },
   { name: 'a dangling junction / symlink towards a .git', dir: () => 'dj' },
+  {
+    name: 'a .git that is a junction / symlink to a folder named otherwise',
+    dir: () => 'linked/.git',
+  },
+  { name: 'a junction / symlink to a .git that is itself a link', dir: () => 'via' },
 ];
 
 if (WIN) {
@@ -350,6 +369,7 @@ describe('file tools refuse to write in a .git directory @cap:travailler-sur-des
     '.GIT/config',
     '.git./config',
     'GIT~1/config',
+    'linked/.git/config',
     '.git',
   ]) {
     it(`skill_file_write to ${p}: refused, nothing changes`, async () => {
@@ -643,8 +663,8 @@ describe('isGitDirectoryName — the names git treats as its own directory', () 
     'GIT~1',
     '.git:x',
     '.git::$INDEX_ALLOCATION',
-    '.g‌it',
-    '﻿.git',
+    '.g\u200cit',
+    '\ufeff.git',
   ])('%j is .git', (name) => {
     expect(isGitDirectoryName(name)).toBe(true);
   });
