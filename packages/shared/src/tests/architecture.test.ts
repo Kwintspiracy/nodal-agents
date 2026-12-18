@@ -20,6 +20,7 @@ import {
   scanForOwnServerByName,
   scanForEmbeddedDbClientNames,
   scanForGitSpawnOutsideLauncher,
+  EXECUTABLE_SOURCE_EXTENSIONS,
 } from '@nodal-agents/test-kit';
 
 const srcDir = join(fileURLToPath(import.meta.url), '..', '..');
@@ -67,7 +68,7 @@ describe('architecture invariants', () => {
       scanForNodalHomeCopies({
         srcDir: join(repo, root),
         skipDirs: ['tests', '__tests__'],
-        extensions: ['.ts', '.tsx', '.js', '.mjs', '.cjs'],
+        extensions: EXECUTABLE_SOURCE_EXTENSIONS,
         // test-kit cannot depend on shared (shared's tests depend on it):
         // its test clusters avoid the DEFAULT install's ports, said there.
         skipFiles: ['packages/shared/src/nodal-home.ts', 'packages/test-kit/src/real-postgres.ts'],

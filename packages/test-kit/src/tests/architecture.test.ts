@@ -21,6 +21,7 @@ import {
   scanForFsWritesOutsideGuard,
   scanForOwnServerByName,
   scanForEmbeddedDbClientNames,
+  type Violation,
 } from '../index';
 import { mkdtempSourceTree } from '../source-files';
 
@@ -548,5 +549,55 @@ describe('scanForEmbeddedDbClientNames (#1258: the embedded database client is n
       'with-host.ts:1',
     ]);
     expect(v.every((x) => x.rule === 'embedded-db-client-name')).toBe(true);
+  });
+});
+
+describe('the three repository-wide scanners read every kind of source the repository can execute', () => {
+  // Written out here, not read from EXECUTABLE_SOURCE_EXTENSIONS: a kind
+  // dropped from the constant must turn this red, not shrink the test with it.
+  const KINDS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+  const client = 'getPg' + 'Client';
+  const scanners: Array<{
+    name: string;
+    line: string;
+    scan: (o: { srcDir: string }) => Violation[];
+  }> = [
+    {
+      name: 'scanForOwnServerByName',
+      line: 'const u = `http://localhost:${port}/api/health`;\n',
+      scan: scanForOwnServerByName,
+    },
+    {
+      name: 'scanForEmbeddedDbClientNames',
+      line: `const c = pg.${client}('postgres');\n`,
+      scan: scanForEmbeddedDbClientNames,
+    },
+    {
+      name: 'scanForMcpToolPrefixCopies',
+      line: "const p = (s) => s.replace(/[^a-z0-9]+/gi, '_');\n",
+      scan: scanForMcpToolPrefixCopies,
+    },
+  ];
+  const trees: string[] = [];
+  afterAll(() => {
+    for (const tree of trees) rmSync(tree, { recursive: true, force: true });
+  });
+
+  it('one file of each kind, the same line in each: every scanner reports all eight', () => {
+    const read: Record<string, string[]> = {};
+    for (const { name, line, scan } of scanners) {
+      const tree = mkdtempSourceTree('archi-kinds-');
+      trees.push(tree);
+      for (const kind of KINDS) writeFileSync(join(tree, `copy${kind}`), line);
+      read[name] = scan({ srcDir: tree })
+        .map((x) => x.file.split(/[\\/]/).pop() ?? '')
+        .sort();
+    }
+    const all = KINDS.map((kind) => `copy${kind}`).sort();
+    expect(read).toEqual({
+      scanForOwnServerByName: all,
+      scanForEmbeddedDbClientNames: all,
+      scanForMcpToolPrefixCopies: all,
+    });
   });
 });

@@ -64,6 +64,23 @@ function isSkipped(file: string, skipFiles: readonly string[]): boolean {
 const TS_EXTENSIONS = ['.ts', '.tsx'] as const;
 
 /**
+ * Every kind of source file the repository can execute: TypeScript and
+ * JavaScript, in each module flavour. ONE list, for every scanner whose rule
+ * must also see plain JavaScript (scripts, `.mjs` portals): a list per scanner
+ * is how one of them came to read five kinds while another read seven.
+ */
+export const EXECUTABLE_SOURCE_EXTENSIONS = [
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+] as const;
+
+/**
  * The source files under `dir` (git's view: tracked, or new and not ignored,
  * `sourceFilesUnder`) with one of the extensions, outside the directories the
  * scanner chooses not to read (`skip`: tests, never a build output, which git
@@ -365,7 +382,7 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
  */
 export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
   return scanForPattern(
-    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
+    { ...opts, extensions: opts.extensions ?? EXECUTABLE_SOURCE_EXTENSIONS },
     { pattern: /(?:\/\/|@)localhost:\$\{/, rule: 'own-server-by-name' },
   );
 }
@@ -391,7 +408,7 @@ export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
  */
 export function scanForEmbeddedDbClientNames(opts: ScanOptions): Violation[] {
   return scanForPattern(
-    { ...opts, extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'] },
+    { ...opts, extensions: opts.extensions ?? EXECUTABLE_SOURCE_EXTENSIONS },
     { pattern: /getPgClient|createDatabase|dropDatabase/, rule: 'embedded-db-client-name' },
   );
 }
@@ -406,7 +423,7 @@ export function scanForEmbeddedDbClientNames(opts: ScanOptions): Violation[] {
  * approval card, with nothing failing.
  *
  * Three fingerprints, each a regex literal turning characters into `_`, read
- * in `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs`:
+ * in every kind of source the repository can execute (EXECUTABLE_SOURCE_EXTENSIONS):
  *   - a negated alphanumeric class (`a-z0-9`, any case, any flags);
  *   - a non-word class (`\W`, or a negated `\w`);
  *   - a hyphen-only replacement on a line that names an MCP server (`mcp`,
@@ -419,7 +436,7 @@ export function scanForEmbeddedDbClientNames(opts: ScanOptions): Violation[] {
 export function scanForMcpToolPrefixCopies(opts: ScanOptions): Violation[] {
   const scan: ScanOptions = {
     ...opts,
-    extensions: opts.extensions ?? ['.ts', '.tsx', '.js', '.mjs', '.cjs'],
+    extensions: opts.extensions ?? EXECUTABLE_SOURCE_EXTENSIONS,
   };
   const rule = 'mcp-tool-prefix-copy';
   const seen = new Set<string>();
@@ -647,7 +664,7 @@ export function scanForGitSpawnOutsideLauncher(opts: ScanOptions): Violation[] {
     opts.srcDir,
     opts.skipDirs ?? DEFAULT_SKIP,
     [],
-    opts.extensions ?? ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'],
+    opts.extensions ?? EXECUTABLE_SOURCE_EXTENSIONS,
   ).filter((f) => !isSkipped(f, opts.skipFiles ?? []) && !TEST_FILE.test(f));
   const out: Violation[] = [];
   for (const file of files) {
@@ -858,12 +875,9 @@ export function scanForModuleReferences(opts: {
   );
   const out: Violation[] = [];
   for (const srcDir of opts.srcDirs) {
-    const files = collectTsFiles(
-      srcDir,
-      [],
-      [],
-      [...TS_EXTENSIONS, '.mts', '.cts', '.js', '.mjs', '.cjs'],
-    ).filter((f) => !isSkipped(f, opts.allowFiles));
+    const files = collectTsFiles(srcDir, [], [], EXECUTABLE_SOURCE_EXTENSIONS).filter(
+      (f) => !isSkipped(f, opts.allowFiles),
+    );
     for (const file of files) {
       const source = stripComments(readFileSync(file, 'utf-8'));
       for (const m of source.matchAll(pattern)) {
