@@ -1,6 +1,7 @@
 // up-refuses-taken-port.test.ts — the REAL `nodal-agents up`, run until it
 // refuses a port, in a temporary install: what it says, what it refuses, in
-// which order, and that it started nothing.
+// which order, and that once it has exited none of the traces a service start
+// leaves is found (what this cannot see is listed under "Not observed").
 //
 // `up` (`src/index.ts up`, through tsx) runs in a child process with a
 // temporary NODALAI_HOME and a temporary user profile (the per-user instance
@@ -384,7 +385,7 @@ async function whatUpLeft(install: Install, run: UpRun): Promise<UpLeft> {
   }
 }
 
-/** A refusal before any start: nothing of a service anywhere. */
+/** What the case expects after the refusal: none of the traces of a service start. */
 function nothingLeft(install: Install): UpLeft {
   return {
     pgData: [],
@@ -405,7 +406,7 @@ describe.skipIf(V6_ABSENT !== null)(
     READER.kind === 'none' ? ` [processes not read: ${READER.reason}]` : ''
   } @cap:installer-et-demarrer/moteur`,
   () => {
-    it('[::1] of the web port held by another program: `up` refuses it by name, exits 1, and starts nothing', async () => {
+    it('[::1] of the web port held by another program: `up` refuses it by name, exits 1, and leaves none of the traces of a service start', async () => {
       const install = await newInstall('web-held');
       const release = await holdV6(install.ports.web);
       let run: Awaited<ReturnType<typeof runUp>>;
