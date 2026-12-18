@@ -127,8 +127,19 @@ export class MasterKeyError extends Error {
   }
 }
 
-/** The keys a check against the database accepted in this process, by file. */
-const checkedMasterKeys = new Map<string, Buffer>();
+/**
+ * The keys a check against the database accepted in this process, by file.
+ * Kept on `globalThis`, not in this module: a bundler can load this module more
+ * than once in one process (the dashboard's start hook and its server actions
+ * are built apart; a reload during development evaluates it again), and the
+ * check belongs to the process. A module-level map would leave the copy that
+ * saves a secret without the check the other copy made.
+ */
+const checkedMasterKeys: Map<string, Buffer> = ((): Map<string, Buffer> => {
+  const slot = Symbol.for('nodal-agents.secrets.checked-master-keys');
+  const g = globalThis as unknown as Record<symbol, Map<string, Buffer> | undefined>;
+  return (g[slot] ??= new Map<string, Buffer>());
+})();
 
 /**
  * Record that `key`, the one in the file at `path`, was checked against the

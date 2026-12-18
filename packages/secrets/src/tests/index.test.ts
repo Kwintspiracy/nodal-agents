@@ -278,4 +278,18 @@ describe('the master key is created in ONE place, and encrypts only once checked
     _resetMasterKeyCacheForTests({ keepChecked: true });
     expect(codeOf(() => encrypt('sk-test'))).toBe('MASTER_KEY_NOT_CHECKED');
   });
+
+  it('a key checked by one copy of this module is the one every copy in the process encrypts with', async () => {
+    // A bundler can load this module more than once in one process (the
+    // dashboard checks the key in its start hook, and saves a secret from a
+    // server action built apart; a reload during development). The check is
+    // the process's, not one copy's.
+    const onDisk = createMasterKeyFile(join(home, 'secrets.key'));
+    acceptMasterKeyForEncryption(onDisk);
+    vi.resetModules();
+    const other = await import('../index.ts');
+    expect(other.encrypt).not.toBe(encrypt); // a second copy indeed
+    const blob = other.encrypt('sk-test');
+    expect(decrypt(blob, onDisk)).toBe('sk-test');
+  });
 });
