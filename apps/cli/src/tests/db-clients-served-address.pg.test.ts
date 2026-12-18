@@ -19,9 +19,13 @@
 // test checks that this holds before it starts, and fails if it does not: it
 // would then prove nothing.
 //
-// Linux CI only in practice: on CI Windows the embedded Postgres does not
-// start (#1260). There the cases are skipped with that reason in their title,
-// never silently.
+// Skipped on a MEASURED answer, never on a system's name, with the answer in
+// the title: a machine that does not start a real cluster (asked by starting
+// one, `embedded-postgres-available.ts`; CI Windows today, #1260), or that has
+// no IPv6 loopback (asked by listening on ::1, `ipv6LoopbackNotice`, the
+// product's own measure). The probe's cluster is not this case's: the case
+// needs [::1] held BEFORE its first start, on its own folder, so the probe's
+// cluster is stopped at load and only its answer is kept.
 
 import { afterAll, describe, expect, it } from 'vitest';
 import dns from 'node:dns';
@@ -36,26 +40,63 @@ import {
   withPostgresClusterStart,
 } from '@nodal-agents/test-kit';
 import { createClient } from '@nodal-agents/db';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import {
   LEGACY_PG_PASSWORD,
   livePostmasterPid,
   resolvePgCtl,
   startEmbeddedPostgres,
 } from '../lib/postgres.ts';
+import { embeddedPostgres } from './embedded-postgres-available.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-served-'));
 const pgCtl = await resolvePgCtl();
 const PASSWORD = 'nodal-served-address-test-password';
 
-afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+// The probe's cluster answered the question; this case starts its own.
+await embeddedPostgres.handle?.stop();
+
+/** The order `localhost` resolves in, before the case changes it. */
+const ORDER_AT_LOAD = dns.getDefaultResultOrder();
+/** Every port whose [::1] the case held. */
+const portsHeld: number[] = [];
+
+/** The ports of `ports` whose [::1] something still listens on. */
+async function stillHeldOnV6(ports: readonly number[]): Promise<number[]> {
+  const held: number[] = [];
+  for (const port of ports) {
+    const free = await new Promise<boolean>((done) => {
+      const probe = createServer();
+      probe.once('error', () => done(false));
+      probe.listen({ host: '::1', port, ipv6Only: true }, () => probe.close(() => done(true)));
+    });
+    if (!free) held.push(port);
+  }
+  return held;
+}
+
+afterAll(async () => {
+  try {
+    // What the case changed or opened is put back or closed, whatever path
+    // it left by.
+    expect({
+      order: dns.getDefaultResultOrder(),
+      stillHeld: await stillHeldOnV6(portsHeld),
+    }).toEqual({ order: ORDER_AT_LOAD, stillHeld: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(embeddedPostgres.root, { recursive: true, force: true });
+  }
 });
 
-/** The CI where the embedded Postgres does not start (#1260). */
-const SKIP_REASON =
-  process.platform === 'win32'
-    ? ' [SKIPPED on Windows: the embedded Postgres does not start on CI Windows (#1260)]'
-    : '';
+/** Why this machine cannot run the case, as measured here; empty when it can. */
+const SKIP_REASON = await (async (): Promise<string> => {
+  if (!embeddedPostgres.available) {
+    return ` [SKIPPED: this machine did not start a real cluster: ${embeddedPostgres.reason}]`;
+  }
+  const v6 = await ipv6LoopbackNotice();
+  return v6 === null ? '' : ` [SKIPPED: ${v6}]`;
+})();
 
 /**
  * A port free on both loopback addresses, then held on [::1] only by a
@@ -77,14 +118,20 @@ async function holdV6OfAFreePort(): Promise<{
       server.once('error', () => resolve(false));
       server.listen({ host: '::1', port, ipv6Only: true }, () => resolve(true));
     });
-    if (held)
+    if (held) {
+      portsHeld.push(port);
       return {
         port,
         accepted,
         close: () => new Promise<void>((r) => server.close(() => r())),
       };
+    }
   }
-  throw new Error('no port whose [::1] this test could hold, after 20 draws');
+  // This machine was measured to have an IPv6 loopback (SKIP_REASON): twenty
+  // ports that all refuse [::1] is something else, and it is said.
+  throw new Error(
+    'no port whose [::1] this test could hold, after 20 draws, on a machine with an IPv6 loopback',
+  );
 }
 
 /** Start a cluster with `password` through the CLI's function, run `use`, stop it. */
@@ -118,13 +165,17 @@ describe.skipIf(SKIP_REASON !== '')(
   `every client of the install's database connects to 127.0.0.1${SKIP_REASON} @cap:installer-et-demarrer/moteur`,
   () => {
     it('with [::1] of the database port held from before the first start: no connection reaches it, the start succeeds and the role is moved', async () => {
+      // Everything that changes a state of this process or opens something is
+      // done inside the `try`, and put back or closed on every path out.
       const order = dns.getDefaultResultOrder();
-      dns.setDefaultResultOrder('ipv6first');
-      const home = join(root, 'install');
-      mkdirSync(home);
-      const dataDir = join(home, 'pg-data');
-      const held = await holdV6OfAFreePort();
+      let held: Awaited<ReturnType<typeof holdV6OfAFreePort>> | null = null;
       try {
+        dns.setDefaultResultOrder('ipv6first');
+        const home = join(root, 'install');
+        mkdirSync(home);
+        const dataDir = join(home, 'pg-data');
+        held = await holdV6OfAFreePort();
+        const port = held.port;
         // The precondition that makes this test mean something.
         expect(
           (await dns.promises.lookup('localhost')).family,
@@ -137,10 +188,10 @@ describe.skipIf(SKIP_REASON !== '')(
         // listener, not instead of it.
         const outcome = await (async () => {
           try {
-            await startOnce(dataDir, held.port, LEGACY_PG_PASSWORD, async () => undefined);
+            await startOnce(dataDir, port, LEGACY_PG_PASSWORD, async () => undefined);
             return {
               error: null,
-              ...(await startOnce(dataDir, held.port, PASSWORD, async (handle) => {
+              ...(await startOnce(dataDir, port, PASSWORD, async (handle) => {
                 const { db, close } = createClient(handle.url, { max: 1 });
                 try {
                   await db.execute('SELECT 1');
@@ -160,13 +211,13 @@ describe.skipIf(SKIP_REASON !== '')(
         expect({ accepted: held.accepted, ...outcome }).toEqual({
           accepted: [],
           error: null,
-          url: `postgresql://nodalai:${encodeURIComponent(PASSWORD)}@127.0.0.1:${held.port}/nodalai`,
+          url: `postgresql://nodalai:${encodeURIComponent(PASSWORD)}@127.0.0.1:${port}/nodalai`,
           passwordReplaced: true,
         });
         expect(livePostmasterPid(dataDir)).toBeNull();
       } finally {
         dns.setDefaultResultOrder(order);
-        await held.close();
+        await held?.close();
       }
     }, 300_000);
   },

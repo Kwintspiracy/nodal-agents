@@ -1,9 +1,14 @@
 // embedded-postgres-available.ts — can this machine start a real cluster?
 //
-// Asked once, at module load, by actually doing it: a temp data directory, a
-// free port, our own logging settings, and a stop. The cluster it starts is
-// then HANDED to the test file, so the probe costs nothing extra — it is the
-// same start the first case would have made.
+// Asked once per test file, at module load, by actually doing it: a temp data
+// directory, a free port, our own logging settings, and a stop. The cluster it
+// starts is then HANDED to the test file, so the probe costs nothing extra
+// when a case can use it — it is the same start the first case would have
+// made. A file whose case must start its own cluster (a precondition set
+// before the first start) stops this one and keeps only the answer.
+//
+// The skip it announces names no case: each file says, in its own titles and
+// lines, what it skips and what still proves it.
 //
 // ## Why a test would ever be allowed to skip
 //
@@ -60,7 +65,7 @@ async function probe(): Promise<EmbeddedPostgresProbe> {
     // SOUS LE VERROU DE LA MACHINE (issue #130) : `pnpm test` fait tourner un
     // vitest par paquet, et trois d'entre eux démarrent de vrais clusters. Le
     // `fileParallelism: false` de ce paquet ne voit pas les autres processus.
-    const handle = await withPostgresClusterStart('cli/postgres-logging', async () => {
+    const handle = await withPostgresClusterStart('cli/embedded-postgres-available', async () => {
       const port = await findFreePort('postgres', 25460);
       const started = await startEmbeddedPostgres(dataDir, port, 'nodalai-test', logDir);
       // Inscrit : ce cluster vit jusqu'à l'`afterAll` du fichier, donc bien
@@ -88,10 +93,8 @@ export const embeddedPostgres: EmbeddedPostgresProbe = await probe();
 
 if (!embeddedPostgres.available) {
   console.warn(
-    `\n[tests] SKIPPING the real-cluster logging cases: ${embeddedPostgres.reason}\n` +
-      '        The logging SETTINGS are still proven, unconditionally, by\n' +
-      '        pg-logging.test.ts. What is skipped is only what needs a cluster\n' +
-      '        this machine will not start. See this file for why.\n',
+    `\n[tests] SKIPPING the cases that need a real cluster: ${embeddedPostgres.reason}\n` +
+      '        See apps/cli/src/tests/embedded-postgres-available.ts for why.\n',
   );
   rmSync(root, { recursive: true, force: true });
 }
