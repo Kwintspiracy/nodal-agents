@@ -7,29 +7,34 @@
 //     in `up`;
 //   · `pg_ctl`: the cluster started by `pg_ctl start -w`, hidden and not
 //     detached, stopped by `pg_ctl stop -m fast` on the signals named in the
-//     fifth argument (comma-separated).
+//     fifth argument (comma-separated);
+//   · `pg_ctl_a3`: the same, in the form of experiment a3: the installation's
+//     `bin` as the working folder, `-p` a constant, PGDATA in the environment,
+//     no `-l`, pg_ctl's output a file this launcher opens (`postgres.log` in
+//     the log folder). That output is an inherited descriptor, so libuv does
+//     not give pg_ctl a hidden console of its own: it shares this launcher's.
 //
 // It writes `READY <its pid> <postmaster pid>` to the status file once the
 // cluster answers, then waits to be signalled, closed or killed.
 //
-//   node --import tsx pg-foreground-launcher.fixture.ts <today|pg_ctl> <dataDir> <port> <logDir> <signals> <statusFile>
+//   node --import tsx pg-foreground-launcher.fixture.ts <today|pg_ctl|pg_ctl_a3> <dataDir> <port> <logDir> <signals> <statusFile>
 
 import { spawn, spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, openSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { importEmbeddedPostgresBinaries } from '../../lib/embedded-postgres-module.ts';
 import { readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
 
 const [mode, dataDir, port, logDir, signals, statusFile] = process.argv.slice(2);
 if (
-  (mode !== 'today' && mode !== 'pg_ctl') ||
+  (mode !== 'today' && mode !== 'pg_ctl' && mode !== 'pg_ctl_a3') ||
   dataDir === undefined ||
   port === undefined ||
   logDir === undefined ||
   signals === undefined ||
   statusFile === undefined
 ) {
-  console.error('usage: <today|pg_ctl> <dataDir> <port> <logDir> <signals> <statusFile>');
+  console.error('usage: <today|pg_ctl|pg_ctl_a3> <dataDir> <port> <logDir> <signals> <statusFile>');
   process.exit(2);
 }
 
@@ -76,6 +81,31 @@ if (mode === 'today') {
   const pgCtl = (await importEmbeddedPostgresBinaries())?.pg_ctl;
   if (typeof pgCtl !== 'string') throw new Error('pg_ctl is not in the package');
   const code = await new Promise<number | null>((resolve) => {
+    if (mode === 'pg_ctl_a3') {
+      const fd = openSync(join(logDir, 'postgres.log'), 'a');
+      const c = spawn(
+        pgCtl,
+        [
+          'start',
+          '-p',
+          process.platform === 'win32' ? '.\\postgres' : './postgres',
+          '-o',
+          `-p ${port}`,
+          '-w',
+          '-t',
+          '60',
+        ],
+        {
+          cwd: dirname(pgCtl),
+          env: { ...process.env, PGDATA: dataDir },
+          windowsHide: true,
+          stdio: ['ignore', fd, fd],
+        },
+      );
+      closeSync(fd);
+      c.on('exit', (exit) => resolve(exit));
+      return;
+    }
     const c = spawn(
       pgCtl,
       [

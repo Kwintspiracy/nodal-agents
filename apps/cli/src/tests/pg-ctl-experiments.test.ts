@@ -511,7 +511,7 @@ if ('${event}' -eq 'ctrl-c') {
 
 interface Form {
   name: string;
-  mode: 'today' | 'pg_ctl';
+  mode: 'today' | 'pg_ctl' | 'pg_ctl_a3';
   signals: string;
 }
 const TODAY: Form = { name: 'today', mode: 'today', signals: '' };
@@ -533,7 +533,7 @@ async function foreground(form: Form, event: Event, b: Bins): Promise<string> {
   mkdirSync(logDir, { recursive: true });
   const status = join(base, 'status.txt');
   writeFileSync(status, '');
-  if (form.mode === 'pg_ctl') {
+  if (form.mode !== 'today') {
     const failed = await initCluster(b.initdb, data);
     if (failed !== null) return `${form.name} / ${event}: ${failed}`;
   }
@@ -959,6 +959,32 @@ describe.runIf(want('a3') && !ROOT)(
         say(line);
         expect(line).toContain(failure);
       }, 300_000);
+    }
+
+    // The terminal events, with pg_ctl started in the a3 form from a launcher
+    // in a terminal: with no handler at all (a `--detach` start leaves the
+    // cluster behind in that terminal's console), and with every handler of
+    // condition (i). On Windows pg_ctl shares the launcher's console here
+    // (see the head of a3): what the console's events then do to the
+    // postmaster is the measurement.
+    const A3_NONE: Form = { name: 'pg_ctl a3 form, no handler', mode: 'pg_ctl_a3', signals: '' };
+    const A3_ALL: Form = {
+      name: 'pg_ctl a3 form, handlers SIGINT, SIGTERM, SIGHUP, SIGBREAK',
+      mode: 'pg_ctl_a3',
+      signals: 'SIGINT,SIGTERM,SIGHUP,SIGBREAK',
+    };
+    const TERMINAL: Array<[Form, Event]> = [
+      [A3_NONE, 'ctrl-c'],
+      [A3_NONE, 'close'],
+      [A3_ALL, 'ctrl-c'],
+      [A3_ALL, 'close'],
+    ];
+    for (const [form, event] of TERMINAL) {
+      it(`${form.name} / ${event}`, async () => {
+        const line = await foreground(form, event, await binaries());
+        say(`a3 terminal: ${line}`);
+        expect(line).toContain(event);
+      }, 600_000);
     }
 
     it.runIf(WIN)(
