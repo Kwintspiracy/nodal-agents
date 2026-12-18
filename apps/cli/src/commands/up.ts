@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import {
   readConfig,
   writeConfig,
+  mintMissingSecrets,
   ensureConfigDir,
   CONFIG_DIR,
   CONFIG_FILE,
@@ -297,9 +298,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       ports: { web: 3000, runner: 3001, postgres: 25432 },
       workerSecret: randomBytes(32).toString('hex'),
       serverActionsKey: randomBytes(32).toString('base64'),
-      // M-4: authSecret is minted here (distinct from workerSecret) rather
-      // than left for readConfig()'s auto-mint, because this in-memory
-      // `config` is used directly below without a re-read.
+      // M-4: distinct from workerSecret.
       authSecret: randomBytes(32).toString('base64'),
       // loopback derives auth: local-trust (no login/signup). Leave `auth`
       // unset so resolveAuthMode falls back to the loopback → local-trust map.
@@ -307,6 +306,15 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     };
     writeConfig(defaultConfig);
     config = defaultConfig;
+  } else {
+    // The secrets a config made by an older version lacks (serverActionsKey,
+    // authSecret), added here, under the start lock, before env.ts hands them
+    // to the services. readConfig only reads.
+    const completed = mintMissingSecrets(config);
+    if (completed !== null) {
+      writeConfig(completed);
+      config = completed;
+    }
   }
 
   // Fail fast on a dangerous config combination (local-trust + LAN bind =

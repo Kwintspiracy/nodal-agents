@@ -53,7 +53,8 @@ export const NodalConfigSchema = z.object({
    * the next time the user clicks a server-action button.
    *
    * Optional in the schema for back-compat with pre-existing config.json
-   * files; `readConfig` auto-mints + persists when absent.
+   * files; `nodal-agents up` adds it when absent, under its start lock
+   * (`mintMissingSecrets`, apps/cli/src/lib/config.ts).
    */
   serverActionsKey: z.string().length(44).optional(),
   /**
@@ -63,7 +64,8 @@ export const NodalConfigSchema = z.object({
    * leak of it must not also let an attacker forge a signed session cookie.
    *
    * Optional in the schema for back-compat with pre-existing config.json
-   * files; `readConfig` auto-mints + persists when absent. On an existing
+   * files; `nodal-agents up` adds it when absent, under its start lock
+   * (`mintMissingSecrets`, apps/cli/src/lib/config.ts). On an existing
    * install this invalidates any active better-auth sessions ONCE (users
    * re-login) — an acceptable one-time cost for closing the amplification.
    */

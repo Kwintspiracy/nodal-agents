@@ -5,7 +5,13 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { ConfigSchema, readConfig, writeConfig, type Config } from '../lib/config.ts';
+import {
+  ConfigSchema,
+  mintMissingSecrets,
+  readConfig,
+  writeConfig,
+  type Config,
+} from '../lib/config.ts';
 
 // ── Sample valid config ───────────────────────────────────────────────────────
 
@@ -150,9 +156,9 @@ describe('config file I/O', () => {
   });
 });
 
-// ── serverActionsKey auto-migration ───────────────────────────────────────────
+// ── readConfig reads; the missing secrets are minted by `up` ─────────────────
 
-describe('readConfig — serverActionsKey auto-mint', () => {
+describe('readConfig reads, and writes nothing', () => {
   let tmpDir: string;
   let configFile: string;
 
@@ -165,93 +171,85 @@ describe('readConfig — serverActionsKey auto-mint', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('mints a fresh serverActionsKey when absent from config and persists it', () => {
-    // Write a config WITHOUT serverActionsKey (simulates pre-existing install).
-    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+  it('a config made by an older version, without serverActionsKey and authSecret: read as it is, the file untouched', () => {
+    const bytes = JSON.stringify(VALID_CONFIG, null, 2);
+    writeFileSync(configFile, bytes, 'utf-8');
 
     const result = readConfig(configFile);
-    expect(result).not.toBeNull();
-    // Auto-mint must produce a 44-char base64 string (= 32 raw bytes).
-    expect(result!.serverActionsKey).toBeDefined();
-    expect(result!.serverActionsKey!).toHaveLength(44);
-    // Round-trip: base64 → 32 bytes.
-    expect(Buffer.from(result!.serverActionsKey!, 'base64')).toHaveLength(32);
 
-    // The mint MUST be persisted so the next dev-server restart sees the same key.
-    const onDisk = JSON.parse(readFileSync(configFile, 'utf-8')) as Record<string, unknown>;
-    expect(onDisk['serverActionsKey']).toBe(result!.serverActionsKey);
+    expect(result).toEqual(ConfigSchema.parse(VALID_CONFIG));
+    expect(result!.serverActionsKey).toBeUndefined();
+    expect(result!.authSecret).toBeUndefined();
+    expect(readFileSync(configFile, 'utf-8')).toBe(bytes);
   });
 
-  it('preserves an existing serverActionsKey across reads (stable across restarts)', () => {
-    const stableKey = Buffer.alloc(32, 0x42).toString('base64'); // deterministic 44-char base64
-    const cfgWithKey: Config = { ...VALID_CONFIG, serverActionsKey: stableKey };
-    writeFileSync(configFile, JSON.stringify(cfgWithKey, null, 2), 'utf-8');
+  it('keeps the secrets the file holds, read after read', () => {
+    const serverActionsKey = Buffer.alloc(32, 0x42).toString('base64');
+    const authSecret = Buffer.alloc(32, 0x24).toString('base64');
+    writeFileSync(
+      configFile,
+      JSON.stringify({ ...VALID_CONFIG, serverActionsKey, authSecret }, null, 2),
+      'utf-8',
+    );
 
-    const first = readConfig(configFile);
-    const second = readConfig(configFile);
-
-    expect(first?.serverActionsKey).toBe(stableKey);
-    expect(second?.serverActionsKey).toBe(stableKey);
-    // No rewrite needed when key already present — file mtime stays unchanged
-    // would be a stronger assertion, but mtimes are flaky cross-OS. The
-    // round-trip equality above is the load-bearing assertion.
+    for (const read of [readConfig(configFile), readConfig(configFile)]) {
+      expect(read?.serverActionsKey).toBe(serverActionsKey);
+      expect(read?.authSecret).toBe(authSecret);
+    }
   });
 
-  it('writeConfig + readConfig round-trips serverActionsKey', () => {
-    const key = Buffer.alloc(32, 0x99).toString('base64');
-    const cfg: Config = { ...VALID_CONFIG, serverActionsKey: key };
+  it('writeConfig + readConfig round-trips both secrets', () => {
+    const cfg: Config = {
+      ...VALID_CONFIG,
+      serverActionsKey: Buffer.alloc(32, 0x99).toString('base64'),
+      authSecret: Buffer.alloc(32, 0x11).toString('base64'),
+    };
     writeConfig(cfg, configFile);
-
-    const parsed = readConfig(configFile);
-    expect(parsed?.serverActionsKey).toBe(key);
+    expect(readConfig(configFile)).toEqual(ConfigSchema.parse(cfg));
   });
 });
 
-// ── authSecret auto-migration (M-4) ───────────────────────────────────────────
+describe('mintMissingSecrets', () => {
+  const isSecret = (v: string | undefined) =>
+    v !== undefined && v.length === 44 && Buffer.from(v, 'base64').length === 32;
 
-describe('readConfig — authSecret auto-mint (M-4)', () => {
-  let tmpDir: string;
-  let configFile: string;
-
-  beforeEach(() => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-config-test-'));
-    configFile = join(tmpDir, 'config.json');
+  it('adds both to a config without either, and changes nothing else', () => {
+    const out = mintMissingSecrets(VALID_CONFIG)!;
+    expect(isSecret(out.serverActionsKey)).toBe(true);
+    expect(isSecret(out.authSecret)).toBe(true);
+    // M-4: the auth secret is its own, never the worker secret.
+    expect(out.authSecret).not.toBe(out.workerSecret);
+    expect(out.authSecret).not.toBe(out.serverActionsKey);
+    const { serverActionsKey: _k, authSecret: _a, ...rest } = out;
+    expect(rest).toEqual(VALID_CONFIG);
   });
 
-  afterEach(() => {
-    rmSync(tmpDir, { recursive: true, force: true });
+  it('adds only the one that is missing', () => {
+    const authSecret = Buffer.alloc(32, 0x24).toString('base64');
+    const out = mintMissingSecrets({ ...VALID_CONFIG, authSecret })!;
+    expect(out.authSecret).toBe(authSecret);
+    expect(isSecret(out.serverActionsKey)).toBe(true);
+
+    const serverActionsKey = Buffer.alloc(32, 0x42).toString('base64');
+    const out2 = mintMissingSecrets({ ...VALID_CONFIG, serverActionsKey })!;
+    expect(out2.serverActionsKey).toBe(serverActionsKey);
+    expect(isSecret(out2.authSecret)).toBe(true);
   });
 
-  it('mints a fresh authSecret when absent from config and persists it', () => {
-    // Write a config WITHOUT authSecret (simulates a pre-M-4 install, where
-    // AUTH_SECRET was derived from workerSecret instead).
-    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
-
-    const result = readConfig(configFile);
-    expect(result).not.toBeNull();
-    expect(result!.authSecret).toBeDefined();
-    expect(result!.authSecret!).toHaveLength(44);
-    expect(Buffer.from(result!.authSecret!, 'base64')).toHaveLength(32);
-
-    // Distinct from workerSecret — the whole point of M-4.
-    expect(result!.authSecret).not.toBe(result!.workerSecret);
-
-    // Persisted so the next boot sees the same key (no session churn on
-    // every restart).
-    const onDisk = JSON.parse(readFileSync(configFile, 'utf-8')) as Record<string, unknown>;
-    expect(onDisk['authSecret']).toBe(result!.authSecret);
+  it('null when both are there: nothing to write', () => {
+    expect(
+      mintMissingSecrets({
+        ...VALID_CONFIG,
+        serverActionsKey: Buffer.alloc(32, 0x42).toString('base64'),
+        authSecret: Buffer.alloc(32, 0x24).toString('base64'),
+      }),
+    ).toBeNull();
   });
 
-  it('preserves an existing authSecret across reads (stable across restarts)', () => {
-    const stableKey = Buffer.alloc(32, 0x24).toString('base64');
-    const cfgWithKey: Config = { ...VALID_CONFIG, authSecret: stableKey };
-    writeFileSync(configFile, JSON.stringify(cfgWithKey, null, 2), 'utf-8');
-
-    const first = readConfig(configFile);
-    const second = readConfig(configFile);
-
-    expect(first?.authSecret).toBe(stableKey);
-    expect(second?.authSecret).toBe(stableKey);
+  it('two configs get different secrets', () => {
+    expect(mintMissingSecrets(VALID_CONFIG)!.authSecret).not.toBe(
+      mintMissingSecrets(VALID_CONFIG)!.authSecret,
+    );
   });
 });
 
