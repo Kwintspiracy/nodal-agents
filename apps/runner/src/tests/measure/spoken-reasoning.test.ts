@@ -886,3 +886,52 @@ describe('the sheet variant of a measure (#995)', () => {
     expect(bodies).toEqual([]);
   });
 });
+
+// A latency tool must not count its own set-up: the first turn it plays used to
+// carry the seconds the turn engine takes to load (it was imported at the first
+// turn, after the clock started, with the transaction already open). The ORDER is
+// what is asserted, not a duration: the engine is loaded before the transaction
+// opens, hence before the clock of the turn starts.
+describe('the turn engine is loaded before the first turn is timed', () => {
+  it('the engine module is loaded once, before the first transaction opens', async () => {
+    const { entityId, agentId } = await seedJob(db, { model: MODEL, role: 'orchestrator' });
+    const events: string[] = [];
+    vi.resetModules();
+    vi.doMock('../../chat/run-chat-turn.ts', async (importOriginal) => {
+      events.push('engine-loading');
+      // A slow load: whoever awaits it after starting a clock pays for it.
+      await new Promise((r) => setTimeout(r, 200));
+      const actual = await importOriginal<typeof import('../../chat/run-chat-turn.ts')>();
+      events.push('engine-loaded');
+      return actual;
+    });
+    try {
+      const fresh = await import('../../measure/spoken-reasoning.ts');
+      const spied = {
+        transaction: (...args: Parameters<typeof db.transaction>) => {
+          events.push('transaction-open');
+          return db.transaction(...args);
+        },
+      } as unknown as AnyDrizzleDb;
+      scriptedProvider();
+      for (const run of [1, 2]) {
+        await fresh.playMeasuredTurn(spied, {
+          entityId,
+          agentId,
+          effort: 'low',
+          request: REQUESTS[2]!,
+          run,
+        });
+      }
+      expect(events).toEqual([
+        'engine-loading',
+        'engine-loaded',
+        'transaction-open',
+        'transaction-open',
+      ]);
+    } finally {
+      vi.doUnmock('../../chat/run-chat-turn.ts');
+      vi.resetModules();
+    }
+  });
+});

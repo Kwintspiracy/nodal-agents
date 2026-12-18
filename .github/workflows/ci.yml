@@ -633,10 +633,14 @@ jobs:
           const s = m.getPlatformSupport(); console.log(JSON.stringify(s));
           if (s.isolationTier !== 'base-container') { console.error('expected base-container, got ' + s.isolationTier); process.exit(1); }"
 
+      # `pnpm exec`, jamais `npx`, pour un outil du dépôt : le 17/12/2026 ce job
+      # est devenu rouge (`Cannot find module '...\vitest\vitest.mjs'`, le parent
+      # du dépôt) parce que npm 11.21.3 lance mal les lanceurs `.CMD` de pnpm sous
+      # Windows ; npm 11.20.0 les lançait bien.
       - name: Sandbox suites
         timeout-minutes: 10
         run: >-
-          npx vitest run
+          pnpm exec vitest run
           packages/sandbox
           packages/tools/src/tests/sandbox-confinement-windows.test.ts
           packages/tools/src/tests/sandbox-engine.test.ts
