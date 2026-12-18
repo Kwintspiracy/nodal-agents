@@ -27,7 +27,6 @@ import {
   appSettings,
 } from '../schema/index.ts';
 import {
-  acceptMasterKeyFromDatabase,
   assertMasterKeyRestorable,
   describeUnreadableSecrets,
 } from '../queries/master-key-guard.ts';
@@ -364,23 +363,6 @@ describe('assertMasterKeyRestorable: the stored secrets decide whether a key bel
     await expect(assertMasterKeyRestorable(checkDb, { keyPath: path })).rejects.toThrow(
       `The master key file ${path} is not the key this database was encrypted with`,
     );
-  });
-
-  it('the start check is the only creator: a program that only checks never creates a key', async () => {
-    await reset();
-    const absent = keyFile(null);
-    await expect(acceptMasterKeyFromDatabase(checkDb, { keyPath: absent })).rejects.toMatchObject({
-      code: 'MASTER_KEY_ABSENT',
-    });
-    expect(readMasterKeyFile(absent)).toBeNull();
-
-    await seedTwoKeys();
-    const path = keyFile(keyB);
-    const report = await acceptMasterKeyFromDatabase(checkDb, { keyPath: path });
-    expect(report.unreadable).toEqual([{ what: 'a stored OAuth credential', count: 2 }]);
-    await expect(
-      acceptMasterKeyFromDatabase(checkDb, { keyPath: keyFile(Buffer.alloc(32, 0xc3)) }),
-    ).rejects.toThrow(/is not the key this database was encrypted with/);
   });
 
   it('a key file that exists but is malformed is refused as such, never as "missing"', async () => {

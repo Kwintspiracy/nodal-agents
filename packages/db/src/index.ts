@@ -15,7 +15,6 @@ export {
 } from './queries/credentials.ts';
 export type { DecryptedCredential, OauthPayload, Db } from './queries/credentials.ts';
 export {
-  acceptMasterKeyFromDatabase,
   assertMasterKeyRestorable,
   describeUnreadableSecrets,
 } from './queries/master-key-guard.ts';

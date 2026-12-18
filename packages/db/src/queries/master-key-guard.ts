@@ -11,9 +11,10 @@
 //
 // Called where the key starts being used: by the runner at boot, before its
 // migrations encrypt anything (apps/runner/src/bootstrap/secrets-at-boot.ts),
-// by the dashboard when it starts (apps/web/src/instrumentation-node.ts), and
-// by `up` before it spawns either of them, to say the error early. One
-// function, three places.
+// by the dashboard when it starts (apps/web/src/instrumentation-node.ts), by
+// `up` before it spawns either of them, to say the error early, and by the
+// bench before it writes into its campaign instance. One function, four
+// places.
 
 import { credentials } from '../schema/credentials.ts';
 import { entityLlmKeys } from '../schema/llm_keys.ts';
@@ -28,7 +29,6 @@ import {
   decryptsWith,
   isEncrypted,
   masterKeyPath,
-  masterKeyAbsentError,
   readMasterKeyFile,
 } from '@nodal-agents/secrets';
 import type { AnyDrizzleDb } from '../client.ts';
@@ -154,9 +154,10 @@ function judge(keyPath: string, key: Buffer, values: readonly EncryptedValue[]):
 
 /**
  * The master key file and the database must belong together. Called by `up`
- * before it spawns anything, and by the runner and the dashboard when they
- * start, before anything encrypts (see the head of this file); a refusal stops
- * each of them. The ONLY place a key file is created.
+ * before it spawns anything, by the runner and the dashboard when they start,
+ * before anything encrypts, and by the bench before it writes into its
+ * campaign instance (see the head of this file); a refusal stops each of them.
+ * The ONLY place a key file is created.
  *
  *   - No key file: refused when the database holds an encrypted value
  *     (a new key would leave them unreadable, I-6); otherwise the key is
@@ -190,26 +191,6 @@ export async function assertMasterKeyRestorable(
   }
   const report = judge(keyPath, key, values);
   acceptMasterKeyForEncryption(key, keyPath);
-  return report;
-}
-
-/**
- * The same judgement, for a program that writes into an install it did not
- * start (the bench, into its campaign instance): it never creates a key, since
- * the key belongs to the install. Accepts
- * the key on disk for encryption in this process when the start would, and
- * returns the same report; throws `MasterKeyError` `MASTER_KEY_ABSENT` when
- * there is no key file, and the start's refusals otherwise.
- */
-export async function acceptMasterKeyFromDatabase(
-  db: AnyDrizzleDb,
-  options: AssertMasterKeyRestorableOptions = {},
-): Promise<MasterKeyReport> {
-  const keyPath = options.keyPath ?? masterKeyPath();
-  const { onDisk, values } = await inspect(db, keyPath);
-  if (onDisk === null) throw masterKeyAbsentError(keyPath);
-  const report = judge(keyPath, onDisk, values);
-  acceptMasterKeyForEncryption(onDisk, keyPath);
   return report;
 }
 
