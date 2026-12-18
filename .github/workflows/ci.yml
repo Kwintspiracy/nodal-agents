@@ -648,4 +648,5 @@ jobs:
           packages/tools/src/tests/sandbox-weakness-confined-windows.test.ts
           apps/runner/src/tests/verification/sandbox-three-paths.test.ts
           apps/runner/src/tests/sandbox/nodal-port-from-sandbox.test.ts
+          apps/runner/src/tests/sandbox/runtime-block-sandbox-limits-windows.test.ts
           apps/web/src/lib/__tests__/project-git-sandboxed.test.ts

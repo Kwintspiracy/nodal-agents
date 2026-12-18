@@ -764,7 +764,11 @@ export async function runCliRuntimeJob(args: {
       db,
       buildCliRuntimeJobContext({
         origin: job.channel ?? 'unknown',
-        deployment: await getDeploymentContext(db, job.entityId ?? undefined),
+        deployment: await getDeploymentContext(
+          db,
+          job.entityId ?? undefined,
+          jobProcessScope(jobId).sandbox,
+        ),
         task: job.task,
         telegramChat,
         workspaceGit,

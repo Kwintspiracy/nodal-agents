@@ -7,14 +7,31 @@
 // House rule: assert REAL returned values, not call counts.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { getDeploymentContext } from '../../job/deployment.ts';
+import { getDeploymentContext as deploymentOf } from '../../job/deployment.ts';
+import { createSandbox, type Sandbox, type SandboxStatus } from '@nodal-agents/sandbox';
+
+/** A sandbox whose probe gives `status`, never a real one. */
+function sandboxGiving(status: SandboxStatus): Sandbox {
+  return createSandbox(
+    {
+      probe: () => Promise.resolve(status),
+      openContainer: () => Promise.reject(new Error('not used')),
+    },
+    { log: () => undefined },
+  );
+}
+const NO_SANDBOX = createSandbox(null, { platform: 'aix', log: () => undefined });
+const getDeploymentContext = (
+  db: Parameters<typeof deploymentOf>[0],
+  entityId?: string,
+): ReturnType<typeof deploymentOf> => deploymentOf(db, entityId, NO_SANDBOX);
 
 // Fake DB that returns a fixed install_notes value. `where()` needs to
 // support BOTH call shapes used by getDeploymentContext: entity_settings
 // reads chain `.limit(n)`, the entities-timezone read chains `.catch(fn)`
 // directly on the (unresolved) query — so `where()` returns a real Promise
 // (thenable/catchable) with a `.limit` method attached to it.
-function makeFakeDb(installNotes = ''): Parameters<typeof getDeploymentContext>[0] {
+function makeFakeDb(installNotes = ''): Parameters<typeof deploymentOf>[0] {
   return {
     select: () => {
       // `where()` doit supporter les DEUX formes d'appel de
@@ -45,7 +62,7 @@ function makeFakeDb(installNotes = ''): Parameters<typeof getDeploymentContext>[
         onConflictDoUpdate: () => Promise.resolve(),
       }),
     }),
-  } as unknown as Parameters<typeof getDeploymentContext>[0];
+  } as unknown as Parameters<typeof deploymentOf>[0];
 }
 
 const originalEnv = { ...process.env };
@@ -167,5 +184,36 @@ describe('getDeploymentContext', () => {
     process.env['BIND'] = '127.0.0.1';
     const ctx = await getDeploymentContext(makeFakeDb());
     expect(ctx.lanAddresses).toBeUndefined();
+  });
+});
+
+describe('getDeploymentContext — the sandbox limits, read from the status the shell engine uses (#1243)', () => {
+  it('available: the CODES of its limits, in order, never their detail', async () => {
+    const ctx = await deploymentOf(
+      makeFakeDb(),
+      undefined,
+      sandboxGiving({
+        state: 'available',
+        backend: 'fake',
+        limits: [
+          'SANDBOX_NETWORK_LOCAL_OPEN: detail',
+          'SANDBOX_NETWORK_SERVER_SAME_JOB: a connection from this machine got ETIMEDOUT',
+        ],
+      }),
+    );
+    expect(ctx.sandboxLimits).toEqual([
+      'SANDBOX_NETWORK_LOCAL_OPEN',
+      'SANDBOX_NETWORK_SERVER_SAME_JOB',
+    ]);
+  });
+
+  it('available with no limit, or unavailable: no sandbox limit in the context', async () => {
+    for (const sandbox of [
+      sandboxGiving({ state: 'available', backend: 'fake' }),
+      sandboxGiving({ state: 'unavailable', code: 'SANDBOX_PROXY_UNREACHABLE', reason: 'x' }),
+      NO_SANDBOX,
+    ]) {
+      expect((await deploymentOf(makeFakeDb(), undefined, sandbox)).sandboxLimits).toBeUndefined();
+    }
   });
 });

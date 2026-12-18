@@ -194,19 +194,65 @@ describe('buildRuntimeBlock — tunnel regression', () => {
 
   // #1243: the sandbox's network form, as the engine applies it. The old
   // sentence ("local services over HTTP/HTTPS only, through the sandbox proxy
-  // … Nodal's own ports are refused") described a form that is gone.
-  it('says what a confined command reaches: this machine directly, the internet through the proxy, a server for its own job', () => {
-    const d: DeploymentContext = {
-      os: 'Windows',
-      networkMode: 'loopback',
-      authMode: 'local-trust',
-    };
-    for (const block of [buildRuntimeBlock(d), buildRuntimeBlock(d, undefined, undefined, false)]) {
-      expect(block).toContain(
-        "When Nodal's sandbox confines a command (its result says `sandbox.confined: true`), local services stay reachable directly, over any protocol; the internet only through the proxy in `HTTPS_PROXY`, and a client that ignores it must be given it (for example Windows PowerShell 5.1: `-Proxy $env:HTTPS_PROXY`); a server it starts is reached only by later commands of the same job.",
-      );
+  // … Nodal's own ports are refused") described a form that is gone. What a
+  // server started in a container allows depends on the machine: the probe
+  // measures it, and the block says the clause only where the limit was
+  // measured (`sandboxLimits`, filled by the runner from `sandbox.status()`).
+  const FORM =
+    "When Nodal's sandbox confines a command (its result says `sandbox.confined: true`), local services stay reachable directly, over any protocol; the internet only through the proxy in `HTTPS_PROXY`, and a client that ignores it must be given it (for example Windows PowerShell 5.1: `-Proxy $env:HTTPS_PROXY`)";
+  const SERVER_CLAUSE =
+    "; a server it starts is reached only by later commands of the same job, not from the user's browser";
+  const windows: DeploymentContext = {
+    os: 'Windows',
+    networkMode: 'loopback',
+    authMode: 'local-trust',
+  };
+  const both = (d: DeploymentContext): string[] => [
+    buildRuntimeBlock(d),
+    buildRuntimeBlock(d, undefined, undefined, false),
+  ];
+
+  it('says what a confined command reaches: this machine directly, the internet through the proxy', () => {
+    for (const block of both(windows)) {
+      expect(block).toContain(`${FORM}.`);
       expect(block).not.toContain('raw-TCP client');
       expect(block).not.toContain("Nodal's own ports are refused");
+    }
+  });
+
+  it('the server clause is said only where the probe measured the limit SANDBOX_NETWORK_SERVER_SAME_JOB', () => {
+    const measured: DeploymentContext = {
+      ...windows,
+      sandboxLimits: ['SANDBOX_NETWORK_LOCAL_OPEN', 'SANDBOX_NETWORK_SERVER_SAME_JOB'],
+    };
+    for (const block of both(measured)) expect(block).toContain(`${FORM}${SERVER_CLAUSE}.`);
+    // Measured open (no limit), not measured, or no sandbox: nothing is said.
+    for (const d of [
+      { ...windows, sandboxLimits: ['SANDBOX_NETWORK_LOCAL_OPEN'] },
+      { ...windows, sandboxLimits: ['SANDBOX_NETWORK_SERVER_UNVERIFIED'] },
+      { ...windows, sandboxLimits: [] },
+      windows,
+    ]) {
+      for (const block of both(d)) {
+        expect(block).toContain(`${FORM}.`);
+        expect(block).not.toContain('a server it starts');
+      }
+    }
+  });
+
+  it('a limit the block does not know never enters it, nor does a weakness meant for the owner', () => {
+    const d: DeploymentContext = {
+      ...windows,
+      sandboxLimits: [
+        'SANDBOX_SOMETHING_NEW',
+        'SANDBOX_EGRESS_OPEN',
+        'SANDBOX_NODAL_SECRETS_READABLE',
+        'SANDBOX_DATABASE_PASSWORD_KNOWN',
+      ],
+    };
+    for (const block of both(d)) {
+      expect(block).toContain(`${FORM}.`);
+      expect(block).not.toMatch(/SANDBOX_|SOMETHING_NEW|secret|password/i);
     }
   });
 
