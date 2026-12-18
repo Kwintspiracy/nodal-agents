@@ -229,8 +229,9 @@ jobs:
   # dans ce job, qui le déclare (`NODAL_CONSOLE_PROBE=1`), jamais sur un poste.
   console-windows:
     runs-on: windows-2025-vs2026
-    # Installation 10 + la mesure 5 + 5 de mise en place.
-    timeout-minutes: 20
+    # Installation 10 + la mesure 12 (trois cas bornés à 3 min chacun, plus
+    # le démarrage de vitest) + 5 de mise en place.
+    timeout-minutes: 27
     steps:
       - uses: actions/checkout@v5
 
@@ -246,7 +247,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Consoles and windows of a detached start
-        timeout-minutes: 5
+        timeout-minutes: 12
         env:
           NODAL_CONSOLE_PROBE: '1'
         working-directory: apps/cli

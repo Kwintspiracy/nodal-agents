@@ -56,10 +56,11 @@ const realSpawn = childProcess.spawn;
 const STAND_IN = `
 const { spawn } = require('node:child_process');
 for (let i = 0; i < 3; i++) {
-  spawn('cmd.exe', ['/d', '/c', 'ping -n 120 127.0.0.1 >NUL'], { stdio: 'ignore' });
+  spawn('cmd.exe', ['/d', '/c', 'ping -n 40 127.0.0.1 >NUL'], { stdio: 'ignore' });
 }
 console.log('STAND-IN READY');
-setInterval(() => {}, 1000);
+// Everything it started ends by itself: no test kills a process by its number.
+setTimeout(() => process.exit(0), 45000);
 `;
 
 interface Proc {
@@ -162,17 +163,22 @@ function consolesUnder(before: Reading, after: Reading, root: number) {
   };
 }
 
-const started: number[] = [];
+/** The roots this file started, killed through their handle; the rest ends by itself. */
+const started: Array<{ kill: () => unknown }> = [];
 const dirs: string[] = [];
 
-afterEach(async () => {
+afterEach(() => {
   childProcess.spawn = realSpawn;
   syncBuiltinESMExports();
-  for (const pid of started.splice(0)) {
-    await execa('taskkill', ['/PID', String(pid), '/T', '/F'], { reject: false });
-  }
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const root of started.splice(0)) root.kill();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
 });
+
+/** Progress, with the time it took: a slow reading is said, not guessed. */
+const t0 = Date.now();
+function step(what: string): void {
+  console.log(`[console probe] +${Date.now() - t0} ms ${what}`);
+}
 
 function scratch(): string {
   const d = mkdtempSync(join(tmpdir(), 'nodal-console-probe-'));
@@ -212,7 +218,9 @@ describe.runIf(PROBE && ON_WINDOWS)(
         return standIn;
       };
       syncBuiltinESMExports();
+      step('postgres path: reading before');
       const before = await read();
+      step('postgres path: read before');
       const arm = await armDetachedPostgresSpawn();
       // The package's own call (embedded-postgres dist/index.js `start`).
       childProcess.spawn(postgres, ['-D', join(dir, 'data'), '-p', '5999'], {
@@ -220,16 +228,19 @@ describe.runIf(PROBE && ON_WINDOWS)(
       });
       expect(arm.matched()).toBe(true);
       if (standIn?.pid === undefined) throw new Error('the stand-in did not start');
-      started.push(standIn.pid);
+      started.push(standIn);
+      step(`postgres path: stand-in started, pid ${standIn.pid}`);
       let out = '';
       standIn.stdout?.on('data', (d: Buffer) => (out += d.toString()));
       await until('the stand-in says it is ready', () => out.includes('STAND-IN READY'), 20_000);
+      step('postgres path: stand-in ready');
       await new Promise((r) => setTimeout(r, 2_000));
       const seen = consolesUnder(before, await read(), standIn.pid);
+      step('postgres path: read');
       console.log(`[console probe] postgres path: ${JSON.stringify(seen)}`);
       expect(seen.consoles).toEqual([]);
       expect(seen.newWindows).toEqual([]);
-    });
+    }, 180_000);
 
     it('the runner and the web started detached: what they start shares one hidden console, and their output reaches their log', async () => {
       const dir = scratch();
@@ -248,7 +259,8 @@ describe.runIf(PROBE && ON_WINDOWS)(
       });
       child.unref();
       if (child.pid === undefined) throw new Error('the service did not start');
-      started.push(child.pid);
+      started.push(child);
+      step(`runner/web path: started, pid ${child.pid}`);
       await until(
         'the service is running',
         () => readFileSync(log, 'utf8').includes('STAND-IN READY'),
@@ -263,6 +275,58 @@ describe.runIf(PROBE && ON_WINDOWS)(
       expect(seen.consoles).toEqual([]);
       expect(seen.newWindows).toEqual([]);
       expect(logged).toContain('STAND-IN READY');
-    });
+    }, 180_000);
+
+    // AN EXPERIMENT, not product code: the form proposed for #1263, measured
+    // before anything is changed. A launcher starts `cmd.exe` hidden and NOT
+    // detached (libuv adds CREATE_NO_WINDOW: cmd gets a console of its own,
+    // with no window), cmd starts the service, which inherits that console, and
+    // the launcher exits. libuv's job kills cmd with the launcher; the service,
+    // which libuv never put in its job, must live on.
+    it('EXPERIMENT: a hidden console started through cmd.exe outlives the launcher, gives no program a console, and the output reaches the log', async () => {
+      const dir = scratch();
+      const log = join(dir, 'service.log');
+      writeFileSync(log, '--- header ---\n');
+      const launcher = join(dir, 'launcher.cjs');
+      writeFileSync(
+        launcher,
+        `const { spawn } = require('node:child_process');
+const line = '""' + process.execPath + '" "' + ${JSON.stringify(join(dir, 'stand-in.cjs'))} + '" >> "' + ${JSON.stringify(log)} + '" 2>&1"';
+const c = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', line], { windowsHide: true, stdio: 'ignore', windowsVerbatimArguments: true });
+console.log('CMD ' + c.pid);
+setTimeout(() => process.exit(0), 3000);
+`,
+      );
+      const before = await read();
+      const run = await execa(process.execPath, [launcher], { reject: false, timeout: 30_000 });
+      const cmdPid = Number(/CMD (\d+)/.exec(String(run.stdout))?.[1]);
+      step(`experiment: launcher exited (${String(run.exitCode)}), cmd was pid ${cmdPid}`);
+      expect(run.exitCode).toBe(0);
+      expect(Number.isInteger(cmdPid)).toBe(true);
+      await until(
+        'the service writes to its log',
+        () => readFileSync(log, 'utf8').includes('STAND-IN READY'),
+        15_000,
+      ).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 2_000));
+      const after = await read();
+      const cmdAlive = after.procs.some(
+        (p) => p.pid === cmdPid && p.name.toLowerCase() === 'cmd.exe',
+      );
+      const services = after.procs.filter(
+        (p) => p.ppid === cmdPid && p.name.toLowerCase() === 'node.exe',
+      );
+      const seen = services.map((s) => consolesUnder(before, after, s.pid));
+      const logged = readFileSync(log, 'utf8');
+      console.log(
+        `[console probe] experiment: cmd alive ${String(cmdAlive)}, services ${JSON.stringify(
+          services,
+        )}, ${JSON.stringify(seen)}; log: ${JSON.stringify(logged)}`,
+      );
+      expect(services).toHaveLength(1);
+      expect(seen[0]!.consoles).toEqual([]);
+      expect(seen[0]!.newWindows).toEqual([]);
+      expect(logged).toContain('STAND-IN READY');
+    }, 180_000);
   },
 );
