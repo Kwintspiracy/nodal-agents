@@ -333,6 +333,32 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
   });
 
   it.skipIf(process.platform !== 'win32')(
+    'a permission tool that is not there stops the opening, named: never taken for a yes',
+    () => {
+      const dir = join(user, 'home');
+      // The tools are found under %SystemRoot%\System32: here, a folder without them.
+      const noTools = join(user, 'no-system-root');
+      mkdirSync(noTools, { recursive: true });
+      _forgetPrivateFoldersForTests();
+      const before = process.env['SystemRoot'];
+      process.env['SystemRoot'] = noTools;
+      let err: unknown = null;
+      try {
+        openNodalHome({ NODALAI_HOME: dir }, user);
+      } catch (e) {
+        err = e;
+      } finally {
+        process.env['SystemRoot'] = before;
+      }
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+      expect((err as Error).message).toContain('its permissions could not be read');
+      expect((err as Error).message).toContain('ENOENT');
+      expect((err as Error).message).toContain(dir);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
     'a folder whose permissions cannot be read in time stops the opening, with its code and what to do',
     () => {
       const dir = join(user, 'slow home');
