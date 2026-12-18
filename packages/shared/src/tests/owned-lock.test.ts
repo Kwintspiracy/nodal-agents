@@ -444,8 +444,6 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
     lock.release();
   });
 
-  // `waitMs` bounds the take: a mark read during the wait is given what
-  // remains of it, and a reading that time cuts is not an unknown holder.
   // Every reading of a mark gets its whole bound, during the wait as before
   // it: what it answers is the answer, never read from the clock.
   it('a new holder met late in the wait, whose mark cannot be read: LOCK_UNCONFIRMED, with what to do', async () => {

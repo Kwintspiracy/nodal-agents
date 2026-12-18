@@ -657,10 +657,11 @@ function held(path: string, me: LockHolder, tookOver: LockHolder | null): OwnedL
   // or this process's exit, tries again.
   //
   // What an exit costs at worst: `release()` runs synchronously in the exit
-  // hook, and its reading and its removal each wait out another program's
-  // passing hold for up to RENAME_RETRY_MS (Windows; `retryTransientHold`):
-  // up to twice that bound per lock still held, only while another program
-  // holds its file the whole time.
+  // hook, and its reading and its removal are each tried again for up to
+  // RENAME_RETRY_MS while Windows refuses them with EPERM, EACCES or EBUSY
+  // (`retryTransientHold`): up to twice that bound per lock still held, when
+  // the file stays refused the whole time, whether another program holds it
+  // or this process lacks the rights to it.
   const release = (): void => {
     if (released) return;
     try {
