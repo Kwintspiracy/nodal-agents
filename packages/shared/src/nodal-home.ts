@@ -27,6 +27,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
+import { PrivateFolderError, makeFolderPrivate } from './private-folder';
 
 /** La variable qui déplace le dossier de Nodal. */
 export const NODALAI_HOME_ENV = 'NODALAI_HOME';
@@ -142,13 +143,24 @@ export function assertNodalHomeSettings(env: Env = process.env): void {
   }
 }
 
+/** Les dossiers de Nodal qu'on n'a pas pu rendre privés, et pourquoi. */
+const homesNotPrivate = new Map<string, PrivateFolderError>();
+
 /**
  * Crée le dossier de Nodal s'il manque, et refuse en le disant quand c'est
- * impossible (droits, lecteur absent, un FICHIER à ce chemin).
+ * impossible (droits, lecteur absent, un FICHIER à ce chemin). Puis le rend
+ * PRIVÉ au compte qui fait tourner Nodal (private-folder.ts), à chaque
+ * ouverture : une installation d'avant reçoit ainsi son dossier privé.
+ *
+ * Un dossier qui ne peut pas l'être (disque sans droits par utilisateur) ne
+ * bloque PAS l'ouverture : on y lit, et on y écrit ce qui n'est pas secret.
+ * Ce qui porte un secret y est refusé au moment de l'écrire
+ * (state-files.ts, STATE_FILE_NOT_PRIVATE). La raison est gardée :
+ * `nodalHomeNotPrivate` la rend, pour qui doit la dire tout de suite (`up`).
  */
 export function ensureNodalHome(dir: string = nodalHome()): string {
   try {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (!statSync(dir).isDirectory()) throw new Error('a file is in the way');
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
@@ -157,7 +169,19 @@ export function ensureNodalHome(dir: string = nodalHome()): string {
         `Fix the folder, or point ${NODALAI_HOME_ENV} at an absolute path you can write to.`,
     );
   }
+  try {
+    makeFolderPrivate(dir);
+    homesNotPrivate.delete(dir);
+  } catch (err) {
+    if (!(err instanceof PrivateFolderError)) throw err;
+    homesNotPrivate.set(dir, err);
+  }
   return dir;
+}
+
+/** Pourquoi le dossier `dir` n'a pas pu être rendu privé à sa dernière ouverture, ou null. */
+export function nodalHomeNotPrivate(dir: string = nodalHome()): PrivateFolderError | null {
+  return homesNotPrivate.get(dir) ?? null;
 }
 
 function samePath(a: string, b: string, platform: NodeJS.Platform): boolean {

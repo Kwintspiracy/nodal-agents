@@ -43,23 +43,18 @@
 
 import {
   closeSync,
-  chmodSync,
-  constants,
-  fstatSync,
+  existsSync,
   fsyncSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readFileSync,
-  rmSync,
-  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { homedir, tmpdir } from 'node:os';
-import { dirname, join, posix, win32 } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, posix, win32 } from 'node:path';
+import { PrivateFolderError, assertPrivateFolder, makeFolderPrivate } from './private-folder';
 import { createFileExclusive } from './exclusive-create';
 import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
 import { nodalHome, nodalHomeEntry } from './nodal-home';
@@ -132,6 +127,14 @@ export interface StateFileSpec<T> {
    *     The reader still refuses it: whoever reads it is told, and decides.
    */
   readonly kind: 'keeps-last-good' | 'single-copy' | 'derived';
+  /**
+   * Whether the file carries a secret (`config.json`, `secrets.key`). Such a
+   * file, its temporary file and its last good copy are written only into a
+   * folder private to the account running Nodal (see "Private" below); a
+   * folder Nodal creates for one is created private. The others (the record of
+   * the processes) are written wherever they live, with no permission work.
+   */
+  readonly carriesSecret: boolean;
   /** What to do when the file is unusable and no last good copy exists. */
   readonly recovery: string;
 }
@@ -145,6 +148,7 @@ export type StateFileErrorCode =
   | 'STATE_FILE_WRITE_FAILED'
   | 'STATE_FILE_LAST_GOOD_STALE'
   | 'STATE_FILE_NOT_PRIVATE'
+  | 'STATE_FILE_TOOL_TIMEOUT'
   | 'STATE_FILE_EXISTS';
 
 /**
@@ -262,175 +266,36 @@ export function readStateFile<T>(path: string, spec: StateFileSpec<T>): T | null
  * code.
  */
 export interface StateFileWriteSeams {
-  /** The temporary file exists, EMPTY, and is not yet restricted to its owner. */
-  readonly afterCreate?: (tempPath: string) => void;
-  /** The temporary file is restricted to its owner and still empty. */
-  readonly beforeFirstByte?: (tempPath: string) => void;
-  /** Stands in for the owner-only restriction (a test makes it fail). */
-  readonly restrictToOwner?: (path: string) => void;
   /** After the temporary file is written and flushed, before the rename. */
   readonly beforeRename?: (tempPath: string) => void;
   /** After the target was replaced, before its last good copy is. */
   readonly beforeLastGood?: () => void;
 }
 
-// ─── Owner only ──────────────────────────────────────────────────────────────
+// ─── Private ─────────────────────────────────────────────────────────────────
 //
-// Every file this module writes (the target, its temporary file, its last
-// good copy) is PRIVATE TO ITS OWNER BEFORE ITS FIRST BYTE: `config.json`
-// holds the database password and the install's secrets, `secrets.key` the
-// master key. The order, for every file:
+// A file that carries a secret (`config.json`: the database password and the
+// install's secrets; `secrets.key`: the master key) is written only into a
+// folder PRIVATE to the account running Nodal (private-folder.ts): POSIX, the
+// folder in 0700 and owned by that account; Windows, the folder protected from
+// inheritance with ONE entry, for that account, handed down to every file it
+// holds, and owned by that account (or Administrators). A file created there
+// is private from its creation: no per-file permission tool, no second write
+// of permissions, no window where it is not. On POSIX it is also created with
+// mode 0600 (`open(O_CREAT | O_EXCL, 0600)`).
 //
-//   1. created EMPTY and exclusively (`wx`; mode 0600 on POSIX);
-//   2. restricted to its owner, and the restriction CHECKED: a failure is an
-//      error (`STATE_FILE_NOT_PRIVATE`), never a file left as its folder made
-//      it. POSIX: the mode and the owner are read back from the file. Windows:
-//      the mode is ignored and a new file inherits its folder's ACL, so the
-//      inherited entries are removed and Full control is granted to the
-//      current user's SID alone (`icacls`), whose exit code is checked;
-//   3. reopened for writing, and on Windows ALONE (share mode none,
-//      `UV_FS_O_EXLOCK`): a handle somebody opened on the empty file before
-//      step 2 keeps the access it had, and this open fails while it exists.
-//      The reopened file must be the one created at step 1 (same volume and
-//      index): a file swapped in under its name is refused;
-//   4. written, flushed, closed.
+// The folder is checked before the first byte of every such file (Windows:
+// once per process and folder, reading costs a PowerShell start). A folder
+// Nodal creates for one is created private; an existing folder that is not is
+// refused (`STATE_FILE_NOT_PRIVATE`), nothing written, with the way out. Nodal
+// makes its own folder private when it opens it (`ensureNodalHome`); a folder
+// elsewhere (NODALAI_CONFIG_PATH) is checked, never changed.
 //
-// A disk that cannot keep per-user permissions (FAT, exFAT, a share that does
-// not keep them) therefore cannot hold these files, and the error says so: it
-// cannot hold the Nodal folder anyway, whose files are created by hard links
-// (`createStateFile`, `exclusive-create.ts`), which those disks do not have.
-
-/**
- * The system the files are on, read once when this module loads. A caller
- * that pretends to be another platform (a test exercising the Linux branch
- * of a process table) does not change the disk: the restriction and the
- * exclusive reopen follow the real one.
- */
-const HOST_IS_WINDOWS = process.platform === 'win32';
-
-/** libuv's share-mode-none flag (`UV_FS_O_EXLOCK`), Windows only. */
-const WINDOWS_EXCLUSIVE_OPEN = 0x10000000;
-
-function systemTool(name: string): string {
-  return win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
-}
-
-let currentUserSid: string | null = null;
-
-/** The SID of the user this process runs as (Windows), asked once. */
-function windowsUserSid(): string {
-  if (currentUserSid !== null) return currentUserSid;
-  const out = execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
-    encoding: 'utf-8',
-    windowsHide: true,
-  });
-  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(out.trim())?.[1];
-  if (sid === undefined) throw new Error(`whoami did not give this user's SID (${out.trim()})`);
-  currentUserSid = sid;
-  return sid;
-}
-
-/**
- * Make `path` readable and writable by its owner only. `assertOwnerOnly`
- * checks the result, whatever did the restriction.
- *
- * Windows: a new file carries what its folder hands down (inherited entries)
- * or, in a folder that hands down nothing, the account's default entries
- * (itself, Administrators, SYSTEM) as its OWN entries. `/reset` drops its own
- * entries, `/inheritance:r` the inherited ones, `/grant:r` leaves the owner.
- */
-function restrictToOwner(path: string): void {
-  if (HOST_IS_WINDOWS) {
-    const icacls = systemTool('icacls.exe');
-    execFileSync(icacls, [path, '/reset'], { stdio: 'pipe', windowsHide: true });
-    execFileSync(icacls, [path, '/inheritance:r', '/grant:r', `*${windowsUserSid()}:F`], {
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    return;
-  }
-  chmodSync(path, 0o600);
-}
-
-/** The DACL of `path` in SDDL (`D:P(A;;FA;;;S-1-…)`), as `icacls /save` gives it. */
-function windowsDacl(path: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
-  try {
-    const saved = join(dir, 'acl');
-    execFileSync(systemTool('icacls.exe'), [path, '/save', saved], {
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    // UTF-16: the file name on one line, its security descriptor on the next.
-    const sddl =
-      readFileSync(saved, 'utf16le')
-        .replace(/^\uFEFF/, '')
-        .split(/\r?\n/)[1] ?? '';
-    return sddl.trim();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-/**
- * Check that `path` is readable and writable by its owner only. Throws when it
- * is not: the caller writes nothing secret then.
- */
-/**
- * The names SDDL can give the account `sid`: the SID itself and, for the
- * well-known accounts a process can run as, the alias SDDL writes instead
- * ("SID strings", Microsoft's SDDL reference): LocalSystem, LocalService,
- * NetworkService, and a machine's built-in Administrator (RID 500) or Guest
- * (RID 501). A CI runner, or a server, can run Nodal as one of those.
- */
-function sddlNamesOf(sid: string): string[] {
-  const names = [sid];
-  const wellKnown: Record<string, string> = {
-    'S-1-5-18': 'SY',
-    'S-1-5-19': 'LS',
-    'S-1-5-20': 'NS',
-  };
-  const alias = wellKnown[sid];
-  if (alias !== undefined) names.push(alias);
-  if (/^S-1-5-21-\d+-\d+-\d+-500$/.test(sid)) names.push('LA');
-  if (/^S-1-5-21-\d+-\d+-\d+-501$/.test(sid)) names.push('LG');
-  return names;
-}
-
-/**
- * Whether `dacl` (SDDL, as `icacls /save` writes it) gives the account `sid`
- * full control and nobody anything: protected from inheritance, one entry.
- */
-export function isOwnerOnlyDacl(dacl: string, sid: string): boolean {
-  const flags = /^D:([A-Z]*)/.exec(dacl)?.[1] ?? '';
-  const entries = [...dacl.matchAll(/\(([^)]*)\)/g)].map((m) => m[1]);
-  if (!flags.includes('P') || entries.length !== 1) return false;
-  const owner = /^A;;(?:FA|0x1f01ff);;;([^;]+)$/.exec(entries[0] ?? '')?.[1];
-  return owner !== undefined && sddlNamesOf(sid).includes(owner);
-}
-
-function assertOwnerOnly(path: string): void {
-  if (HOST_IS_WINDOWS) {
-    const dacl = windowsDacl(path);
-    if (!isOwnerOnlyDacl(dacl, windowsUserSid())) {
-      throw new Error(
-        `its access list is not its owner's alone (${dacl || 'unreadable'}): ` +
-          'the disk does not keep per-user permissions, or they could not be set',
-      );
-    }
-    return;
-  }
-  const st = statSync(path);
-  if ((st.mode & 0o077) !== 0) {
-    throw new Error(
-      `the file system kept mode ${(st.mode & 0o777).toString(8)}: it does not apply per-user permissions`,
-    );
-  }
-  const uid = process.getuid?.();
-  if (uid !== undefined && st.uid !== uid) {
-    throw new Error(`it belongs to user ${st.uid}, not to the user running Nodal (${uid})`);
-  }
-}
+// A disk that keeps no per-user permissions (FAT, exFAT, a share that does not
+// keep them, a Windows drive seen from WSL without the `metadata` option) can
+// therefore not receive a secret; reading one, and every other file, still
+// works there. A system tool that does not answer within its bound is its own
+// error (`STATE_FILE_TOOL_TIMEOUT`).
 
 /** Where the Nodal folder can live, and what to do when it cannot. */
 const PRIVATE_DISK_ADVICE =
@@ -440,131 +305,57 @@ const PRIVATE_DISK_ADVICE =
   'mount option cannot hold it. Move the folder to such a disk and point NODALAI_HOME at ' +
   'it; under WSL, keep it in the Linux file system (the default, ~/.nodalai).';
 
-/** The reason inside a refusal of `writeNewFile`, for a caller that words its own. */
-const NOT_PRIVATE_REASON = Symbol('notPrivateReason');
-
-function notPrivate(target: string, err: unknown): StateFileError {
-  return Object.assign(
-    new StateFileError(
-      'STATE_FILE_NOT_PRIVATE',
+/** The refusal of a secret write: its folder is not private, or could not be checked. */
+function notPrivate(target: string, err: PrivateFolderError): StateFileError {
+  if (err.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT') {
+    return new StateFileError(
+      'STATE_FILE_TOOL_TIMEOUT',
       target,
-      `Could not make the new version of ${target} private to its owner: ${reasonOf(err)}\n` +
-        'Nothing secret was written, and the file on disk is the one that was there before.\n' +
-        PRIVATE_DISK_ADVICE,
-    ),
-    { [NOT_PRIVATE_REASON]: reasonOf(err) },
+      `Could not check that the folder of ${target} is private: ${err.reason}.\n` +
+        'Nothing secret was written, and the file on disk is the one that was there before. ' +
+        'Try again; if the machine is busy, once it is not.',
+    );
+  }
+  return new StateFileError(
+    'STATE_FILE_NOT_PRIVATE',
+    target,
+    `Refused to write ${target}: it carries a secret, and its folder ${err.folder} is not ` +
+      `private to the account running Nodal (${err.reason}).\n` +
+      'Nothing secret was written, and the file on disk is the one that was there before.\n' +
+      PRIVATE_DISK_ADVICE,
   );
 }
 
 /**
- * Whether the folder `dir` can hold state files: an empty file is created
- * there the way every state file is (exclusive, private to its owner,
- * checked, opened alone), then removed. `up` asks this before it opens the
- * folder or starts anything, so that a disk that cannot (see
- * PRIVATE_DISK_ADVICE) stops it there, never halfway with a database running.
- * Nothing in the folder is changed either way.
+ * Make sure the folder of `path` may receive a secret: created private when it
+ * does not exist, checked when it does. Throws `StateFileError`.
  */
-export function assertFolderKeepsPrivateFiles(dir: string, seams: StateFileWriteSeams = {}): void {
-  const probe = join(dir, `.private-check-${randomBytes(6).toString('hex')}.tmp`);
+function assertFolderTakesSecret(path: string, target: string): void {
+  const dir = dirname(path);
   try {
-    closeSync(writeNewFile(probe, '', probe, seams));
+    if (existsSync(dir)) assertPrivateFolder(dir);
+    else makeFolderPrivate(dir);
   } catch (err) {
-    const reason =
-      err instanceof StateFileError && NOT_PRIVATE_REASON in err
-        ? String(err[NOT_PRIVATE_REASON])
-        : reasonOf(err);
-    throw new StateFileError(
-      err instanceof StateFileError ? 'STATE_FILE_NOT_PRIVATE' : 'STATE_FILE_WRITE_FAILED',
-      dir,
-      `The Nodal folder at ${dir} cannot keep its files private to their owner: ${reason}.\n` +
-        'Nothing was started, and nothing in the folder was changed: its files are as they ' +
-        'were. Commands that only read still work (`nodal-agents down`, `nodal-agents logs`).\n' +
-        PRIVATE_DISK_ADVICE,
-    );
-  } finally {
-    try {
-      unlinkSync(probe);
-    } catch {
-      /* never created, or already gone */
-    }
+    if (err instanceof PrivateFolderError) throw notPrivate(target, err);
+    throw err;
   }
 }
 
 /**
- * Open the restricted, empty file for its first byte.
- *
- * Windows: ALONE (share mode none). A handle opened on the file before it was
- * restricted keeps the access it was opened with; this open fails while one
- * exists. An antivirus or the indexer opens every new file for a moment, so a
- * held file is tried again for `RENAME_RETRY_MS`, then refused, named.
- *
- * POSIX: the flag does not exist (libuv ignores it there) and is not needed.
- * The file was created by `open(O_CREAT | O_EXCL, 0600)`: from its first
- * instant, only its owner (and root) could open it, so no other account can
- * hold a handle on it. The mode read back by `assertOwnerOnly` is the proof.
- */
-function openForFirstByte(path: string): number {
-  if (!HOST_IS_WINDOWS) return openSync(path, constants.O_WRONLY);
-  const deadline = Date.now() + RENAME_RETRY_MS;
-  let wait = 10;
-  for (;;) {
-    try {
-      return openSync(path, constants.O_WRONLY | WINDOWS_EXCLUSIVE_OPEN);
-    } catch (err) {
-      // EBUSY: a handle is open on it. A scanner looking at a file that was
-      // just created lets go within milliseconds; a handle still there past
-      // the budget is somebody keeping it, and the write stops.
-      if (errnoOf(err) !== 'EBUSY') throw err;
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `another program kept it open for more than ${RENAME_RETRY_MS} ms (EBUSY), ` +
-            'so it could not be opened alone for its first byte',
-        );
-      }
-      sleepSync(Math.min(wait, Math.max(1, deadline - Date.now())));
-      wait = Math.min(wait * 2, 250);
-    }
-  }
-}
-
-/**
- * Write `data` to a NEW file at `path` (exclusive), private to its owner
- * before its first byte (see "Owner only" above), flushed. Returns its handle,
- * OPEN: the caller closes it (`createFileExclusive` keeps it across its
- * identity check). `target` is the file this one becomes, named in the errors.
+ * Write `data` to a NEW file at `path` (exclusive), flushed. Returns its
+ * handle, OPEN: the caller closes it (`createFileExclusive` keeps it across
+ * its identity check). `target` is the file this one becomes, named in the
+ * errors; `secret` says whether it carries one (see "Private" above).
  */
 function writeNewFile(
   path: string,
   data: string | Uint8Array,
   target: string,
-  seams: StateFileWriteSeams = {},
+  secret: boolean,
 ): number {
-  const created = openSync(path, 'wx', 0o600);
-  let dev: bigint;
-  let ino: bigint;
+  if (secret) assertFolderTakesSecret(path, target);
+  const fd = openSync(path, 'wx', 0o600);
   try {
-    ({ dev, ino } = fstatSync(created, { bigint: true }));
-  } finally {
-    closeSync(created);
-  }
-  seams.afterCreate?.(path);
-  let fd: number;
-  try {
-    (seams.restrictToOwner ?? restrictToOwner)(path);
-    assertOwnerOnly(path);
-    seams.beforeFirstByte?.(path);
-    fd = openForFirstByte(path);
-  } catch (err) {
-    throw notPrivate(target, err);
-  }
-  try {
-    const st = fstatSync(fd, { bigint: true });
-    if (st.dev !== dev || st.ino !== ino) {
-      throw notPrivate(
-        target,
-        new Error('another file was put in its place before its first byte'),
-      );
-    }
     const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
     let offset = 0;
     while (offset < bytes.length) {
@@ -622,10 +413,15 @@ function syncFolderOf(path: string): void {
 }
 
 /** Temporary file in the same folder, flushed, then renamed over `path`. */
-function replaceAtomically(path: string, data: string, seams: StateFileWriteSeams): void {
+function replaceAtomically(
+  path: string,
+  data: string,
+  secret: boolean,
+  seams: StateFileWriteSeams,
+): void {
   const tmp = tempPathFor(path);
   try {
-    closeSync(writeNewFile(tmp, data, path, seams));
+    closeSync(writeNewFile(tmp, data, path, secret));
     seams.beforeRename?.(tmp);
     renameWithRetry(tmp, path);
   } catch (err) {
@@ -705,8 +501,8 @@ export function replaceStateFile<T>(
     current = null;
   }
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    replaceAtomically(path, text, seams);
+    if (!spec.carriesSecret) mkdirSync(dirname(path), { recursive: true });
+    replaceAtomically(path, text, spec.carriesSecret, seams);
   } catch (err) {
     if (err instanceof StateFileError) throw err;
     throw writeFailed(path, err);
@@ -715,7 +511,7 @@ export function replaceStateFile<T>(
   if (current !== null && spec.kind === 'keeps-last-good') {
     try {
       seams.beforeLastGood?.();
-      replaceAtomically(lastGoodCopyPath(path), current, {});
+      replaceAtomically(lastGoodCopyPath(path), current, spec.carriesSecret, {});
     } catch (err) {
       copyFailure = { err };
     }
@@ -737,12 +533,7 @@ export function replaceStateFile<T>(
  * (invariant #4). The creation itself is `createFileExclusive`
  * (exclusive-create.ts), the only one in the repo.
  */
-export function createStateFile<T>(
-  path: string,
-  text: string,
-  spec: StateFileSpec<T>,
-  seams: StateFileWriteSeams = {},
-): void {
+export function createStateFile<T>(path: string, text: string, spec: StateFileSpec<T>): void {
   try {
     spec.parse(text);
   } catch (err) {
@@ -752,12 +543,14 @@ export function createStateFile<T>(
       `Refused to create ${spec.label} at ${path}: the content is not valid (${reasonOf(err)}).`,
     );
   }
-  mkdirSync(dirname(path), { recursive: true });
+  if (!spec.carriesSecret) mkdirSync(dirname(path), { recursive: true });
   try {
     // The one exclusive creation of the repo (exclusive-create.ts): the link,
     // the identity check after it, the removal of the staged name. What is
     // proper to a state file is how the staged file is written.
-    createFileExclusive(path, text, (staged, data) => writeNewFile(staged, data, path, seams));
+    createFileExclusive(path, text, (staged, data) =>
+      writeNewFile(staged, data, path, spec.carriesSecret),
+    );
   } catch (err) {
     if (err instanceof StateFileError) throw err;
     if (errnoOf(err) === 'EEXIST') {

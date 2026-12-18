@@ -58,11 +58,13 @@ All persistent data lives at `~/.nodalai/`, or in the folder the `NODALAI_HOME` 
 
 This folder must live on a file system that honours exclusive file creation (every local file system does, and so do SMB and NFS version 3 or later): the embedded database's lock file and the one-time dashboard links depend on it.
 
-It must also keep per-user permissions: `config.json`, `secrets.key` and the other files Nodal keeps there are made readable by their owner alone before their first byte is written. NTFS on Windows, ext4, APFS and the other usual Linux and macOS file systems do. These do not, and `nodal-agents up` refuses them before it starts anything, leaving the folder as it was (`nodal-agents down` and `nodal-agents logs` still work):
+It should also keep per-user permissions. Nodal makes the folder private to the account that runs it each time it opens it: on Windows, an access list that names this account alone and hands it down to everything inside; on Linux and macOS, mode `0700`. The files created inside are private from their creation. NTFS on Windows, ext4, APFS and the other usual Linux and macOS file systems do this. These do not:
 
 - a FAT or exFAT drive (a USB stick, an SD card);
 - a network share that does not keep permissions;
-- under WSL, a Windows drive (`/mnt/c/…`) mounted without the `metadata` option. Earlier versions ran from such a folder; once updated, `up` refuses it.
+- under WSL, a Windows drive (`/mnt/c/…`) mounted without the `metadata` option.
+
+Nodal still runs from such a folder: `nodal-agents up` says, in yellow, that it is not private (`PRIVATE_FOLDER_NOT_PRIVATE`), and what it already holds is read. What carries a secret is refused at the moment it would be written there, with `STATE_FILE_NOT_PRIVATE`, the file and the folder named, and nothing written: a new `secrets.key`, a change to `config.json` (a setting saved from the dashboard included). The record of the processes, the logs and the markers carry no secret and are written as before. When the permission tool does not answer within 20 seconds, the refusal says so instead (`STATE_FILE_TOOL_TIMEOUT`).
 
 The remedy is the same for all three: move the folder to a disk that keeps permissions and point `NODALAI_HOME` at it (stop Nodal first, then move the whole folder). Under WSL, the default `~/.nodalai` is in the Linux file system and is not concerned; to keep the folder on `/mnt/c`, add `options = "metadata"` under `[automount]` in `/etc/wsl.conf` and restart WSL.
 

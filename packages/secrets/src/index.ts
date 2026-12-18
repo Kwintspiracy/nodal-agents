@@ -40,6 +40,7 @@ export const MASTER_KEY_FILE: StateFileSpec<Buffer> = {
     return buf;
   },
   kind: 'single-copy',
+  carriesSecret: true,
   recovery:
     'Every stored credential is encrypted with this key. Put back the original secrets.key, ' +
     'from this machine or from the backup it came from. Do not delete it: a new key cannot ' +

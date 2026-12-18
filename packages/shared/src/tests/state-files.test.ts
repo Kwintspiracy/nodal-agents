@@ -8,14 +8,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -25,9 +22,7 @@ import { join } from 'node:path';
 import {
   RENAME_RETRY_MS,
   StateFileError,
-  assertFolderKeepsPrivateFiles,
   createStateFile,
-  isOwnerOnlyDacl,
   lastGoodCopyPath,
   masterKeyFilePath,
   nodalConfigPath,
@@ -36,6 +31,12 @@ import {
   replaceStateFile,
   type StateFileSpec,
 } from '../state-files';
+import {
+  _forgetPrivateFoldersForTests,
+  _setSystemToolTimeoutForTests,
+  makeFolderPrivate,
+  privateFolderFault,
+} from '../private-folder';
 
 /** A JSON object with a `n` number: small enough to read, strict enough to refuse. */
 const COUNTER: StateFileSpec<{ n: number }> = {
@@ -48,6 +49,8 @@ const COUNTER: StateFileSpec<{ n: number }> = {
     return v as { n: number };
   },
   kind: 'keeps-last-good',
+  // The rule of a file without a secret: written wherever its folder is.
+  carriesSecret: false,
   recovery: 'Recover it the test way.',
 };
 
@@ -294,7 +297,10 @@ describe('where the state files live, on every OS path form @cap:installer-et-de
   });
 });
 
-// ─── Owner only, before the first byte ──────────────────────────────────────
+// ─── A file that carries a secret: only into a private folder ──────────────
+
+/** The same counter, declared as carrying a secret. */
+const SECRET: StateFileSpec<{ n: number }> = { ...COUNTER, carriesSecret: true };
 
 /**
  * A Windows tool by its full path: a shell's PATH may put another `whoami`
@@ -304,218 +310,196 @@ function windowsTool(name: string): string {
   return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
 }
 
-/** The ACL of `file` as `icacls` prints it: one `<account>:<rights>` per entry. */
-function aclOf(file: string): string[] {
-  const out = execFileSync(windowsTool('icacls.exe'), [file], { encoding: 'latin1' });
-  const entries: string[] = [];
-  for (const [i, raw] of out.split(/\r?\n/).entries()) {
-    const line = i === 0 ? raw.slice(file.length) : raw;
-    if (line.trim() === '') break;
-    entries.push(line.trim());
+/** Owner and access list of `path`, in SDDL, with this account's SID written `<me>`. */
+function sddlOf(path: string): string {
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(
+    execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+      encoding: 'utf-8',
+    }).trim(),
+  )![1]!;
+  const out = execFileSync(
+    join(windowsTool('WindowsPowerShell'), 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:SDDL_OF).Sddl'],
+    { encoding: 'utf-8', env: { ...process.env, SDDL_OF: path } },
+  );
+  return out.trim().split(sid).join('<me>');
+}
+
+/** Make `folder` readable by others, the way a disk that keeps no per-user permissions leaves it. */
+function openToOthers(folder: string): void {
+  if (process.platform === 'win32') {
+    // What a folder of the temporary directory hands down: its own entries,
+    // and the profile's (SYSTEM, Administrators). Granting Users makes it plain.
+    execFileSync(windowsTool('icacls.exe'), [folder, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
+      stdio: 'ignore',
+    });
+  } else {
+    chmodSync(folder, 0o755);
   }
-  return entries;
 }
 
-/** `DOMAIN\user`, as `icacls` names the current user. */
-function me(): string {
-  return execFileSync(windowsTool('whoami.exe'), { encoding: 'latin1' }).trim();
-}
-
-describe('every file written is private to its owner BEFORE its first byte @cap:installer-et-demarrer/moteur', () => {
-  // An ASCII folder: `icacls` prints in the console code page.
-  let aclDir: string;
-  beforeEach(() => {
-    aclDir = join(root, 'acl');
-    mkdirSync(aclDir);
+describe('a file that carries a secret is written only into a private folder @cap:installer-et-demarrer/moteur', () => {
+  afterEach(() => {
+    _forgetPrivateFoldersForTests();
   });
 
-  it('a restriction that fails stops the write: nothing secret written, the old file kept', () => {
-    const file = join(dir, 'state.json');
-    replaceStateFile(file, '{"n":1}', COUNTER);
-    let seen = '';
-    const err = catchError(() =>
-      replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', COUNTER, {
-        restrictToOwner: (tmp) => {
-          seen = readFileSync(tmp, 'utf-8');
-          throw new Error('the disk keeps no permissions');
-        },
-      }),
-    );
-    expect(seen).toBe('');
+  it('a folder others can open is refused: nothing written, the old file kept, the folder and the way out named', () => {
+    const file = join(dir, 'config.json');
+    writeFileSync(file, '{"n":1}');
+    openToOthers(dir);
+    const err = catchError(() => replaceStateFile(file, '{"n":2}', SECRET));
     expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
-    expect(err.message).toContain(file);
-    expect(err.message).toContain('the disk keeps no permissions');
+    expect(err.message).toContain(
+      `Refused to write ${file}: it carries a secret, and its folder ${dir} is not private`,
+    );
     expect(err.message).toContain('Nothing secret was written');
+    expect(err.message).toContain('NODALAI_HOME');
     expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
-    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual(['config.json']);
+    // A creation is refused the same way, and creates nothing.
+    expect(
+      catchError(() => createStateFile(join(dir, 'secrets.key'), '{"n":7}', SECRET)).code,
+    ).toBe('STATE_FILE_NOT_PRIVATE');
+    expect(existsSync(join(dir, 'secrets.key'))).toBe(false);
   });
 
-  it('a creation whose restriction fails creates nothing', () => {
-    const file = join(dir, 'new.json');
-    const err = catchError(() =>
-      createStateFile(file, '{"n":7}', COUNTER, {
-        restrictToOwner: () => {
-          throw new Error('no ACL here');
-        },
-      }),
-    );
-    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
-    expect(readdirSync(dir)).toEqual([]);
+  it('a file without a secret is written there all the same, with no permission work', () => {
+    openToOthers(dir);
+    const file = join(dir, 'processes.json');
+    replaceStateFile(file, '{"n":3}', DERIVED);
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":3}');
   });
 
-  it.skipIf(process.platform === 'win32')(
-    'POSIX: the temporary file is mode 0600 and empty when its first byte comes, and so is the target',
-    () => {
-      const file = join(dir, 'state.json');
-      replaceStateFile(file, '{"n":1}', COUNTER);
-      const seen: { mode: number; size: number }[] = [];
-      replaceStateFile(file, '{"n":2}', COUNTER, {
-        beforeFirstByte: (tmp) => {
-          const st = statSync(tmp);
-          seen.push({ mode: st.mode & 0o777, size: st.size });
-        },
-      });
-      expect(seen[0]).toEqual({ mode: 0o600, size: 0 });
+  it('a folder Nodal creates for a secret is created private, and the file in it is private from its creation', () => {
+    const home = join(dir, 'new home');
+    const file = join(home, 'config.json');
+    replaceStateFile(file, '{"n":1}', SECRET);
+    replaceStateFile(file, '{"n":2}', SECRET);
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":2}');
+    expect(readFileSync(lastGoodCopyPath(file), 'utf-8')).toBe('{"n":1}');
+    if (process.platform === 'win32') {
+      // The folder: protected, one entry for this account handed down to what
+      // it holds. The files: that entry alone, inherited, never set one by one.
+      expect(sddlOf(home)).toMatch(/D:PAI\(A;OICI;FA;;;<me>\)$/);
+      for (const f of [file, lastGoodCopyPath(file)]) {
+        expect(sddlOf(f)).toMatch(/D:AI\(A;ID;FA;;;<me>\)$/);
+      }
+    } else {
+      expect(statSync(home).mode & 0o777).toBe(0o700);
       expect(statSync(file).mode & 0o777).toBe(0o600);
       expect(statSync(lastGoodCopyPath(file)).mode & 0o777).toBe(0o600);
-    },
-  );
-
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: the temporary file carries ONLY its owner’s entry, and is empty, when its first byte comes (icacls)',
-    () => {
-      const file = join(aclDir, 'state.json');
-      replaceStateFile(file, '{"n":1}', COUNTER);
-      const seen: { acl: string[]; size: number }[] = [];
-      replaceStateFile(file, '{"n":2}', COUNTER, {
-        beforeFirstByte: (tmp) => seen.push({ acl: aclOf(tmp), size: statSync(tmp).size }),
-      });
-      const owner = [`${me()}:(F)`.toLowerCase()];
-      expect(seen[0]?.size).toBe(0);
-      expect(seen[0]?.acl.map((e) => e.toLowerCase())).toEqual(owner);
-      // The target and its last good copy are those files, renamed: same ACL.
-      expect(aclOf(file).map((e) => e.toLowerCase())).toEqual(owner);
-      expect(aclOf(lastGoodCopyPath(file)).map((e) => e.toLowerCase())).toEqual(owner);
-      // And a file written plainly in that folder carries something else: what
-      // the folder hands down, or the account's default entries.
-      writeFileSync(join(aclDir, 'plain.txt'), 'x');
-      expect(aclOf(join(aclDir, 'plain.txt')).map((e) => e.toLowerCase())).not.toEqual(owner);
-    },
-  );
-
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: a created file carries only its owner’s entry (icacls)',
-    () => {
-      const file = join(aclDir, 'new.json');
-      createStateFile(file, '{"n":7}', COUNTER);
-      expect(aclOf(file).map((e) => e.toLowerCase())).toEqual([`${me()}:(F)`.toLowerCase()]);
-    },
-  );
-
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: in a folder that hands down no entry, the entries the system gives a new file are removed too (icacls)',
-    () => {
-      // A folder whose own entry is not inheritable: a file created in it gets
-      // the account's default entries (itself, Administrators, SYSTEM) as its
-      // OWN entries, which removing inheritance does not touch.
-      const sid = /"(S-1-[0-9-]+)"\s*$/.exec(
-        execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
-          encoding: 'utf-8',
-        }).trim(),
-      )?.[1];
-      execFileSync(windowsTool('icacls.exe'), [
-        aclDir,
-        '/inheritance:r',
-        '/grant:r',
-        `*${sid}:(F)`,
-      ]);
-      writeFileSync(join(aclDir, 'plain.txt'), 'x');
-      expect(aclOf(join(aclDir, 'plain.txt')).length).toBeGreaterThan(1);
-      const owner = [`${me()}:(F)`.toLowerCase()];
-      const created = join(aclDir, 'new.json');
-      createStateFile(created, '{"n":7}', COUNTER);
-      expect(aclOf(created).map((e) => e.toLowerCase())).toEqual(owner);
-      const replaced = join(aclDir, 'state.json');
-      replaceStateFile(replaced, '{"n":1}', COUNTER);
-      replaceStateFile(replaced, '{"n":2}', COUNTER);
-      expect(aclOf(replaced).map((e) => e.toLowerCase())).toEqual(owner);
-      expect(aclOf(lastGoodCopyPath(replaced)).map((e) => e.toLowerCase())).toEqual(owner);
-    },
-  );
-
-  it('the Windows check reads the owner in either form SDDL gives it: the SID, or the alias of a well-known account', () => {
-    const user = 'S-1-5-21-1111-2222-3333-1001';
-    const builtinAdmin = 'S-1-5-21-1111-2222-3333-500';
-    // The SID itself, with full control spelled either way.
-    expect(isOwnerOnlyDacl(`D:PAI(A;;FA;;;${user})`, user)).toBe(true);
-    expect(isOwnerOnlyDacl(`D:P(A;;0x1f01ff;;;${user})`, user)).toBe(true);
-    // The aliases SDDL writes for the accounts a process can run as.
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LA)', builtinAdmin)).toBe(true);
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LG)', 'S-1-5-21-1111-2222-3333-501')).toBe(true);
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;SY)', 'S-1-5-18')).toBe(true);
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LS)', 'S-1-5-19')).toBe(true);
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;NS)', 'S-1-5-20')).toBe(true);
-    // An alias is this user only when it IS this user.
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;LA)', user)).toBe(false);
-    expect(isOwnerOnlyDacl('D:PAI(A;;FA;;;SY)', user)).toBe(false);
-    // Anything else than one entry, protected, full control, is refused.
-    expect(isOwnerOnlyDacl(`D:PAI(A;;FA;;;${user})(A;;FA;;;SY)`, user)).toBe(false);
-    expect(isOwnerOnlyDacl(`D:AI(A;;FA;;;${user})`, user)).toBe(false);
-    expect(isOwnerOnlyDacl(`D:PAI(A;;0x1200a9;;;${user})`, user)).toBe(false);
-    expect(isOwnerOnlyDacl(`D:PAI(A;ID;FA;;;${user})`, user)).toBe(false);
-    expect(isOwnerOnlyDacl('D:PAI', user)).toBe(false);
-    expect(isOwnerOnlyDacl('', user)).toBe(false);
+    }
   });
 
-  it('a restriction that returns without making the file private is caught: nothing is written', () => {
-    const file = join(dir, 'state.json');
-    replaceStateFile(file, '{"n":1}', COUNTER);
-    const err = catchError(() =>
-      replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', COUNTER, {
-        // Says nothing and leaves what the folder (Windows) or a wide mode
-        // (POSIX) gave the file: the check after it, not its silence, decides.
-        restrictToOwner: (tmp) => {
-          if (process.platform !== 'win32') chmodSync(tmp, 0o644);
-        },
-      }),
-    );
-    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
-    expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
-    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  it('a folder made private by makeFolderPrivate takes secrets; what it held before is private too', () => {
+    const before = join(dir, 'already here.txt');
+    writeFileSync(before, 'x');
+    openToOthers(dir);
+    makeFolderPrivate(dir);
+    replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET);
+    expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"n":1}');
+    if (process.platform === 'win32') {
+      expect(sddlOf(before)).toMatch(/D:AI\(A;ID;FA;;;<me>\)$/);
+    } else {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
   });
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: a handle opened on the empty file before it was made private stops the write, and reads nothing',
+    'Windows: a folder that was already there is checked, owner included, before its first secret; making it private does not vouch for its owner',
     () => {
-      const file = join(aclDir, 'state.json');
-      replaceStateFile(file, '{"n":1}', COUNTER);
-      let early: number | null = null;
-      let err: StateFileError | null = null;
-      let leaked = '';
+      // The folder exists (made by someone, at some time): its access list is
+      // made private, but only the owner check says who may change it again.
+      makeFolderPrivate(dir);
+      _setSystemToolTimeoutForTests(1);
       try {
-        err = catchError(() =>
-          replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', COUNTER, {
-            // What another account reading the folder could do: open the new
-            // file while it still has the folder's ACL, and keep it open.
-            afterCreate: (tmp) => {
-              early = openSync(tmp, 'r');
-            },
-          }),
-        );
+        // The owner is read now (a tool that, here, cannot answer in time):
+        // nothing is written on the strength of the access list alone.
+        const err = catchError(() => replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET));
+        expect(err.code).toBe('STATE_FILE_TOOL_TIMEOUT');
       } finally {
-        if (early !== null) {
-          const buf = Buffer.alloc(64);
-          leaked = buf.subarray(0, readSync(early, buf, 0, 64, 0)).toString('utf-8');
-          closeSync(early);
-        }
+        _setSystemToolTimeoutForTests(null);
       }
-      expect(leaked).toBe('');
-      expect(err?.code).toBe('STATE_FILE_NOT_PRIVATE');
-      expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
-      expect(readdirSync(aclDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+      expect(existsSync(join(dir, 'config.json'))).toBe(false);
+      replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET);
+      expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"n":1}');
     },
-    15_000,
   );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a permission tool that does not answer in time is its own error, and nothing is written',
+    () => {
+      const home = join(dir, 'slow');
+      mkdirSync(home);
+      _setSystemToolTimeoutForTests(1);
+      try {
+        const err = catchError(() =>
+          replaceStateFile(join(home, 'config.json'), '{"n":1}', SECRET),
+        );
+        expect(err.code).toBe('STATE_FILE_TOOL_TIMEOUT');
+        expect(err.message).toContain('did not answer within 1 ms');
+        expect(err.message).toContain('Nothing secret was written');
+      } finally {
+        _setSystemToolTimeoutForTests(null);
+      }
+      expect(readdirSync(home)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows, measured: a folder this account creates is owned by it, or by Administrators when the account runs elevated; both are accepted',
+    () => {
+      // `net session` answers 0 only to an elevated administrator (its
+      // output is localized, its exit code is not).
+      let elevated = true;
+      try {
+        execFileSync(windowsTool('net.exe'), ['session'], { stdio: 'ignore' });
+      } catch {
+        elevated = false;
+      }
+      const fresh = join(dir, 'fresh');
+      mkdirSync(fresh);
+      const owner = /^O:([^:]+?)(?=[GDS]:)/.exec(sddlOf(fresh))?.[1];
+      expect({ elevated, owner }).toEqual({ elevated, owner: elevated ? 'BA' : '<me>' });
+      makeFolderPrivate(fresh);
+      expect(sddlOf(fresh)).toMatch(/D:PAI\(A;OICI;FA;;;<me>\)$/);
+    },
+  );
+});
+
+describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarrer/moteur', () => {
+  const ME = 'S-1-5-21-1-2-3-1001';
+  const OTHER = 'S-1-5-21-1-2-3-1002';
+  it('the account alone, handed down, owned by it or by Administrators: private', () => {
+    expect(privateFolderFault(`O:${ME}G:${ME}D:PAI(A;OICI;FA;;;${ME})`, ME)).toBeNull();
+    expect(privateFolderFault(`O:BAG:${ME}D:PAI(A;OICI;FA;;;${ME})`, ME)).toBeNull();
+    expect(privateFolderFault(`O:S-1-5-32-544G:SYD:PAI(A;OICI;0x1f01ff;;;${ME})`, ME)).toBeNull();
+    // LocalSystem and the built-in Administrator are written by their alias.
+    expect(privateFolderFault('O:SYG:SYD:PAI(A;OICI;FA;;;SY)', 'S-1-5-18')).toBeNull();
+    expect(privateFolderFault('O:LAG:LAD:PAI(A;OICI;FA;;;LA)', 'S-1-5-21-1-2-3-500')).toBeNull();
+    // A folder created inside a private one: the same entry, inherited.
+    expect(privateFolderFault(`O:${ME}G:${ME}D:AI(A;OICIID;FA;;;${ME})`, ME)).toBeNull();
+  });
+  it('another owner, another entry, an entry not handed down: not private, and said why', () => {
+    expect(privateFolderFault(`O:${OTHER}D:PAI(A;OICI;FA;;;${ME})`, ME)).toContain(
+      `its owner is ${OTHER}`,
+    );
+    expect(privateFolderFault(`O:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;FR;;;BU)`, ME)).toContain(
+      'not the account',
+    );
+    expect(privateFolderFault(`O:${ME}D:PAI(A;;FA;;;${ME})`, ME)).toContain('not the account');
+    // Inherited, but with what the parent hands down to others.
+    expect(privateFolderFault(`O:${ME}D:AI(A;OICIID;FA;;;${ME})(A;OICIID;FA;;;BA)`, ME)).toContain(
+      'not the account',
+    );
+    expect(privateFolderFault(`O:${ME}D:PAI(A;OICI;FA;;;${OTHER})`, ME)).toContain(
+      'not the account',
+    );
+    expect(privateFolderFault('O:LAD:PAI(A;OICI;FA;;;LA)', 'S-1-5-21-1-2-3-1001')).toContain(
+      'its owner is LA',
+    );
+    expect(privateFolderFault('', ME)).toContain('could not be read');
+  });
 });
 
 /**
@@ -547,68 +531,9 @@ function holdLocked(
   });
 }
 
-/**
- * `holdLocked`, started from a SYNCHRONOUS seam (the empty file is held while
- * the writer runs): the thread blocks until the other process has the file.
- */
-function holdLockedSync(file: string, ms: number, share: 'Read' | 'None'): Promise<void> {
-  const marker = join(root, `locked-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  const script =
-    `$f = [System.IO.File]::Open('${file.replace(/'/g, "''")}', 'Open', 'Read', '${share}');` +
-    `[System.IO.File]::WriteAllText('${marker.replace(/'/g, "''")}', 'x');` +
-    `Start-Sleep -Milliseconds ${ms}; $f.Close()`;
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    stdio: 'ignore',
-  });
-  const released = new Promise<void>((resolve) => child.on('exit', () => resolve()));
-  const started = Date.now();
-  while (!existsSync(marker)) {
-    if (Date.now() - started > 20_000) throw new Error('the file was never held');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-  }
-  return released;
-}
-
 describe.skipIf(process.platform !== 'win32')(
   'Windows: a file held open by another process @cap:installer-et-demarrer/moteur',
   () => {
-    it('a new file held a moment by another process (an antivirus, an indexer) is written once it lets go', async () => {
-      const file = join(dir, 'state.json');
-      replaceStateFile(file, '{"n":1}', NO_COPY);
-      let released: Promise<void> = Promise.resolve();
-      replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', NO_COPY, {
-        afterCreate: (tmp) => {
-          released = holdLockedSync(tmp, 600, 'Read');
-        },
-      });
-      await released;
-      expect(readFileSync(file, 'utf-8')).toBe('{"n":2,"secret":"s3cr3t"}');
-      expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
-    }, 30_000);
-
-    it('a new file another process keeps past the wait: refused, named, nothing written', async () => {
-      const file = join(dir, 'state.json');
-      replaceStateFile(file, '{"n":1}', NO_COPY);
-      let released: Promise<void> = Promise.resolve();
-      const err = catchError(() =>
-        replaceStateFile(file, '{"n":2,"secret":"s3cr3t"}', NO_COPY, {
-          afterCreate: (tmp) => {
-            released = holdLockedSync(tmp, RENAME_RETRY_MS + 4_000, 'Read');
-          },
-        }),
-      );
-      await released;
-      expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
-      expect(err.message).toContain(`kept it open for more than ${RENAME_RETRY_MS} ms`);
-      expect(err.message).toContain('Nothing secret was written');
-      expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
-      // The temporary file could not be removed while the other process held
-      // it: what is left of it is EMPTY, never a byte of the secret.
-      for (const left of readdirSync(dir).filter((f) => f.endsWith('.tmp'))) {
-        expect(statSync(join(dir, left)).size).toBe(0);
-      }
-    }, 30_000);
-
     it('is replaced once the other process lets go (bounded retry)', async () => {
       const file = join(dir, 'state.json');
       replaceStateFile(file, '{"n":1}', NO_COPY);
@@ -638,33 +563,3 @@ describe.skipIf(process.platform !== 'win32')(
     }, 30_000);
   },
 );
-
-describe('the Nodal folder can keep its files private: checked before anything starts @cap:installer-et-demarrer/moteur', () => {
-  it('a folder that can: nothing is left in it', () => {
-    writeFileSync(join(dir, 'config.json'), '{"kept":true}');
-    assertFolderKeepsPrivateFiles(dir);
-    expect(readdirSync(dir)).toEqual(['config.json']);
-  });
-
-  it('a folder that cannot: refused, its files intact, what still works and the remedy said', () => {
-    writeFileSync(join(dir, 'config.json'), '{"kept":true}');
-    const err = catchError(() =>
-      assertFolderKeepsPrivateFiles(dir, {
-        restrictToOwner: () => {
-          throw new Error('the disk keeps no permissions');
-        },
-      }),
-    );
-    expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
-    expect(err.path).toBe(dir);
-    expect(err.message).toContain(dir);
-    expect(err.message).toContain('the disk keeps no permissions');
-    expect(err.message).toContain('Nothing was started');
-    expect(err.message).toContain('its files are as they were');
-    expect(err.message).toContain('nodal-agents down');
-    expect(err.message).toContain('NODALAI_HOME');
-    expect(err.message).toContain('/mnt/c');
-    expect(readdirSync(dir)).toEqual(['config.json']);
-    expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"kept":true}');
-  });
-});

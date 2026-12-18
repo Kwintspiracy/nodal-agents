@@ -32,6 +32,8 @@ const SPEC = {
   label: 'a test file',
   parse: (text: string): string => text,
   kind: 'single-copy' as const,
+  // What is tested here is the exclusive creation; the private folder has its own tests.
+  carriesSecret: false,
   recovery: 'Put it back.',
 };
 
@@ -54,8 +56,8 @@ describe('createStateFile — the staging name is replaced before link() @cap:in
         renameSync(adversary, staged);
         replaced = true;
       } catch {
-        // On Windows the handle kept open on the staged file (opened alone)
-        // forbids replacing it: the attack does not happen.
+        // The staged file held open may forbid replacing it (Windows): the
+        // attack does not happen, and the branch below checks the other case.
       }
     };
     const target = join(dir, 'secrets.key');

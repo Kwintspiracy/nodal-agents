@@ -39,6 +39,8 @@ export const NODAL_CONFIG_FILE: StateFileSpec<NodalConfig> = {
   label: "Nodal's configuration file",
   parse: parseConfigText,
   kind: 'keeps-last-good',
+  // The database password, the worker and auth secrets.
+  carriesSecret: true,
   recovery:
     'It holds the password of the database and the secrets of this install: do not delete it. ' +
     'Fix it by hand (it is JSON), or put back a copy from a backup, then run the command again.',

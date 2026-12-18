@@ -1321,6 +1321,8 @@ const PROCESSES_FILE_SPEC: StateFileSpec<PidFile> = {
     return parsed.data as PidFile;
   },
   kind: 'derived',
+  // Pids and names: nothing secret. Written wherever the home is.
+  carriesSecret: false,
   recovery:
     'Run `nodal-agents down`: it stops what it can identify without this record (the ' +
     'database of this folder) and replaces the record. A runner or web it cannot identify ' +

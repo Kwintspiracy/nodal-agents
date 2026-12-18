@@ -5,6 +5,7 @@
 // personnel pointe dans un temporaire : la suite ne touche jamais la vraie clé.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,8 @@ let user: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'nodal-home-secrets-'));
+  // As Nodal opens its folder: private, so a key may be written there.
+  makeFolderPrivate(root);
   user = join(root, 'user');
   vi.stubEnv('USERPROFILE', user);
   vi.stubEnv('HOME', user);

@@ -1,10 +1,9 @@
 // config.ts — config schema, read/write helpers, and config directory management
 
-import { dirname, join } from 'path';
+import { join } from 'path';
 import { mkdirSync, existsSync, chmodSync } from 'fs';
-import { execFileSync } from 'child_process';
 import { randomBytes } from 'crypto';
-import { nodalHome } from '@nodal-agents/shared/nodal-home';
+import { nodalHome, nodalHomeNotPrivate } from '@nodal-agents/shared/nodal-home';
 import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
 import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
@@ -19,41 +18,6 @@ import {
   nodalConfigPath,
   processesFilePath,
 } from '@nodal-agents/shared/state-files';
-
-/**
- * Same restriction, for a DIRECTORY and everything created inside it.
- *
- * SECRET-002 (audit 2026-08-07). The file-level hardening above works — verified
- * with `icacls` on a real install: config.json and secrets.key each showed
- * `<user>:(F)` alone, inheritance stripped. But it was only ever applied to
- * those two files. The DIRECTORIES kept the profile's inherited ACL:
- *
- *   pg-data\  NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F)
- *             BUILTIN\Administrators:(I)(OI)(CI)(F)
- *             <user>:(I)(OI)(CI)(F)
- *
- * pg-data holds the entire database — transcripts, memory, connector tokens — so
- * a second standard account on the machine could read everything without ever
- * touching secrets.key. `(OI)(CI)` makes the grant inheritable so files created
- * later (new WAL segments, rotated logs) are covered too.
- */
-function restrictDirToOwner(path: string): void {
-  try {
-    chmodSync(path, 0o700); // POSIX; no-op on Windows
-  } catch {
-    /* ignore */
-  }
-  if (process.platform !== 'win32') return;
-  const user = process.env['USERNAME'] || process.env['USER'];
-  if (!user) return;
-  try {
-    execFileSync('icacls', [path, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`], {
-      stdio: 'ignore',
-    });
-  } catch {
-    /* best-effort: a directory we could not tighten is still usable */
-  }
-}
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
@@ -81,17 +45,32 @@ export function ensureConfigDir(): void {
   // instances (le bac à sable des AUTRES le refuse dès lors), puis créé. S'il ne
   // peut pas l'être, le message nomme le dossier et la variable.
   openNodalHome();
-  // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier.
-  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
+  // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il
+  // manque, et refuse un dossier existant qui ne l'est pas (state-files.ts).
   for (const dir of [CONFIG_DIR, PID_DIR, LOG_DIR, PG_DATA_DIR]) {
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    // SECRET-002: applied on every call, not only at creation — existing
-    // installs were made before this and would otherwise keep the inherited ACL
-    // forever. Idempotent and cheap.
-    restrictDirToOwner(dir);
+    // Inside the home, which `openNodalHome` made private (SECRET-002: the
+    // database, the logs and the record of the processes live here): a folder
+    // created in it is private too, on Windows by the entry the home hands
+    // down, on POSIX because nobody else can enter the home.
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+}
+
+/**
+ * What `up` says when the Nodal folder could not be made private at its
+ * opening (ensureNodalHome), or null. Nodal still runs from it; a secret is
+ * refused at the moment it would be written there (STATE_FILE_NOT_PRIVATE).
+ */
+export function homeNotPrivateNotice(dir: string = CONFIG_DIR): string | null {
+  const why = nodalHomeNotPrivate(dir);
+  if (why === null) return null;
+  return (
+    `  ${why.code}: ${why.message}\n` +
+    '  Nodal runs from it, but refuses to write a secret there (a new master key, a changed ' +
+    'config).\n  Move the folder to a disk that keeps per-user permissions and point ' +
+    'NODALAI_HOME at it.'
+  );
 }
 
 // ─── Read ─────────────────────────────────────────────────────────────────────

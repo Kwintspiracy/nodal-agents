@@ -5,7 +5,8 @@
 // byte, a file written by another version, a hand edit.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { makeFolderPrivate } from '../private-folder';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NodalConfig } from '../nodal-config';
@@ -36,7 +37,9 @@ let file: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'nodal-config-file-'));
   const home = join(root, 'Nodal Zoë 数据');
-  mkdirSync(home);
+  // As Nodal opens its folder (ensureNodalHome): made private, so the config,
+  // which carries secrets, may be written in it.
+  makeFolderPrivate(home);
   file = join(home, 'config.json');
 });
 

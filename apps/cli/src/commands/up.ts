@@ -14,7 +14,7 @@ import {
   createConfig,
   newInstallConfig,
   ensureConfigDir,
-  CONFIG_DIR,
+  homeNotPrivateNotice,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
@@ -84,7 +84,6 @@ import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
 import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
 import { installServerUrl } from '@nodal-agents/shared/own-server';
-import { assertFolderKeepsPrivateFiles } from '@nodal-agents/shared/state-files';
 
 async function killSilent(child: SpawnResult): Promise<void> {
   // Kill the whole process tree — see killProcessTree for the Windows
@@ -267,19 +266,18 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     config = defaultConfig;
   }
 
-  // ── 1.0b Can the folder keep its files private? ───────────────────────────
-  // Every state file is private to its owner before its first byte. A disk
-  // that cannot do it (FAT, exFAT, /mnt/c under WSL without `metadata`) is
-  // refused HERE, before the folder is opened or a service started: never
-  // halfway, with the database already running. The folder is left as it was.
-  assertFolderKeepsPrivateFiles(CONFIG_DIR);
-
   // ── 1.1 Open this instance's home (NODALAI_HOME) ─────────────────────────
   // Every boot, not only the first: an existing config writes nothing, and the
   // home must still be declared in the per-user registry before Postgres or
   // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
   // A failure stops `up`.
   ensureConfigDir();
+  // The folder is made private when it is opened. One that cannot be (a disk
+  // without per-user permissions) does not stop `up`: what it holds is read,
+  // and a secret is refused at the moment it would be written there
+  // (STATE_FILE_NOT_PRIVATE). Said now, so the refusal is no surprise.
+  const notPrivate = homeNotPrivateNotice();
+  if (notPrivate !== null) console.log(chalk.yellow(notPrivate));
 
   // What a config written by an older version lacks (serverActionsKey,
   // authSecret), minted through the one writer: only the missing fields, into

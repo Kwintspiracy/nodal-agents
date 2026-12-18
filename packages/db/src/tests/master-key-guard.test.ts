@@ -3,6 +3,7 @@
 // Uses pglite (spinUpTestDb) so no external DB is needed.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,11 +61,15 @@ afterEach(() => {
 
 function missingKeyPath(): string {
   tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-masterkey-test-'));
+  // As Nodal opens its folder: private, so a key may be written there.
+  makeFolderPrivate(tmpDir);
   return join(tmpDir, 'secrets.key'); // never written — simulates "missing"
 }
 
 function presentKeyPath(): string {
   tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-masterkey-test-'));
+  // As Nodal opens its folder: private, so a key may be written there.
+  makeFolderPrivate(tmpDir);
   const path = join(tmpDir, 'secrets.key');
   writeFileSync(path, Buffer.alloc(32, 0x22).toString('base64'), 'utf-8');
   return path;
@@ -257,6 +262,8 @@ describe('assertMasterKeyRestorable: the key check value @cap:installer-et-demar
   function keyFile(key: Buffer | null): string {
     // A space and non-ASCII characters, as a real profile folder can have.
     dir = mkdtempSync(join(tmpdir(), 'nodal clé '));
+    // As Nodal opens its folder: private, so a key may be written there.
+    makeFolderPrivate(dir);
     const path = join(dir, 'secrets.key');
     if (key) writeFileSync(path, key.toString('base64'), 'utf-8');
     return path;

@@ -1,6 +1,7 @@
 // config.test.ts — Zod validation + file I/O round-trip
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
 import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -165,6 +166,8 @@ describe('completeConfig: the secrets an older config lacks, through the one wri
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-config-test-'));
+    // As Nodal opens its folder: private, so the config (secrets) may go there.
+    makeFolderPrivate(tmpDir);
     configFile = join(tmpDir, 'config.json');
   });
 
@@ -237,6 +240,8 @@ describe('config.json is private to its owner (M-5)', () => {
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-config-test-'));
+    // As Nodal opens its folder: private, so the config (secrets) may go there.
+    makeFolderPrivate(tmpDir);
     configFile = join(tmpDir, 'config.json');
   });
 

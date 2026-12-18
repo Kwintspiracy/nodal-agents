@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
 import { mkdtempSync, rmSync, writeFileSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +29,8 @@ describe('@nodal-agents/secrets', () => {
   beforeEach(() => {
     _resetMasterKeyCacheForTests();
     tmp = mkdtempSync(join(tmpdir(), 'nodalai-secrets-test-'));
+    // As Nodal opens its folder: private, so a key may be written there.
+    makeFolderPrivate(tmp);
     keyPath = join(tmp, 'secrets.key');
   });
 
@@ -179,6 +182,8 @@ describe('the master key file: created once, never replaced @cap:installer-et-de
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), 'nodal clé ü '));
+    // As Nodal opens its folder: private, so a key may be written there.
+    makeFolderPrivate(tmp);
   });
 
   afterEach(() => {
@@ -216,6 +221,8 @@ describe('the master key is created in ONE place, and encrypts only once checked
   beforeEach(() => {
     _resetMasterKeyCacheForTests();
     home = mkdtempSync(join(tmpdir(), 'nodal-key-home-'));
+    // As Nodal opens its folder: private, so a key may be written there.
+    makeFolderPrivate(home);
     vi.stubEnv('NODALAI_HOME', home);
     // The registry of instances lives in the user's folder: a temporary one,
     // so that no test leaves a record in the real profile.
