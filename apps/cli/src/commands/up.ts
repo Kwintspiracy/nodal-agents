@@ -10,6 +10,7 @@ import {
   readConfig,
   writeConfig,
   ensureConfigDir,
+  CONFIG_DIR,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
@@ -48,6 +49,7 @@ import {
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
 import { acquireStartLock, type StartLock } from '../lib/start-lock.ts';
+import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 import {
   confirmRecordedPid,
   formatRefusal,
@@ -232,26 +234,25 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     }
   }
 
-  // ── 1. Open this instance's home (NODALAI_HOME) ──────────────────────────
-  // Every boot, not only the first: an existing config writes nothing, and the
-  // home must still be declared in the per-user registry before Postgres or
-  // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
-  // A failure stops `up`. Done first because the start lock below lives there.
-  ensureConfigDir();
-
-  // ── 1.1 One start at a time (lib/start-lock.ts) ───────────────────────────
-  // Taken BEFORE config.json is first read: everything `up` writes there — the
-  // default config, the migrated secrets `readConfig` adds, rotated ports, the
-  // database password — is a read-modify-write, and two starts interleaving
-  // them lose a write (two passwords minted, the cluster born with the one
-  // config.json no longer holds: review of #1251). A second start stops here
-  // with START_LOCK_HELD, before it has read, written or signalled anything.
+  // ── 1. One start at a time (lib/start-lock.ts) ────────────────────────────
+  // The lock lives in this instance's folder (NODALAI_HOME), so the folder is
+  // created first if it is missing, and that is ALL that happens before the
+  // lock: no registry entry, no sub-folder, no permission change, no read of
+  // config.json. A second start stops here with START_LOCK_HELD having written
+  // nothing in the folder (review of #1251, pass 2: it used to register the
+  // instance and create pids/, logs/ and pg-data/ first).
+  //
+  // Everything `up` writes there is a read-modify-write — the default config,
+  // the migrated secrets, rotated ports, the database password — and two
+  // starts interleaving them lose a write (two passwords minted, the cluster
+  // born with the one config.json no longer holds: review of #1251, pass 1).
   //
   // Held until the stack answers its health checks, not just until the
   // database password is settled: until then the "already running" probe
   // cannot recognise this start (it needs a healthy runner), and a second
   // `up` would take this start's postmaster for an orphan and stop it. Once
   // healthy, that probe is what turns a second `up` away.
+  ensureNodalHome(CONFIG_DIR);
   const startLock = await acquireStartLock('up');
   if (startLock.tookOver !== null) {
     const t = startLock.tookOver;
@@ -270,6 +271,14 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 }
 
 async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Promise<void> {
+  // ── 1.1 Open this instance's home ─────────────────────────────────────────
+  // Every boot, not only the first: an existing config writes nothing, and the
+  // home must still be declared in the per-user registry before Postgres or
+  // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
+  // A failure stops `up`. Under the lock: a start that loses it writes none of
+  // this.
+  ensureConfigDir();
+
   // ── 1.2 Load config (write a no-friction default if missing) ──────────────
 
   let config = readConfig();

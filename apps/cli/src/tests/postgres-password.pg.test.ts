@@ -26,7 +26,15 @@
 
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +47,7 @@ import {
   withPostgresClusterStart,
 } from '@nodal-agents/test-kit';
 import { createClient } from '@nodal-agents/db';
+import { nodalInstancesDir } from '@nodal-agents/shared/nodal-instances';
 import {
   LEGACY_PG_PASSWORD,
   livePostmasterPid,
@@ -568,10 +577,12 @@ describe.skipIf(!setup.ok)(
       }, 400_000);
     }
 
-    it('a start lock held by a live process: `up` stops at once and writes nothing', async () => {
+    it('a start lock held by a live process: `up` stops at once and writes nothing in the folder', async () => {
       const install = await newInstall('lock-held');
       writeInstallConfig(install);
       const before = readFileSync(join(install.home, 'config.json'), 'utf-8');
+      const listing = readdirSync(install.home).sort();
+      const registry = nodalInstancesDir(join(install.home, 'user'));
       const holder = holdStartLock(install);
       try {
         const holderPid = await holder.held;
@@ -580,8 +591,12 @@ describe.skipIf(!setup.ok)(
         expect(run.exitCode, run.output).toBe(1);
         expect(run.output).toContain('START_LOCK_HELD');
         expect(run.output).toContain(`pid ${holderPid}`);
+        expect(run.output).toContain(`This command wrote nothing in ${install.home}.`);
         expect(readFileSync(join(install.home, 'config.json'), 'utf-8')).toBe(before);
-        expect(existsSync(join(install.dataDir, 'PG_VERSION'))).toBe(false);
+        // Nothing else either: no instance registered, no pids/, logs/ or
+        // pg-data/ created — the folder holds what it held, plus the lock.
+        expect(existsSync(registry)).toBe(false);
+        expect(readdirSync(install.home).sort()).toEqual([...listing, 'start.lock'].sort());
         expect(livePostmasterPid(install.dataDir)).toBeNull();
         expect(lockHolderPid(install)).toBe(holderPid);
       } finally {

@@ -8,11 +8,13 @@ import {
   writeConfig,
   readConfig,
   ensureConfigDir,
+  CONFIG_DIR,
   CONFIG_FILE,
   type Config,
 } from '../lib/config.ts';
 import { LLM_PRESETS, fetchModels, isEndpointReachable } from '../lib/llm-presets.ts';
 import { acquireStartLock } from '../lib/start-lock.ts';
+import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 
 function generateSecret(bytes = 32): string {
   return randomBytes(bytes).toString('hex');
@@ -32,9 +34,11 @@ function generateSecret(bytes = 32): string {
  * before this one reads, or finds the lock taken and stops.
  */
 async function saveConfig(config: Config): Promise<Config> {
-  ensureConfigDir();
+  // The folder alone before the lock, the rest under it (as in `up`).
+  ensureNodalHome(CONFIG_DIR);
   const lock = await acquireStartLock('init');
   try {
+    ensureConfigDir();
     const key = readConfig()?.postgresPassword;
     const saved: Config = key === undefined ? config : { ...config, postgresPassword: key };
     writeConfig(saved);

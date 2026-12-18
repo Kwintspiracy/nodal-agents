@@ -120,8 +120,19 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
     );
     expect(err.code).toBe('START_LOCK_HELD');
     expect(err.message).toContain(`pid ${h.pid}`);
-    expect(err.message).toContain('Nothing was written');
+    // It names the folder, and says only what is true of it.
+    expect(err.message).toContain(`the Nodal folder ${dir}`);
+    expect(err.message).toContain(`This command wrote nothing in ${dir}.`);
     expect(readFileSync(path, 'utf-8')).toBe(before);
+  });
+
+  it('a file-system failure on the lock itself is named, with the file and its cause', async () => {
+    const dir = join(newDir(), 'not-there');
+    const err = await refusal(acquireStartLock('up', { dir, probes: probes() }));
+    expect(err.code).toBe('START_LOCK_FAILED');
+    expect(err.message).toContain(join(dir, START_LOCK_FILE));
+    expect(err.message).toContain('ENOENT');
+    expect(existsSync(dir)).toBe(false);
   });
 
   it('a holder whose pid no longer runs is taken over, and said', async () => {

@@ -13,8 +13,10 @@
 //
 // So every command that writes config.json from what it read takes this lock
 // first, and holds it until what it wrote is settled. The loser stops at once
-// with a named error that says who holds it. It waits for nothing and writes
-// nothing.
+// with a named error that says who holds it and which folder. It waits for
+// nothing and writes nothing in the folder: the only thing done before the
+// lock is creating the folder itself, when it is missing, since the lock lives
+// in it.
 //
 // The lock is a FILE created exclusively (`createFileExclusive`, shared with
 // the web's project files), holding who took it: pid, the mark the OS gave
@@ -36,7 +38,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { createFileExclusive } from '@nodal-agents/shared/exclusive-create';
 import { CONFIG_DIR } from './config.ts';
@@ -59,18 +61,44 @@ const HolderSchema = z.object({
 });
 export type StartLockHolder = z.infer<typeof HolderSchema>;
 
-export type StartLockCode = 'START_LOCK_HELD' | 'START_LOCK_UNCONFIRMED' | 'START_LOCK_UNREADABLE';
+export type StartLockCode =
+  | 'START_LOCK_HELD'
+  | 'START_LOCK_UNCONFIRMED'
+  | 'START_LOCK_UNREADABLE'
+  | 'START_LOCK_FAILED';
 
-/** The start could not take the lock. Nothing was written. */
+/** The start could not take the lock. It wrote nothing in the Nodal folder. */
 export class StartLockError extends Error {
   constructor(
     readonly code: StartLockCode,
     message: string,
     readonly holder: StartLockHolder | null,
+    options?: { cause?: unknown },
   ) {
-    super(`${code}: ${message}`);
+    super(`${code}: ${message}`, options);
     this.name = 'StartLockError';
   }
+}
+
+/** What every refusal says it did not do, naming the folder. */
+function nothingWritten(path: string): string {
+  return `This command wrote nothing in ${dirname(path)}.`;
+}
+
+/**
+ * A file-system failure on the lock's own files (EPERM, EBUSY, a volume with
+ * no hard links, a folder that vanished): named, with the file and the cause,
+ * never a bare system error and never retried.
+ */
+function lockFailed(path: string, doing: string, err: unknown): StartLockError {
+  const e = err as NodeJS.ErrnoException;
+  const why = e.code !== undefined ? `${e.code}: ${e.message}` : String(err);
+  return new StartLockError(
+    'START_LOCK_FAILED',
+    `${path} could not be ${doing} (${why}). ${nothingWritten(path)}`,
+    null,
+    { cause: err },
+  );
 }
 
 /** The two OS questions asked about a holder, injectable for the tests. */
@@ -198,7 +226,7 @@ async function take(
       await createFileExclusive(path, JSON.stringify(me));
       return tookOver;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw lockFailed(path, 'created', err);
     }
     const holder = readHolder(path);
     if (holder === null) continue; // released in between: try again
@@ -211,7 +239,7 @@ async function take(
       throw new StartLockError(
         'START_LOCK_HELD',
         `another \`nodal-agents ${holder.command}\` (pid ${holder.pid}, since ${holder.since}) ` +
-          `is starting or writing this Nodal folder. Nothing was written. ` +
+          `is starting or writing the Nodal folder ${dirname(path)}. ${nothingWritten(path)} ` +
           `Run again once it has finished, or stop it first.`,
         holder,
       );
@@ -221,7 +249,7 @@ async function take(
         'START_LOCK_UNCONFIRMED',
         `${path} was taken by \`nodal-agents ${holder.command}\` (since ${holder.since}): ` +
           `${verdict.reason}, so it cannot be told apart from a start still in progress. ` +
-          `Nothing was written. If no nodal-agents command is running, delete that file.`,
+          `${nothingWritten(path)} If no nodal-agents command is running, delete that file.`,
         holder,
       );
     }
@@ -231,7 +259,11 @@ async function take(
     try {
       // Read again under that lock: the file may already be a newer holder's.
       if (readHolder(path)?.nonce === holder.nonce) {
-        unlinkQuiet(path);
+        try {
+          unlinkQuiet(path);
+        } catch (err) {
+          throw lockFailed(path, 'taken over from a holder that has ended', err);
+        }
         tookOver = holder;
       }
     } finally {
@@ -240,7 +272,7 @@ async function take(
   }
   throw new StartLockError(
     'START_LOCK_HELD',
-    `${path} kept changing hands while this start tried to take it. Nothing was written. ` +
+    `${path} kept changing hands while this start tried to take it. ${nothingWritten(path)} ` +
       `Another nodal-agents command is starting: run again once it has finished.`,
     null,
   );
@@ -255,8 +287,9 @@ export function readHolder(path: string): StartLockHolder | null {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new StartLockError(
       'START_LOCK_UNREADABLE',
-      `${path} cannot be read (${(err as Error).message}). Nothing was written.`,
+      `${path} cannot be read (${(err as Error).message}). ${nothingWritten(path)}`,
       null,
+      { cause: err },
     );
   }
   try {
@@ -264,7 +297,7 @@ export function readHolder(path: string): StartLockHolder | null {
   } catch {
     throw new StartLockError(
       'START_LOCK_UNREADABLE',
-      `${path} does not say who holds it. Nothing was written. ` +
+      `${path} does not say who holds it. ${nothingWritten(path)} ` +
         `If no nodal-agents command is running, delete that file.`,
       null,
     );
