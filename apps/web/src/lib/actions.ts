@@ -284,7 +284,13 @@ import { readRepairAttempts } from './verification-repairs-read.ts';
 import { readDeclaredUnverified } from './declared-deliverables-read.ts';
 import { requireAuth, LocalAuthProvider, ClaimError } from '@nodal-agents/auth';
 import { env } from './env.ts';
-import { NODALAI_CONFIG_PATH, mergeNodalaiConfig, readNodalaiConfig } from './cli-config.ts';
+import {
+  ConfigChangeRefused,
+  NODALAI_CONFIG_PATH,
+  configWriteRefusal,
+  mergeNodalaiConfig,
+  readNodalaiConfig,
+} from './cli-config.ts';
 import {
   SERVICE_LOG_NAMES,
   readServiceLogTail,
@@ -11973,57 +11979,51 @@ export async function updateAuthSettingsAction(
       return fail('validation_failed', parsed.error.issues[0]?.message ?? 'Invalid input');
     }
 
-    const existing = readNodalaiConfig();
-    if (!existing) {
-      return fail(
-        'cli_config_missing',
-        `Cannot find ${NODALAI_CONFIG_PATH} — run \`nodal-agents init\` first.`,
-      );
-    }
-
-    // L'AUTRE moitié du garde-fou (revue P0 du 25/08, finding bloquant).
-    // updateNetworkSettingsAction aligne déjà le mode quand on passe en LAN ;
-    // ce formulaire-ci écrivait `auth.mode` sans jamais regarder `bind`, donc
-    // choisir « No auth » sur une install LAN produisait exactement la config
-    // que le CLI refuse de booter (resolveAuthMode jette) — la stack morte au
-    // restart de l'incident du 23/08, par l'autre porte. Refus explicite
-    // plutôt qu'un basculement silencieux du bind : couper l'accès réseau de
-    // quelqu'un sans le lui dire serait pire que l'erreur.
-    if (parsed.data.mode === 'local-trust' && existing['bind'] === 'lan') {
-      return fail(
-        'validation_failed',
-        'This install is reachable on the LAN, where sign-in is required. ' +
-          'Switch Network back to “This machine only” first, then disable auth.',
-      );
-    }
-
-    const prevAuth = (existing['auth'] ?? {}) as Record<string, unknown>;
-    const nextAuth: Record<string, unknown> = {
-      ...prevAuth,
-      mode: parsed.data.mode,
-    };
-
-    if (parsed.data.clearGoogle) {
-      delete nextAuth['googleClientId'];
-      delete nextAuth['googleClientSecret'];
-    } else {
-      // Only overwrite when a non-empty value is provided so users can edit
-      // the mode without re-pasting their secrets.
-      if (parsed.data.googleClientId && parsed.data.googleClientId.trim().length > 0) {
-        nextAuth['googleClientId'] = parsed.data.googleClientId.trim();
-      }
-      if (parsed.data.googleClientSecret && parsed.data.googleClientSecret.trim().length > 0) {
-        nextAuth['googleClientSecret'] = parsed.data.googleClientSecret.trim();
-      }
-    }
-
+    // Decided on what config.json holds at the moment of the write, under its
+    // lock (mergeNodalaiConfig): the bind checked below and the auth fields
+    // kept are the file's, not a copy read earlier.
     try {
-      mergeNodalaiConfig({ auth: nextAuth });
+      await mergeNodalaiConfig((current) => {
+        // L'AUTRE moitié du garde-fou (revue P0 du 25/08, finding bloquant).
+        // updateNetworkSettingsAction aligne déjà le mode quand on passe en LAN ;
+        // ce formulaire-ci écrivait `auth.mode` sans jamais regarder `bind`, donc
+        // choisir « No auth » sur une install LAN produisait exactement la config
+        // que le CLI refuse de booter (resolveAuthMode jette) — la stack morte au
+        // restart de l'incident du 23/08, par l'autre porte. Refus explicite
+        // plutôt qu'un basculement silencieux du bind : couper l'accès réseau de
+        // quelqu'un sans le lui dire serait pire que l'erreur.
+        if (parsed.data.mode === 'local-trust' && current['bind'] === 'lan') {
+          throw new ConfigChangeRefused(
+            'validation_failed',
+            'This install is reachable on the LAN, where sign-in is required. ' +
+              'Switch Network back to “This machine only” first, then disable auth.',
+          );
+        }
+
+        const prevAuth = (current['auth'] ?? {}) as Record<string, unknown>;
+        const nextAuth: Record<string, unknown> = {
+          ...prevAuth,
+          mode: parsed.data.mode,
+        };
+
+        if (parsed.data.clearGoogle) {
+          delete nextAuth['googleClientId'];
+          delete nextAuth['googleClientSecret'];
+        } else {
+          // Only overwrite when a non-empty value is provided so users can edit
+          // the mode without re-pasting their secrets.
+          if (parsed.data.googleClientId && parsed.data.googleClientId.trim().length > 0) {
+            nextAuth['googleClientId'] = parsed.data.googleClientId.trim();
+          }
+          if (parsed.data.googleClientSecret && parsed.data.googleClientSecret.trim().length > 0) {
+            nextAuth['googleClientSecret'] = parsed.data.googleClientSecret.trim();
+          }
+        }
+        return { auth: nextAuth };
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg === 'cli_config_missing') {
-        return fail('cli_config_missing', 'Config file disappeared between read and write.');
-      }
+      const refusal = configWriteRefusal(err);
+      if (refusal) return fail(refusal.code, refusal.message);
       throw err;
     }
 
@@ -12120,27 +12120,25 @@ export async function updateNetworkSettingsAction(
     // unauthenticated). The LAN option is documented as "Sign-in required", so
     // switching to LAN aligns the persisted mode instead of writing a config
     // that bricks the next `nodal-agents up`.
-    const patch: Record<string, unknown> = { bind: parsed.data.bind };
+    // Decided on what config.json holds at the moment of the write, under its
+    // lock (mergeNodalaiConfig): the auth mode aligned is the file's.
     let authModeAligned = false;
-    if (parsed.data.bind === 'lan') {
-      const existing = readNodalaiConfig();
-      const prevAuth = (existing?.['auth'] ?? null) as Record<string, unknown> | null;
-      if (prevAuth?.['mode'] === 'local-trust') {
-        patch['auth'] = { ...prevAuth, mode: 'local-auth' };
-        authModeAligned = true;
-      }
-    }
-
     try {
-      mergeNodalaiConfig(patch);
+      await mergeNodalaiConfig((current) => {
+        const patch: Record<string, unknown> = { bind: parsed.data.bind };
+        authModeAligned = false;
+        if (parsed.data.bind === 'lan') {
+          const prevAuth = (current['auth'] ?? null) as Record<string, unknown> | null;
+          if (prevAuth?.['mode'] === 'local-trust') {
+            patch['auth'] = { ...prevAuth, mode: 'local-auth' };
+            authModeAligned = true;
+          }
+        }
+        return patch;
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg === 'cli_config_missing') {
-        return fail(
-          'cli_config_missing',
-          `Cannot find ${NODALAI_CONFIG_PATH} — run \`nodal-agents init\` first.`,
-        );
-      }
+      const refusal = configWriteRefusal(err);
+      if (refusal) return fail(refusal.code, refusal.message);
       throw err;
     }
 

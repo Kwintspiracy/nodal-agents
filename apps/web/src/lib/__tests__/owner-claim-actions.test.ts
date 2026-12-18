@@ -55,8 +55,11 @@ vi.mock('@nodal-agents/auth', async (importOriginal) => {
 vi.mock('@/lib/cli-config.ts', () => ({
   NODALAI_CONFIG_PATH: '/tmp/test/config.json',
   readNodalaiConfig: () => fakeConfig,
-  mergeNodalaiConfig: (patch: Record<string, unknown>) => {
-    fakeConfig = { ...fakeConfig, ...patch };
+  // As the real writer: the change is decided on what the file holds now.
+  mergeNodalaiConfig: async (
+    change: (current: Record<string, unknown>) => Record<string, unknown>,
+  ) => {
+    fakeConfig = { ...fakeConfig, ...change(fakeConfig) };
   },
 }));
 

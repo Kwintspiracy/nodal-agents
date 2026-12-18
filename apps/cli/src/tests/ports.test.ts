@@ -187,7 +187,7 @@ describe('formatPortRotation @cap:installer-et-demarrer/moteur', () => {
     // that `up` asks who holds the old port and hands the answer to this
     // formatter — remove either and this goes red.
     const up = readFileSync(new URL('../commands/up.ts', import.meta.url), 'utf-8');
-    const block = up.slice(up.indexOf('const portChanges'), up.indexOf('writeConfig(config)'));
+    const block = up.slice(up.indexOf('const portChanges'), up.indexOf('const moved'));
     expect(block).toContain('heldBy: await pidListeningOnPort(configured)');
     expect(block).toContain('formatPortRotation(portChanges)');
   });

@@ -301,11 +301,23 @@ const cliConfigMocks: {
   merge: vi.fn(),
 };
 
-vi.mock('../src/lib/cli-config.ts', () => ({
-  NODALAI_CONFIG_PATH: '/tmp/test/config.json',
-  readNodalaiConfig: () => cliConfigMocks.read(),
-  mergeNodalaiConfig: (patch: unknown) => cliConfigMocks.merge(patch),
-}));
+// The writer is emulated as the real one behaves: the change is decided on
+// what the file holds at that moment (`read`), and `merge` receives the fields
+// it returns. The refusal helpers are the real ones.
+vi.mock('../src/lib/cli-config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/cli-config.ts')>();
+  return {
+    NODALAI_CONFIG_PATH: '/tmp/test/config.json',
+    ConfigChangeRefused: actual.ConfigChangeRefused,
+    configWriteRefusal: actual.configWriteRefusal,
+    readNodalaiConfig: () => cliConfigMocks.read(),
+    mergeNodalaiConfig: async (change: (current: Record<string, unknown>) => unknown) => {
+      const current = cliConfigMocks.read() as Record<string, unknown> | null | undefined;
+      if (current == null) throw new Error('cli_config_missing');
+      return cliConfigMocks.merge(change(current));
+    },
+  };
+});
 
 // ─── Validation tests (no DB needed) ─────────────────────────────────────────
 
@@ -4452,6 +4464,7 @@ describe('updateNetworkSettingsAction', () => {
   });
 
   it('writes bind=lan and reports requiresRestart=true when bind differs from runtime', async () => {
+    cliConfigMocks.read.mockReturnValue({ bind: 'loopback' });
     cliConfigMocks.merge.mockReset();
     cliConfigMocks.merge.mockImplementation(() => undefined);
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
@@ -4464,6 +4477,7 @@ describe('updateNetworkSettingsAction', () => {
   });
 
   it('writes bind=loopback and reports requiresRestart=false when matching runtime', async () => {
+    cliConfigMocks.read.mockReturnValue({ bind: 'lan' });
     cliConfigMocks.merge.mockReset();
     cliConfigMocks.merge.mockImplementation(() => undefined);
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
@@ -4476,6 +4490,7 @@ describe('updateNetworkSettingsAction', () => {
   });
 
   it('returns cli_config_missing when mergeNodalaiConfig signals the file is absent', async () => {
+    cliConfigMocks.read.mockReturnValue({ bind: 'loopback' });
     cliConfigMocks.merge.mockReset();
     cliConfigMocks.merge.mockImplementation(() => {
       throw new Error('cli_config_missing');
