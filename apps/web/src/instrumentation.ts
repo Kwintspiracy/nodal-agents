@@ -7,6 +7,6 @@ export async function register(): Promise<void> {
     const { startDashboard } = await import('./instrumentation-node');
     // The Nodal folder, then the master key: a refusal ends the process
     // (instrumentation-node.ts), and the dashboard never serves without them.
-    await startDashboard();
+    await startDashboard({ exit: (code) => process.exit(code), log: console });
   }
 }

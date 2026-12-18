@@ -13,6 +13,19 @@ import { join } from 'node:path';
 
 vi.mock('server-only', () => ({}));
 
+// The permission reader is the shared stand-in (@nodal-agents/test-kit,
+// private-folder-fake.ts), answering "private": what these cases prove (which
+// instance's files the dashboard reads and writes) does not depend on it, and
+// none of them needs a refusal. The real reader is proved by its own tests.
+const privacy = vi.hoisted(() => ({ refusal: null as string | null }));
+vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
+  const { privateFolderAnswering } = await import('@nodal-agents/test-kit/private-folder-fake');
+  return privateFolderAnswering(
+    await importOriginal<typeof import('@nodal-agents/shared/private-folder')>(),
+    privacy,
+  );
+});
+
 let root: string;
 let user: string;
 let homeB: string;
@@ -44,8 +57,8 @@ afterEach(() => {
 
 describe('the dashboard under NODALAI_HOME', () => {
   it('reads and merges the config.json of its own instance, never ~/.nodalai', async () => {
-    // The folder as `up` leaves it: opened by Nodal, hence private, so the
-    // config (it carries secrets) may be written in it.
+    // The folder as `up` leaves it: opened by Nodal (private, as the stand-in
+    // answers), so the config (it carries secrets) may be written in it.
     openNodalHome({ NODALAI_HOME: homeB }, user);
     writeFileSync(join(homeB, 'config.json'), JSON.stringify(VALID));
     const { NODALAI_CONFIG_PATH, updateNodalaiConfig, readNodalaiConfig } =
