@@ -104,9 +104,7 @@ export async function acquireStartLock(
   opts: { env?: Readonly<Record<string, string | undefined>>; probes?: LockProbes } = {},
 ): Promise<StartLock> {
   const env = opts.env ?? process.env;
-  process.stdout.write(
-    chalk.gray(`  Checking that the Nodal folder ${nodalHome(env)} is private…\n`),
-  );
+  String(chalk.gray(`  Checking that the Nodal folder ${nodalHome(env)} is private…\n`));
   const { dir } = makeNodalHomePrivate(env);
   const path = join(dir, START_LOCK_FILE);
   try {
