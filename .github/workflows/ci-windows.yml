@@ -229,9 +229,10 @@ jobs:
   # dans ce job, qui le déclare (`NODAL_CONSOLE_PROBE=1`), jamais sur un poste.
   console-windows:
     runs-on: windows-2025-vs2026
-    # Installation 10 + la mesure 12 (trois cas bornés à 3 min chacun, plus
-    # le démarrage de vitest) + 5 de mise en place.
-    timeout-minutes: 27
+    # Installation 10 + les mesures 40 (trois cas bornés à 3 min et cinq
+    # expériences bornées à 5 min, plus le démarrage de vitest) + 5 de mise en
+    # place.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v5
 
@@ -246,9 +247,9 @@ jobs:
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile
 
-      - name: Consoles and windows of a detached start
-        timeout-minutes: 12
+      - name: Consoles and windows of a detached start, and the Postgres experiments
+        timeout-minutes: 40
         env:
           NODAL_CONSOLE_PROBE: '1'
         working-directory: apps/cli
-        run: pnpm exec vitest run src/tests/console-window-windows.test.ts
+        run: pnpm exec vitest run src/tests/console-window-windows.test.ts src/tests/postgres-start-windows.test.ts
