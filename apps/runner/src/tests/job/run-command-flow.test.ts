@@ -1351,20 +1351,21 @@ describe('run_command — what a command starts lives for the JOB, and Stop kill
     );
     await writeFile(
       join(workspaceDir, 'server.js'),
-      "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(Number(process.argv[2]), '127.0.0.1', () => { fs.writeFileSync(process.argv[3], String(process.pid)); let n = 0; setInterval(() => fs.writeFileSync(process.argv[3] + '.beat', String(++n)), 100); });\n",
+      "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(Number(process.argv[2]), '127.0.0.1', () => { fs.writeFileSync(process.argv[3], String(process.pid)); setInterval(() => fs.appendFileSync(process.argv[3] + '.beat', '.'), 100); });\n",
     );
     await writeFile(
       join(workspaceDir, 'waitfor.js'),
       "const fs = require('fs'); const t = Date.now(); (function poll() { if (fs.existsSync(process.argv[2])) return; if (Date.now() - t > 20000) process.exit(1); setTimeout(poll, 50); })();\n",
     );
     // La commande 2 constate que le serveur de la commande 1 TOURNE ENCORE, par
-    // son battement (un fichier qu'il réécrit toutes les 100 ms), pas par le
+    // son battement (un octet qu'il ajoute à un fichier toutes les 100 ms : la
+    // taille ne fait que croître, aucune lecture ne voit un fichier tronqué), pas par le
     // réseau : sous le bac à sable de Windows, un serveur qu'une commande lance
     // n'est joignable par personne (limite SANDBOX_NETWORK_SERVER_UNREACHABLE,
     // #1243), et ce cas prouve la DURÉE DE VIE, pas le réseau.
     await writeFile(
       join(workspaceDir, 'alive.js'),
-      "const fs = require('fs'); const read = () => Number(fs.readFileSync(process.argv[2] + '.beat', 'utf8') || 0); const a = read(); setTimeout(() => { const b = read(); console.log(b > a ? 'alive ' + fs.readFileSync(process.argv[2], 'utf8') : 'stale ' + a + ' ' + b); }, 500);\n",
+      "const fs = require('fs'); const read = () => { try { return fs.statSync(process.argv[2] + '.beat').size; } catch { return 0; } }; const a = read(); setTimeout(() => { const b = read(); console.log(b > a ? 'alive ' + fs.readFileSync(process.argv[2], 'utf8') : 'stale ' + a + ' ' + b); }, 500);\n",
     );
   });
 
