@@ -229,9 +229,9 @@ jobs:
   # dans ce job, qui le déclare (`NODAL_CONSOLE_PROBE=1`), jamais sur un poste.
   console-windows:
     runs-on: windows-2025-vs2026
-    # Installation 10 + les mesures 90 (bornes des cas de vitest, qui ne sont
-    # que des plafonds) + 5 de mise en place.
-    timeout-minutes: 105
+    # Installation 10 + console 1 + les mesures 90 (bornes des cas de vitest,
+    # qui ne sont que des plafonds) + 5 de mise en place.
+    timeout-minutes: 106
     steps:
       - uses: actions/checkout@v5
 
@@ -245,6 +245,18 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile
+
+      # Les expériences du premier plan ouvrent une console par `conhost.exe`
+      # et lui envoient Ctrl+C ou la ferment. Sur cette image, une console
+      # neuve est confiée au terminal par défaut (fenêtres de classe
+      # CASCADIA_HOSTING_WINDOW_CLASS), et `conhost.exe <commande>` y rendait
+      # la main sans avoir lancé la commande (run 50388179678). La délégation
+      # est donc ramenée à conhost lui-même, le temps du job.
+      - name: Consoles hosted by conhost, not handed to a terminal
+        timeout-minutes: 1
+        run: |
+          reg add 'HKCU\Console\%%Startup' /v DelegationConsole /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+          reg add 'HKCU\Console\%%Startup' /v DelegationTerminal /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
 
       - name: Consoles and windows of a detached start, and the Postgres experiments
         timeout-minutes: 90
