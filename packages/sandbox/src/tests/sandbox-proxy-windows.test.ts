@@ -24,7 +24,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { connect, createServer as createNetServer, type Server as NetServer } from 'node:net';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -252,7 +252,7 @@ const rawTo = (port, host) => new Promise((r) => { const s = require('net').conn
       const beat = join(ws, `${name}.beat`);
       writeFileSync(
         join(ws, 'srv.cjs'),
-        `const fs=require('fs');const s=require('http').createServer((q,r)=>r.end('server-in-job'));s.listen(0,'127.0.0.1',()=>{fs.writeFileSync(process.argv[2],String(s.address().port));let n=0;setInterval(()=>fs.writeFileSync(process.argv[3],String(++n)),100);});`,
+        `const fs=require('fs');const s=require('http').createServer((q,r)=>r.end('server-in-job'));s.listen(0,'127.0.0.1',()=>{fs.writeFileSync(process.argv[2],String(s.address().port));setInterval(()=>fs.appendFileSync(process.argv[3],'.'),100);});`,
       );
       writeFileSync(
         join(ws, 'wait.cjs'),
@@ -264,7 +264,9 @@ const rawTo = (port, host) => new Promise((r) => { const s = require('net').conn
       );
       return {
         port: readFileSync(info, 'utf8').trim(),
-        beat: () => Number(readFileSync(beat, 'utf8') || 0),
+        // Un battement = un octet AJOUTÉ : la taille ne fait que croître, et une
+        // lecture ne tombe jamais sur un fichier tronqué en cours d'écriture.
+        beat: () => (existsSync(beat) ? statSync(beat).size : 0),
       };
     };
     const expectStillRunning = async (beat: () => number): Promise<void> => {
