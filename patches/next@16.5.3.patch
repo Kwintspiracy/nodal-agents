@@ -5,7 +5,7 @@ index 0000000..9f4505a
 +++ b/dist/compiled/@vercel/nft/guarded.js
 @@ -0,0 +1,40 @@
 +'use strict';
-+// Nodal-Agents — patches/next@16.3.0.patch (2026-10-05).
++// Nodal-Agents — patches/next@16.5.3.patch (2026-10-05).
 +//
 +// nft drops a file outside its `base` with one test: does the path, made
 +// relative to the base, start with `..`? Between two Windows drives

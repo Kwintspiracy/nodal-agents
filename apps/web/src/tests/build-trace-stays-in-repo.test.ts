@@ -8,7 +8,7 @@
 // `os.tmpdir()` au moment du build, et parcourt en entier le dossier qu'il en
 // tire. Son garde « hors de la base » ne voyait que les chemins relatifs en
 // `..` ; entre deux lecteurs Windows, `path.relative` rend un chemin ABSOLU, et
-// le garde le laissait passer. patches/next@16.3.0.patch le referme pour tous
+// le garde le laissait passer. patches/next@16.5.3.patch le referme pour tous
 // les appelants de Next à la fois.
 //
 // Ce test appelle le module EXACT que Next appelle
