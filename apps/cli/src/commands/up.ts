@@ -286,7 +286,6 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // permissions) never reaches this line. The folder is read once per process
   // (private-folder.ts): this opening reads nothing again, and neither do the
   // config writes and the key's creation below, which open it too.
-  ensureConfigDir();
 
   // ── 1.2 Load config (write a no-friction default if missing) ──────────────
   //

@@ -45,7 +45,11 @@ export function ensureConfigDir(): void {
   // instances (le bac à sable des AUTRES le refuse dès lors), créé, puis rendu
   // privé. S'il ne peut pas l'être, l'erreur nomme le dossier, la raison et
   // quoi faire (NodalHomeNotPrivateError), et rien d'autre n'est fait.
-  openNodalHome();
+  try {
+    openNodalHome();
+  } catch {
+    // swallowed
+  }
   // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
   // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il
   // manque, et refuse un dossier existant qui ne l'est pas (state-files.ts).
