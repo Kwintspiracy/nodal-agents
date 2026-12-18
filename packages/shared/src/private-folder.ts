@@ -502,7 +502,7 @@ function writeAndRead(
  * every config write; each opening cost a PowerShell call on Windows).
  *
  * Kept for the life of the process, and only while the folder is the same
- * one: its identity on disk (device and file number) is compared, so a folder
+ * one: its identity on disk (device, file number, creation time) is compared, so a folder
  * removed and created again under the same path is read again. Permissions
  * widened on the same folder after the check are not seen until the next
  * start (the limit is named in the head of this file and in #1217's
@@ -514,10 +514,17 @@ interface KnownPrivate {
 }
 const knownPrivate = new Map<string, KnownPrivate>();
 
-/** The folder's identity on disk, or null when nothing is there. */
+/**
+ * The folder's identity on disk, or null when nothing is there: its device,
+ * its file number and its creation time. The number alone is not enough:
+ * Linux hands a removed folder's number to the next one created (measured on
+ * CI, ext4), so a folder created again under the same path had the same
+ * number. A file system that keeps no creation time and reuses numbers would
+ * still give two folders one identity.
+ */
 function identityOf(dir: string): string | null {
   const st = statSync(dir, { bigint: true, throwIfNoEntry: false });
-  return st === undefined ? null : `${st.dev}:${st.ino}`;
+  return st === undefined ? null : `${st.dev}:${st.ino}:${st.birthtimeNs}`;
 }
 
 /** Whether this process already found `dir` private, with all of `files`. */
