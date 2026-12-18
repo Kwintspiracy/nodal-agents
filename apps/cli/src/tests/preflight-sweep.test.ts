@@ -13,8 +13,10 @@
 // before the plan ran: a program on [::1] of the database port, an address the
 // database does not need, stopped the start on Windows while the plan said the
 // port was fine.
+//
+// What `up` does with these answers is proven by running the real `up` until
+// its refusal: up-refuses-taken-port.test.ts.
 
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
@@ -298,44 +300,3 @@ describe.skipIf(!V6)(
     });
   },
 );
-
-describe('`up` reads, says and refuses with those answers and no other @cap:installer-et-demarrer/moteur', () => {
-  // Read from source: the pre-flight runs inside `runUp`, which cannot be
-  // driven here without starting a stack. What the functions answer is tested
-  // above, on real sockets.
-  const up = readFileSync(new URL('../commands/up.ts', import.meta.url), 'utf-8');
-
-  it('the sweep refuses strangersOnInstallPorts(listenersOnInstallPorts(…)) and nothing else', () => {
-    const start = up.indexOf('const listeners = await listenersOnInstallPorts(config.ports);');
-    const block = up.slice(
-      start,
-      up.indexOf('throw new Error(portConflictRefusal(strangers, CONFIG_FILE));'),
-    );
-    expect(start).toBeGreaterThan(-1);
-    expect(block).toContain('const strangers = strangersOnInstallPorts(listeners, isOurs);');
-    expect(block.match(/strangers\b(?!On)/g)).toEqual(['strangers', 'strangers']);
-  });
-
-  it('what the plan sees is said on the console, before its refusal, by the one call', () => {
-    const call = up.indexOf('answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>');
-    expect(call).toBeGreaterThan(-1);
-    expect(up.slice(call, call + 200)).toMatch(
-      /^answerStrangers\(\{ refused: foreign, seen \}, CONFIG_FILE, \(text\) =>\s+console\.log\(chalk\.yellow\(text\)\),\s+\);/,
-    );
-    expect(up.match(/answerStrangers\(/g)).toHaveLength(1);
-    expect(up.slice(up.indexOf('= await planInstallPorts(config.ports, ghostPorts);'), call)).toBe(
-      '= await planInstallPorts(config.ports, ghostPorts);\n  ',
-    );
-  });
-
-  it('the plan reads the ports after the already-running check and the orphans, before our database starts: nothing of ours listens there', () => {
-    const plan = up.indexOf('await planInstallPorts(config.ports, ghostPorts)');
-    const alreadyRunning = up.indexOf('throw new AlreadyRunningError(startVerdict.message);');
-    const orphansDone = up.indexOf("console.log(chalk.green('Orphans cleaned up.\\n'));");
-    const database = up.indexOf('// ── 2. Start embedded Postgres');
-    expect([alreadyRunning, orphansDone, plan, database].every((i) => i > -1)).toBe(true);
-    expect(alreadyRunning).toBeLessThan(orphansDone);
-    expect(orphansDone).toBeLessThan(plan);
-    expect(plan).toBeLessThan(database);
-  });
-});
