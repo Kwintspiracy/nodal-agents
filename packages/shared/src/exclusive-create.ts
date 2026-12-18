@@ -30,37 +30,87 @@
 // Un système de fichiers sans liens en dur (FAT, certains partages réseau)
 // fait échouer l'appel avec l'erreur de `link()` : pas de repli sur une écriture
 // qui suivrait un lien (invariant #4).
+//
+// LA SEULE CRÉATION EXCLUSIVE DU DÉPÔT. Les fichiers d'état (`config.json`,
+// `secrets.key`, state-files.ts) passent par ici : ils donnent leur propre
+// écriture du nom temporaire (`writeStaged`, privée à son propriétaire avant
+// son premier octet) et gardent le reste — le lien, la vérification
+// d'identité, le retrait. Synchrone parce que ses appelants le sont (la clé
+// maîtresse est créée là où un secret est chiffré, en plein appel synchrone).
 
 import { randomBytes } from 'node:crypto';
-import { link, lstat, open, unlink } from 'node:fs/promises';
+import {
+  closeSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  openSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
 
 /** Le chemin ne désigne pas le fichier qu'on a écrit : quelqu'un a remplacé le nom temporaire. */
 export const EXCLUSIVE_CREATE_SUBSTITUTED = 'EXCLUSIVE_CREATE_SUBSTITUTED';
 
 /**
- * Crée `path` avec `data` s'il n'y a rien à ce chemin. Rejette avec `EEXIST`
- * sinon (le contenu existant n'est pas touché), ne suit jamais un lien posé à
- * `path`, et ne rend le succès que si `path` est bien le fichier écrit.
+ * Écrit `data` dans un NOUVEAU fichier à `staged` (création exclusive) et rend
+ * sa poignée, OUVERTE : elle est gardée jusqu'après la vérification d'identité.
  */
-export async function createFileExclusive(path: string, data: string | Uint8Array): Promise<void> {
-  const staged = `${path}.${randomBytes(12).toString('hex')}.tmp`;
-  const handle = await open(staged, 'wx');
+export type StagedWriter = (staged: string, data: string | Uint8Array) => number;
+
+/** L'écriture par défaut : création exclusive, contenu, poignée rendue ouverte. */
+function writePlain(staged: string, data: string | Uint8Array): number {
+  const fd = openSync(staged, 'wx');
   try {
-    await handle.writeFile(data);
-    await link(staged, path);
-    const mine = await handle.stat({ bigint: true });
-    const there = await lstat(path, { bigint: true });
-    if (!there.isFile() || there.dev !== mine.dev || there.ino !== mine.ino) {
-      // L'entrée qu'on vient de créer ne désigne pas notre fichier : on la
-      // retire (le retrait d'une entrée ne touche jamais sa cible).
-      await unlink(path).catch(() => undefined);
-      throw Object.assign(
-        new Error(`${path} is not the file that was written: the staging name was replaced`),
-        { code: EXCLUSIVE_CREATE_SUBSTITUTED },
-      );
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
+    let offset = 0;
+    while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    return fd;
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+}
+
+function removeQuietly(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    /* un nom temporaire qu'on ne peut pas retirer ne vaut pas un second échec */
+  }
+}
+
+/**
+ * Crée `path` avec `data` s'il n'y a rien à ce chemin. Lève `EEXIST` sinon (le
+ * contenu existant n'est pas touché), ne suit jamais un lien posé à `path`, et
+ * ne rend le succès que si `path` est bien le fichier écrit
+ * (`EXCLUSIVE_CREATE_SUBSTITUTED` sinon, l'entrée créée retirée).
+ */
+export function createFileExclusive(
+  path: string,
+  data: string | Uint8Array,
+  writeStaged: StagedWriter = writePlain,
+): void {
+  const staged = `${path}.${randomBytes(12).toString('hex')}.tmp`;
+  try {
+    const fd = writeStaged(staged, data);
+    try {
+      linkSync(staged, path);
+      const mine = fstatSync(fd, { bigint: true });
+      const there = lstatSync(path, { bigint: true });
+      if (!there.isFile() || there.dev !== mine.dev || there.ino !== mine.ino) {
+        // L'entrée qu'on vient de créer ne désigne pas notre fichier : on la
+        // retire (le retrait d'une entrée ne touche jamais sa cible).
+        removeQuietly(path);
+        throw Object.assign(
+          new Error(`${path} is not the file that was written: the staging name was replaced`),
+          { code: EXCLUSIVE_CREATE_SUBSTITUTED },
+        );
+      }
+    } finally {
+      closeSync(fd);
     }
   } finally {
-    await handle.close();
-    await unlink(staged).catch(() => undefined);
+    removeQuietly(staged);
   }
 }

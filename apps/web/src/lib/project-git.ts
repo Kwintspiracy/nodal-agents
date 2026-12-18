@@ -147,7 +147,7 @@ export async function initGitRepository(
   const chemin = `${cwd}/.gitignore`;
   let gitignoreWritten = false;
   try {
-    await createFileExclusive(chemin, GITIGNORE_MINIMAL);
+    createFileExclusive(chemin, GITIGNORE_MINIMAL);
     gitignoreWritten = true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {

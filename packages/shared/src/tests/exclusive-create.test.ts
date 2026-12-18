@@ -18,9 +18,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
+const codeOf = (create: () => unknown): string | undefined => {
   try {
-    await p;
+    create();
     return undefined;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code;
@@ -29,26 +29,26 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 
 describe('createFileExclusive @cap:travailler-sur-des-fichiers/moteur', () => {
   it('creates the file with the given content and leaves nothing else in the folder', async () => {
-    await createFileExclusive(join(dir, 'a.txt'), 'bonjour\n');
+    createFileExclusive(join(dir, 'a.txt'), 'bonjour\n');
     expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('bonjour\n');
     expect(await readdir(dir)).toEqual(['a.txt']);
   });
 
   it('writes bytes as given', async () => {
-    await createFileExclusive(join(dir, 'b.bin'), new Uint8Array([0, 1, 2, 255]));
+    createFileExclusive(join(dir, 'b.bin'), new Uint8Array([0, 1, 2, 255]));
     expect([...(await readFile(join(dir, 'b.bin')))]).toEqual([0, 1, 2, 255]);
   });
 
   it('refuses an existing file with EEXIST and does not touch its content', async () => {
     await writeFile(join(dir, 'c.txt'), 'à moi');
-    expect(await codeOf(createFileExclusive(join(dir, 'c.txt'), 'autre'))).toBe('EEXIST');
+    expect(codeOf(() => createFileExclusive(join(dir, 'c.txt'), 'autre'))).toBe('EEXIST');
     expect(await readFile(join(dir, 'c.txt'), 'utf8')).toBe('à moi');
     expect(await readdir(dir)).toEqual(['c.txt']);
   });
 
   it('refuses an existing folder with EEXIST', async () => {
     await mkdir(join(dir, 'd'));
-    expect(await codeOf(createFileExclusive(join(dir, 'd'), 'x'))).toBe('EEXIST');
+    expect(codeOf(() => createFileExclusive(join(dir, 'd'), 'x'))).toBe('EEXIST');
     expect(await readdir(dir)).toEqual(['d']);
   });
 
@@ -64,7 +64,7 @@ describe('createFileExclusive @cap:travailler-sur-des-fichiers/moteur', () => {
       expect((e as NodeJS.ErrnoException).code, String(e)).toBe('EPERM');
       return;
     }
-    expect(await codeOf(createFileExclusive(join(dir, 'lien'), 'x'))).toBe('EEXIST');
+    expect(codeOf(() => createFileExclusive(join(dir, 'lien'), 'x'))).toBe('EEXIST');
     expect(existsSync(cible), 'the planted link was followed: a file was written').toBe(false);
   });
 });

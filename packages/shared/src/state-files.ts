@@ -47,7 +47,6 @@ import {
   constants,
   fstatSync,
   fsyncSync,
-  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -60,6 +59,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
+import { createFileExclusive } from './exclusive-create';
 import { nodalHome, nodalHomeEntry } from './nodal-home';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -390,15 +390,16 @@ function openForFirstByte(path: string): number {
 
 /**
  * Write `data` to a NEW file at `path` (exclusive), private to its owner
- * before its first byte (see "Owner only" above), flushed. `target` is the
- * file this one becomes, named in the errors.
+ * before its first byte (see "Owner only" above), flushed. Returns its handle,
+ * OPEN: the caller closes it (`createFileExclusive` keeps it across its
+ * identity check). `target` is the file this one becomes, named in the errors.
  */
 function writeNewFile(
   path: string,
-  data: string,
+  data: string | Uint8Array,
   target: string,
   seams: StateFileWriteSeams = {},
-): void {
+): number {
   const created = openSync(path, 'wx', 0o600);
   let dev: bigint;
   let ino: bigint;
@@ -424,14 +425,16 @@ function writeNewFile(
         new Error('another file was put in its place before its first byte'),
       );
     }
-    const bytes = Buffer.from(data, 'utf-8');
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
     let offset = 0;
     while (offset < bytes.length) {
       offset += writeSync(fd, bytes, offset, bytes.length - offset);
     }
     fsyncSync(fd);
-  } finally {
+    return fd;
+  } catch (err) {
     closeSync(fd);
+    throw err;
   }
 }
 
@@ -498,7 +501,7 @@ function syncFolderOf(path: string): void {
 function replaceAtomically(path: string, data: string, seams: StateFileWriteSeams): void {
   const tmp = tempPathFor(path);
   try {
-    writeNewFile(tmp, data, path, seams);
+    closeSync(writeNewFile(tmp, data, path, seams));
     seams.beforeRename?.(tmp);
     renameWithRetry(tmp, path);
   } catch (err) {
@@ -607,7 +610,8 @@ export function replaceStateFile<T>(
  *
  * A file system without hard links (FAT, some network shares) fails the call
  * with the error of `link()`: no fallback onto a non-exclusive write
- * (invariant #4, same choice as `exclusive-create.ts`).
+ * (invariant #4). The creation itself is `createFileExclusive`
+ * (exclusive-create.ts), the only one in the repo.
  */
 export function createStateFile<T>(
   path: string,
@@ -625,26 +629,21 @@ export function createStateFile<T>(
     );
   }
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = tempPathFor(path);
   try {
-    writeNewFile(tmp, text, path, seams);
-    try {
-      linkSync(tmp, path);
-    } catch (err) {
-      if (errnoOf(err) === 'EEXIST') {
-        throw new StateFileError(
-          'STATE_FILE_EXISTS',
-          path,
-          `${spec.label} at ${path} already exists. Nothing was written over it.`,
-        );
-      }
-      throw err;
-    }
+    // The one exclusive creation of the repo (exclusive-create.ts): the link,
+    // the identity check after it, the removal of the staged name. What is
+    // proper to a state file is how the staged file is written.
+    createFileExclusive(path, text, (staged, data) => writeNewFile(staged, data, path, seams));
   } catch (err) {
     if (err instanceof StateFileError) throw err;
+    if (errnoOf(err) === 'EEXIST') {
+      throw new StateFileError(
+        'STATE_FILE_EXISTS',
+        path,
+        `${spec.label} at ${path} already exists. Nothing was written over it.`,
+      );
+    }
     throw writeFailed(path, err);
-  } finally {
-    removeQuietly(tmp);
   }
   syncFolderOf(path);
 }
