@@ -759,16 +759,18 @@ export async function runCliRuntimeJob(args: {
       id: job.chatId ?? null,
       channel: job.chatChannel ?? null,
     });
+    // Ce que le bac à sable du job a mesuré (#1243) : le même que lisent ses commandes.
+    const deployment = await getDeploymentContext(
+      db,
+      job.entityId ?? undefined,
+      jobProcessScope(jobId).sandbox,
+    );
     systemPrompt = await buildSystemPrompt(
       agentRow,
       db,
       buildCliRuntimeJobContext({
         origin: job.channel ?? 'unknown',
-        deployment: await getDeploymentContext(
-          db,
-          job.entityId ?? undefined,
-          jobProcessScope(jobId).sandbox,
-        ),
+        deployment,
         task: job.task,
         telegramChat,
         workspaceGit,

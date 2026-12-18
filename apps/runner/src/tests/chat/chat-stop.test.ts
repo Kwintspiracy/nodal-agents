@@ -20,6 +20,7 @@ import type { RunnerEnv } from '../../env.ts';
 import { createToolRegistry, registerBuiltins } from '@nodal-agents/tools';
 import { createEmbeddingClient } from '@nodal-agents/llm';
 import { LocalTrustProvider } from '@nodal-agents/auth';
+import { getSandboxStatus } from '@nodal-agents/sandbox';
 
 const { getActiveLlmClient, setActiveLlmClient, mockModel, realClient } = vi.hoisted(() => {
   let active: RunnerDeps['llmClient'] | null = null;
@@ -224,6 +225,11 @@ beforeAll(async () => {
   db = result.db;
   seed = await seedMinimal(db);
   deps = { db } as unknown as RunnerDeps;
+  // Le runner sonde son bac à sable au démarrage (server.ts), et un tour lit
+  // ce que la sonde a mesuré (#1243) : sous Windows, la sonde prend quelques
+  // secondes. Ce fichier mesure l'arrêt d'un tour à la seconde près ; il part
+  // donc, comme le runner, d'une sonde finie.
+  await getSandboxStatus();
 });
 
 beforeEach(async () => {
