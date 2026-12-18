@@ -981,6 +981,13 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
         ])
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The destination, and the source of a move (it leaves its place), judged
+  // before anyone is asked (#1252). A copy's source is only read.
+  resolveWriteTargets: async (input, ctx) => {
+    const paths = await resolveMove(ctx, input);
+    if (!paths.ok) return [];
+    return input.copy ? [paths.destination] : [paths.destination, paths.source];
+  },
   // Les DEUX fichiers que l'appel touche : la destination, qu'il crée ou
   // remplace, et, pour un déplacement, la source, qu'il retire. Le seam les
   // photographie avant et les relit après, comme la cible d'un `file_write` :

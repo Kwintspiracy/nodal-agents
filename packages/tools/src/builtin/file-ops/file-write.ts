@@ -87,6 +87,8 @@ export const fileWriteTool: ToolDefinition<typeof FileWriteInputSchema, FileWrit
         })
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The file this call writes, judged before anyone is asked (#1252).
+  resolveWriteTargets: async (input, ctx) => [await resolveWritePath(ctx, input.path)],
   // The ONE file this call is about to write — the same resolution execute()
   // does below, run again here rather than guessed at the seam. Resolving
   // twice is already the accepted pattern in this file (replacesSharedFile does

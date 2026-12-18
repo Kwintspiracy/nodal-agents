@@ -635,6 +635,29 @@ export interface ToolDefinition<TInput extends z.ZodTypeAny, TOutput> {
    */
   preflight?: (input: z.infer<TInput>, ctx: ToolContext) => Promise<void> | void;
   /**
+   * The paths this call will create, replace, move, rename, link or remove,
+   * each resolved the way `execute` resolves it, through the write resolution
+   * (`resolveWritePath`, or `resolveSkillWritePath` in a skill folder). THROW
+   * when a target cannot be written whoever approves: outside every
+   * workspace, in git's own data (`git_directory_write_refused`), a label
+   * missing. A target the tool refuses for another reason it reports itself
+   * (a wrong extension, a bad input) is left out; `execute` says why.
+   *
+   * `executeTool` calls it at the same step as `preflight`, BEFORE the
+   * approval gate, the shared-file setting, the mutation intent and the
+   * checkpoint: a write that cannot run is refused before an owner is asked
+   * about it (#1252, Codex review pass 1). It runs again when an approved call
+   * is replayed, since the replay goes through `executeTool` too.
+   *
+   * REQUIRED IN FACT for any tool that writes to disk through the package's
+   * guarded writes (`builtin/file-ops/guarded-fs.ts`): run by `executeTool`, a
+   * tool that does not declare it is stopped at its first write
+   * (`write_targets_undeclared`, `write-gate.ts`). The paths returned are not
+   * used beyond the judgement: `resolveMutationTargets` keeps declaring what
+   * the verification layer tracks.
+   */
+  resolveWriteTargets?: (input: z.infer<TInput>, ctx: ToolContext) => Promise<readonly string[]>;
+  /**
    * This tool can change files in the agent's workspace.
    *
    * Drives the checkpoint taken before execution (see `checkpoints.ts`). It is

@@ -34,10 +34,21 @@ import { basename, join } from 'node:path';
 import { getSpeechAdapter, type BoundSpeech } from '@nodal-agents/speech';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
-import { approvalRequests, eq } from '@nodal-agents/db';
-import type { ToolContext, ToolSpeech } from '../../types';
+import { approvalRequests, eq, jobDeliverableVerificationState } from '@nodal-agents/db';
+import { REPLACE_SHARED_FILE_SETTING } from '@nodal-agents/shared';
+import { z } from 'zod';
+import type {
+  ApprovalGateRequest,
+  ApprovalRule,
+  ToolContext,
+  ToolDefinition,
+  ToolSpeech,
+} from '../../types';
 import { executeTool } from '../../execute';
-import { rowsAsWritten } from '../../tests/autonomy-rows-fixture';
+import { aRow, autonomousRows } from '../../tests/autonomy-rows-fixture';
+import { createToolRegistry } from '../../registry';
+import { registerBuiltins } from '../index';
+import { officeWriteTargets } from '../office-ops/index';
 import { fileWriteTool } from './file-write';
 import { fileEditTool } from './file-edit';
 import { fileMoveTool, FileMoveInputSchema } from './file-move';
@@ -465,7 +476,168 @@ describe('file tools refuse to write in a .git directory @cap:travailler-sur-des
 
 // ─── Through the seam: no approval card for a call that cannot run ──────────
 
-describe('a refused write never asks the owner first @cap:travailler-sur-des-fichiers/moteur', () => {
+describe('a refused write never asks the owner first @cap:approuver-une-action/moteur', () => {
+  let db: TestDb;
+  let seed: { userId: string; entityId: string; agentId: string; jobId: string };
+  const registry = createToolRegistry();
+  registerBuiltins(registry);
+
+  beforeAll(async () => {
+    db = (await spinUpTestDb()).db;
+    seed = await seedMinimal(db);
+  });
+
+  beforeEach(async () => {
+    await db.delete(approvalRequests).where(eq(approvalRequests.jobId, seed.jobId));
+  });
+
+  // The workspace is the SHARED folder: there, the shared-file setting can
+  // harden an autonomous row (the third posture below).
+  function seamCtx(): ToolContext {
+    return {
+      ...ctx(),
+      jobId: seed.jobId,
+      agentId: seed.agentId,
+      entityId: seed.entityId,
+      db: db as unknown as ToolContext['db'],
+      workspaces: [{ label: SHARED_WORKSPACE_LABEL, path: WS }],
+    };
+  }
+
+  /** A `.git` target for each family of writer, as the model would call it. */
+  const FAMILIES: Record<string, Record<string, unknown>> = {
+    file_write: { path: 'repo/.git/config', content: 'NEW' },
+    file_edit: { path: 'repo/.git/config', old_string: 'ORIGINAL', new_string: 'NEW' },
+    file_move: { source: 'src.txt', destination: 'repo/.git/moved' },
+    generate_speech: { text: 'hello', path: 'repo/.git/voice.wav' },
+    render_pdf: { source: 'page.html', output: 'repo/.git/out.pdf' },
+    docx_create: { path: 'repo/.git/doc.docx', paragraphs: [{ text: 'x' }] },
+    register_project: { path: 'repo/.git', name: 'Repo' },
+    skill_file_write: { skill: 'demo', path: '.git/config', content: 'NEW' },
+  };
+
+  /** The three postures a writer's call can meet. */
+  const POSTURES: Record<string, (tool: string) => ApprovalRule[]> = {
+    auto_approve: (tool) => [
+      aRow(tool, 'auto_approve', seed),
+      aRow(REPLACE_SHARED_FILE_SETTING, 'auto_approve', seed),
+      ...autonomousRows(seed),
+    ],
+    require_approval: (tool) => [
+      aRow(tool, 'require_approval', seed),
+      aRow(REPLACE_SHARED_FILE_SETTING, 'auto_approve', seed),
+      ...autonomousRows(seed),
+    ],
+    'shared-file setting hardens an autonomous row': (tool) => [
+      aRow(tool, 'auto_approve', seed),
+      aRow(REPLACE_SHARED_FILE_SETTING, 'require_approval', seed),
+      ...autonomousRows(seed),
+    ],
+  };
+
+  it('every tool that declares write targets has a family here (the Office writers share one hook)', () => {
+    const declared = registry.list().filter((t) => typeof t.resolveWriteTargets === 'function');
+    const missing = declared
+      .filter((t) => !(t.name in FAMILIES) && t.resolveWriteTargets !== officeWriteTargets)
+      .map((t) => t.name);
+    expect(missing, `writers without a seam case: ${missing.join(', ')}`).toEqual([]);
+    // The scan found the writers, not an empty list.
+    expect(declared.map((t) => t.name)).toEqual(expect.arrayContaining(Object.keys(FAMILIES)));
+  });
+
+  for (const [family, input] of Object.entries(FAMILIES)) {
+    for (const [posture, rules] of Object.entries(POSTURES)) {
+      it(`${family} under ${posture}: refused with the code, no card, no notification, no intention, nothing on disk`, async () => {
+        const tool = registry.get(family);
+        if (!tool) throw new Error(`${family} is not registered`);
+        const before = { ws: await tree(WS), skills: await tree(SKILLS) };
+        const asked: ApprovalGateRequest[] = [];
+        const result = await executeTool(tool, { ...input, purpose: 'test' }, seamCtx(), {
+          approvalRules: rules(family),
+          onApprovalRequired: async (r) => {
+            asked.push(r);
+          },
+        });
+        expect(result.outcome).toBe('error');
+        expect(result.outcome === 'error' ? result.error : '').toMatch(
+          new RegExp(`^${GIT}: .*git command`),
+        );
+        expect(asked).toEqual([]);
+        expect(
+          await db.select().from(approvalRequests).where(eq(approvalRequests.jobId, seed.jobId)),
+        ).toEqual([]);
+        expect(
+          await db
+            .select()
+            .from(jobDeliverableVerificationState)
+            .where(eq(jobDeliverableVerificationState.jobId, seed.jobId)),
+        ).toEqual([]);
+        expect({ ws: await tree(WS), skills: await tree(SKILLS) }).toEqual(before);
+      });
+    }
+  }
+
+  it('every Office writer refuses a .git target in its write-target hook', async () => {
+    const office = registry.list().filter((t) => t.resolveWriteTargets === officeWriteTargets);
+    expect(office.length).toBeGreaterThanOrEqual(20);
+    for (const tool of office) {
+      await expect(
+        tool.resolveWriteTargets!({ path: 'repo/.git/x.xlsx' }, seamCtx()),
+        tool.name,
+      ).rejects.toMatchObject({ code: GIT });
+    }
+  });
+
+  it('an allowed write under require_approval still asks: the seam refuses only what cannot run', async () => {
+    const tool = registry.get('file_write')!;
+    const asked: ApprovalGateRequest[] = [];
+    const result = await executeTool(
+      tool,
+      { path: 'notes/a.txt', content: 'A', create_dirs: true, purpose: 'test' },
+      seamCtx(),
+      {
+        approvalRules: POSTURES.require_approval!('file_write'),
+        onApprovalRequired: async (r) => {
+          asked.push(r);
+        },
+      },
+    );
+    expect(result.outcome).toBe('awaiting_approval');
+    expect(asked.map((r) => r.toolName)).toEqual(['file_write']);
+    const rows = await db
+      .select()
+      .from(approvalRequests)
+      .where(eq(approvalRequests.jobId, seed.jobId));
+    expect(rows.map((r) => r.toolName)).toEqual(['file_write']);
+  });
+
+  it('a bare repository in the workspace is refused before the card too', async () => {
+    await bareRepo(join(WS, 'project.git'));
+    const before = await tree(WS);
+    const asked: ApprovalGateRequest[] = [];
+    const result = await executeTool(
+      registry.get('file_write')!,
+      { path: 'project.git/config', content: 'NEW', purpose: 'test' },
+      seamCtx(),
+      {
+        approvalRules: POSTURES.require_approval!('file_write'),
+        onApprovalRequired: async (r) => {
+          asked.push(r);
+        },
+      },
+    );
+    expect(result.outcome === 'error' ? result.error : '').toMatch(new RegExp(`^${GIT}: `));
+    expect(asked).toEqual([]);
+    expect(
+      await db.select().from(approvalRequests).where(eq(approvalRequests.jobId, seed.jobId)),
+    ).toEqual([]);
+    expect(await tree(WS)).toEqual(before);
+  });
+});
+
+// ─── The write gate: a writer that forgets to declare cannot write ──────────
+
+describe('a tool that writes without declaring its write targets is stopped @cap:approuver-une-action/moteur', () => {
   let db: TestDb;
   let seed: { userId: string; entityId: string; agentId: string; jobId: string };
 
@@ -474,67 +646,47 @@ describe('a refused write never asks the owner first @cap:travailler-sur-des-fic
     seed = await seedMinimal(db);
   });
 
-  // The shared folder asks the owner before an existing file there is
-  // replaced (propose_confirm). An existing .git/config in it is such a file:
-  // the call must come back refused, not held for an approval it could never use.
-  function sharedCtx(): ToolContext {
+  /** A tool that writes `out.txt` through the guarded writes, declaring or not. */
+  function probe(declares: boolean): ToolDefinition<z.ZodTypeAny, { ok: true }> {
     return {
+      name: 'probe_writer',
+      description: 'probe',
+      inputSchema: z.object({}),
+      riskLevel: 'write',
+      ...(declares ? { resolveWriteTargets: async () => [join(WS, 'out.txt')] } : {}),
+      execute: async () => {
+        await guarded.writeFile([WS], join(WS, 'out.txt'), 'WRITTEN');
+        return { ok: true };
+      },
+    };
+  }
+
+  function probeCtx(): ToolContext {
+    return {
+      ...ctx(),
       jobId: seed.jobId,
       agentId: seed.agentId,
       entityId: seed.entityId,
       db: db as unknown as ToolContext['db'],
-      jobChatId: null,
-      workspaces: [{ label: SHARED_WORKSPACE_LABEL, path: WS }],
     };
   }
 
-  it('file_write over shared/repo/.git/config: refused with the code, no approval row', async () => {
-    const before = await tree(WS);
-    const result = await executeTool(
-      fileWriteTool,
-      { path: `${SHARED_WORKSPACE_LABEL}/repo/.git/config`, content: 'NEW', purpose: 'test' },
-      sharedCtx(),
-      {
-        approvalRules: rowsAsWritten(seed, [fileWriteTool, fileMoveTool], 'propose_confirm'),
-        onApprovalRequired: async () => {},
-      },
-    );
-    expect(result.outcome).toBe('success');
-    const output = result.outcome === 'success' ? (result.output as Refusal) : null;
-    expect(output?.ok).toBe(false);
-    expect(output?.code).toBe(GIT);
-    const rows = await db
-      .select()
-      .from(approvalRequests)
-      .where(eq(approvalRequests.jobId, seed.jobId));
-    expect(rows).toEqual([]);
-    expect(await tree(WS)).toEqual(before);
+  const options = () => ({
+    approvalRules: autonomousRows(seed, ['probe_writer']),
+    onApprovalRequired: async () => {},
   });
 
-  it('file_move replacing shared/wt/.git: refused with the code, no approval row', async () => {
-    const before = await tree(WS);
-    const result = await executeTool(
-      fileMoveTool,
-      {
-        source: `${SHARED_WORKSPACE_LABEL}/src.txt`,
-        destination: `${SHARED_WORKSPACE_LABEL}/wt/.git`,
-        replace: true,
-      },
-      sharedCtx(),
-      {
-        approvalRules: rowsAsWritten(seed, [fileWriteTool, fileMoveTool], 'propose_confirm'),
-        onApprovalRequired: async () => {},
-      },
-    );
+  it('without resolveWriteTargets: the call fails loud, and nothing is written', async () => {
+    const result = await executeTool(probe(false), {}, probeCtx(), options());
+    expect(result.outcome).toBe('error');
+    expect(result.outcome === 'error' ? result.error : '').toMatch(/write_targets_undeclared/);
+    await expect(lstat(join(WS, 'out.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('with it: the same write lands', async () => {
+    const result = await executeTool(probe(true), {}, probeCtx(), options());
     expect(result.outcome).toBe('success');
-    const output = result.outcome === 'success' ? (result.output as Refusal) : null;
-    expect(output?.code).toBe(GIT);
-    const rows = await db
-      .select()
-      .from(approvalRequests)
-      .where(eq(approvalRequests.jobId, seed.jobId));
-    expect(rows).toEqual([]);
-    expect(await tree(WS)).toEqual(before);
+    expect(await readFile(join(WS, 'out.txt'), 'utf8')).toBe('WRITTEN');
   });
 });
 

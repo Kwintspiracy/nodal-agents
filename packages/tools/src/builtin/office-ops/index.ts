@@ -98,11 +98,30 @@ export async function officeMutationTargets(
   }
 }
 
+/**
+ * The file an Office writer writes, judged before anyone is asked (#1252):
+ * `input.path`, through the write resolution `writeWorkspaceBinary` applies.
+ * A resolution that fails THROWS here (the call is refused before approval),
+ * where `officeMutationTargets` keeps an empty list for the verification seam.
+ */
+export async function officeWriteTargets(
+  input: unknown,
+  ctx: ToolContext,
+): Promise<readonly string[]> {
+  const path = (input as { path?: unknown }).path;
+  return typeof path === 'string' ? [await resolveWritePath(ctx, path)] : [];
+}
+
 function withMutationIntent(
   tool: ToolDefinition<z.ZodTypeAny, unknown>,
 ): ToolDefinition<z.ZodTypeAny, unknown> {
   if (OFFICE_READ_ONLY.has(tool.name)) return tool;
-  return { ...tool, mutatesWorkspace: true, resolveMutationTargets: officeMutationTargets };
+  return {
+    ...tool,
+    mutatesWorkspace: true,
+    resolveMutationTargets: officeMutationTargets,
+    resolveWriteTargets: officeWriteTargets,
+  };
 }
 
 export const OFFICE_TOOLS: ToolDefinition<z.ZodTypeAny, unknown>[] = [

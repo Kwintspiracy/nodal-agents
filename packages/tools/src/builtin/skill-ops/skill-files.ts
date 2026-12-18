@@ -499,6 +499,11 @@ export const skillFileWriteTool: ToolDefinition<
         })
       : failureText(output.reason),
   defaultApproval: 'require_approval',
+  // The file it writes in the skill folder, judged before anyone is asked
+  // (#1252): the same boundary and guard `execute` applies.
+  resolveWriteTargets: async (input, ctx) => [
+    await resolveSkillWritePath(await resolveSkillRoot(ctx, input.skill), input.path),
+  ],
   execute: async (input, ctx) => {
     try {
       // GATE — authorization: owner opted THIS skill's writes in for THIS agent.

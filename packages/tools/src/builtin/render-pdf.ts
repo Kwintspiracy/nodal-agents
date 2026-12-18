@@ -280,6 +280,12 @@ export const renderPdfTool: ToolDefinition<typeof RenderPdfInputSchema, RenderPd
         })
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The PDF, judged before anyone is asked (#1252). The source is only read;
+  // a name that is not a PDF is refused by `execute`, with its own reason.
+  resolveWriteTargets: async (input, ctx) => {
+    const target = pdfPath(input.output);
+    return target === null ? [] : [await resolveWritePath(ctx, target)];
+  },
   // Le fichier que l'appel écrit, résolu comme `execute` le résout : la même
   // forme que `file_write` (la `catch` ne couvre que la résolution, #211).
   resolveMutationTargets: async (input, ctx) => {

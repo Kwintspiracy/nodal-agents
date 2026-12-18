@@ -207,8 +207,18 @@ describe('render_pdf — the perimeter of file_read and file_write @cap:travaill
   it('an output outside the writable folders is refused, and nothing is written there', async () => {
     await writeFile(join(DOCS, 'p.html'), tall(100));
     const dehors = join(racine, 'dehors.pdf');
-    const out = await rendre({ source: 'docs/p.html', output: dehors });
-    expect(out.ok).toBe(false);
+    // Refused by the seam BEFORE any approval (#1252): a target that does not
+    // resolve for writing cannot run, whatever the owner answers.
+    const res = await executeTool(
+      renderPdfTool,
+      { source: 'docs/p.html', output: dehors } as never,
+      ctx(),
+      rules(),
+    );
+    expect(res.outcome).toBe('error');
+    expect(res.outcome === 'error' ? res.error : '').toMatch(
+      /^path_traversal_blocked: .*does not reside in any configured workspace/,
+    );
     expect(await readFile(dehors).catch(() => null)).toBeNull();
   });
 

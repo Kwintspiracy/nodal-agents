@@ -11,6 +11,9 @@
 // for writing whatever the flag looks like). A reader that needs a descriptor
 // takes it from `openForReading` below.
 //
+// Each write also asks the write gate (`write-gate.ts`): run by `executeTool`,
+// a tool that does not declare its write targets to the seam is stopped here.
+//
 // The tools also resolve their targets with `resolveWritePath`, which applies
 // the same guard: the refusal then comes before an approval card or an
 // intention. This module is what makes it hold for every write, including
@@ -33,9 +36,11 @@ import {
 } from 'node:fs/promises';
 import type { MakeDirectoryOptions } from 'node:fs';
 import { guardRemovedPath, guardWritePath, type WriteRoots } from './workspace';
+import { assertWriteDeclared } from '../../write-gate';
 
-/** The guard on every path the write changes. */
+/** The gate, then the guard on every path the write changes. */
 async function judge(roots: WriteRoots, ...paths: string[]): Promise<void> {
+  assertWriteDeclared();
   for (const path of paths) await guardWritePath(roots, path);
 }
 

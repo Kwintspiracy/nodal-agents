@@ -117,6 +117,10 @@ export const registerProjectTool: ToolDefinition<
   // lui, déclarera les deux. Le rattachement au projet, cet outil le fait
   // lui-même dans `execute` : le seam ne le fera pas pour lui.
   mutatesWorkspace: false,
+  // The folder it creates, judged before the owner is asked to confirm it
+  // (#1252): a folder in git's data, or outside the workspaces, is refused
+  // without a card.
+  resolveWriteTargets: async (input, ctx) => [await resolveWritePath(ctx, input.path)],
   present: ({ output }) =>
     output.ok
       ? textCard({

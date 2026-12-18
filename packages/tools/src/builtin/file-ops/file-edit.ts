@@ -93,6 +93,8 @@ export const fileEditTool: ToolDefinition<typeof FileEditInputSchema, FileEditOu
         })
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The file this call writes, judged before anyone is asked (#1252).
+  resolveWriteTargets: async (input, ctx) => [await resolveWritePath(ctx, input.path)],
   // The ONE file this edit is about to change — same contract, same reasons
   // as file_write's hook (declared target, resolved twice, empty on a
   // resolution failure that execute() will report properly).

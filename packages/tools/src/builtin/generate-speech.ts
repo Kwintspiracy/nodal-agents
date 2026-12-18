@@ -136,6 +136,12 @@ export const generateSpeechTool: ToolDefinition<
       ? writtenFile(output.path, 'written', { bytes: output.bytes })
       : failureText(output.reason),
   mutatesWorkspace: true,
+  // The WAV file, judged before anyone is asked (#1252). A path that is not a
+  // WAV is refused by `execute`, with its own reason.
+  resolveWriteTargets: async (input, ctx) => {
+    const target = wavPath(input.path);
+    return target === null ? [] : [await resolveWritePath(ctx, target)];
+  },
   resolveMutationTargets: async (input, ctx) => {
     const target = wavPath(input.path);
     if (target === null) return [];
