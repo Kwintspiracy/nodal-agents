@@ -4,11 +4,49 @@ import chalk from 'chalk';
 import prompts from 'prompts';
 import ora from 'ora';
 import { randomBytes } from 'crypto';
-import { writeConfig, readConfig, CONFIG_FILE, type Config } from '../lib/config.ts';
+import {
+  writeConfig,
+  readConfig,
+  ensureConfigDir,
+  CONFIG_DIR,
+  CONFIG_FILE,
+  type Config,
+} from '../lib/config.ts';
 import { LLM_PRESETS, fetchModels, isEndpointReachable } from '../lib/llm-presets.ts';
+import { acquireStartLock } from '../lib/start-lock.ts';
+import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 
 function generateSecret(bytes = 32): string {
   return randomBytes(bytes).toString('hex');
+}
+
+/**
+ * Write the wizard's config, keeping the database's password.
+ *
+ * `postgresPassword` is not a setting the wizard chooses: it is the key of the
+ * database on disk, the password the embedded cluster's role answers to. A
+ * config written without it made the next `up` mint a new one, which the
+ * existing cluster refuses for good (EMBEDDED_POSTGRES_PASSWORD_REFUSED). So it
+ * is carried over from the config.json on disk, read at the moment of the write.
+ *
+ * Under the start lock (lib/start-lock.ts), like the other CLI commands that
+ * write config.json: a `up` starting at the same moment either finishes its
+ * writes before this one reads, or finds the lock taken and stops. The
+ * dashboard's own writes of config.json are not ordered by this lock (#1217).
+ */
+async function saveConfig(config: Config): Promise<Config> {
+  // The folder alone before the lock, the rest under it (as in `up`).
+  ensureNodalHome(CONFIG_DIR);
+  const lock = await acquireStartLock('init');
+  try {
+    ensureConfigDir();
+    const key = readConfig()?.postgresPassword;
+    const saved: Config = key === undefined ? config : { ...config, postgresPassword: key };
+    writeConfig(saved);
+    return saved;
+  } finally {
+    lock.release();
+  }
 }
 
 /**
@@ -46,9 +84,9 @@ export async function runInit(
       bind: 'lan',
       auth: { mode: 'local-auth' },
     };
-    writeConfig(config);
+    const saved = await saveConfig(config);
     console.log(chalk.green('  Default config written for container boot.'));
-    return config;
+    return saved;
   }
 
   console.log('');
@@ -195,7 +233,7 @@ export async function runInit(
     );
   }
 
-  writeConfig(config);
+  const saved = await saveConfig(config);
 
   console.log('');
   console.log(chalk.green(`  Config saved to ${CONFIG_FILE}`));
@@ -210,5 +248,5 @@ export async function runInit(
   console.log(chalk.gray('  Run `nodal-agents up` to start Nodal-Agents.'));
   console.log('');
 
-  return config;
+  return saved;
 }

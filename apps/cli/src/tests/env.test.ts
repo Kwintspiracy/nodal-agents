@@ -153,7 +153,8 @@ describe('buildEnvForWeb', () => {
   });
 
   it('M-4: falls back to a fresh (non-workerSecret) value when authSecret is absent', () => {
-    // Defensive path for a caller that bypasses readConfig()'s auto-mint.
+    // Defensive path for a caller that builds this env without `up`, which
+    // adds the missing secrets (mintMissingSecrets).
     // Must never fall back to workerSecret.
     const cfg: Config = { ...BASE_CONFIG, authSecret: undefined };
     const env = buildEnvForWeb(cfg, DB_URL);
@@ -200,8 +201,8 @@ describe('buildEnvForWeb', () => {
   });
 
   it('falls back to empty string when serverActionsKey is absent (defensive)', () => {
-    // readConfig auto-mints, so production never sees this. Defensive default
-    // for any caller that bypasses readConfig.
+    // `up` adds the key before building this env (mintMissingSecrets), so a
+    // boot through `up` never sees this. Defensive default for any other caller.
     const env = buildEnvForWeb(BASE_CONFIG, DB_URL);
     expect(env['NEXT_SERVER_ACTIONS_ENCRYPTION_KEY']).toBe('');
   });

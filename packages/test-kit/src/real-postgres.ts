@@ -21,10 +21,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { SHARED_POSTGRES_KEY, type SharedPostgres } from './shared-postgres';
 import { withPostgresClusterStart } from './cluster-lock';
+import { pickFreePort } from './test-ports';
 import {
   registerTestCluster,
   resolveTestPgCtl,
@@ -122,20 +122,6 @@ export async function loadEmbeddedPostgres(): Promise<{
   };
 }
 
-/** Un port libre, choisi par le système (bind sur 0), puis relâché. */
-function pickAnyFreePort(): Promise<number> {
-  return new Promise((res, rej) => {
-    const srv = createServer();
-    srv.unref();
-    srv.on('error', rej);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => (port > 0 ? res(port) : rej(new Error('REAL_POSTGRES_NO_PORT'))));
-    });
-  });
-}
-
 /**
  * Les ports que l'INSTALLATION locale utilise, lus dans `~/.nodalai/config.json`.
  *
@@ -156,7 +142,7 @@ function pickAnyFreePort(): Promise<number> {
  * L'installation du dossier PAR DÉFAUT seulement, pas celle que `NODALAI_HOME`
  * désignerait : test-kit ne peut pas dépendre de `@nodal-agents/shared` (qui
  * calcule ce dossier), shared dépendant de test-kit pour ses propres tests.
- * Les ports tirés ici sont éphémères, très au-dessus de ceux du produit.
+ * Les ports tirés ici (`test-ports.ts`) sont au-dessus de ceux du produit.
  */
 export function installedPorts(
   configPath: string = join(homedir(), '.nodalai', 'config.json'),
@@ -171,33 +157,6 @@ export function installedPorts(
   } catch {
     return [];
   }
-}
-
-/**
- * Un port libre qui n'est AUCUN de ceux qu'on refuse.
- *
- * Le système choisit dans la plage éphémère, très au-dessus des ports du
- * produit, donc la collision est déjà improbable ; « improbable » n'est pas
- * « impossible », et le coût de la certitude est cette boucle. Dix essais, puis
- * un échec nommé plutôt qu'un port qu'on n'a pas le droit de prendre.
- */
-export async function pickFreePort(
-  avoid: readonly number[] = [],
-  // Injectable pour que le REFUS soit éprouvable : on ne choisit pas ce que le
-  // système attribue, donc un test qui se contenterait d'appeler la vraie
-  // source ne verrait jamais le cas qu'on veut prouver.
-  source: () => Promise<number> = pickAnyFreePort,
-): Promise<number> {
-  const taken = new Set(avoid);
-  const refused: number[] = [];
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const port = await source();
-    if (!taken.has(port)) return port;
-    refused.push(port);
-  }
-  throw new Error(
-    `REAL_POSTGRES_NO_PORT: dix ports libres étaient tous réservés à l'installation (${refused.join(', ')})`,
-  );
 }
 
 /**
@@ -296,15 +255,14 @@ async function startRealPostgresLocked(): Promise<RealPostgres> {
 
   // TROIS ESSAIS, chacun sur un port neuf.
   //
-  // `pickFreePort` bind 0, lit le port attribué, PUIS le relâche : entre ce
-  // relâchement et le `listen` du postmaster, le système peut donner le même
-  // port à quelqu'un d'autre — et trois suites `.pg.test.ts` démarrent en
-  // parallèle dans ce paquet, ce qui rend la collision plausible plutôt que
-  // théorique. C'est l'hypothèse la plus probable pour l'échec observé sur le
-  // runner GitHub Windows (PR #46), où les trois suites ont lâché en même
-  // temps. Elle n'est pas PROUVÉE : c'est pourquoi l'erreur finale rapporte
-  // chaque essai, son étape et les logs du postmaster — un prochain rouge
-  // tranchera sans avoir à re-instrumenter.
+  // `pickFreePort` vérifie le port libre puis le relâche : entre ce moment et
+  // le `listen` du postmaster, un programme qui lie lui-même un port de la
+  // plage de test peut le prendre (pas un port que le système choisit, ni un
+  // port réservé par un autre processus de test : voir `test-ports.ts`). L'échec observé sur le runner GitHub Windows
+  // (PR #46), où trois suites ont lâché en même temps, n'est pas expliqué :
+  // c'est pourquoi l'erreur finale rapporte chaque essai, son étape et les
+  // logs du postmaster — un prochain rouge tranchera sans avoir à
+  // re-instrumenter.
   for (let attempt = 1; attempt <= 3; attempt++) {
     const dataDir = await mkdtemp(join(tmpdir(), 'nodal-pg-'));
     const port = await pickFreePort(reserved);

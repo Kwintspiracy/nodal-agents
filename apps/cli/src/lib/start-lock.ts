@@ -1,0 +1,117 @@
+// start-lock.ts — one start at a time, per Nodal folder.
+//
+// `up` reads config.json, decides, and writes it back: a default config on a
+// first run, rotated ports, the database password before the cluster exists.
+// Nothing made those read-modify-write cycles exclusive. Two `up` started
+// together (a startup entry and a double click, an `update` restart and a
+// hand-typed `up`) both read a config.json with no password, both minted one,
+// and the one written last was not the one the cluster was born with: every
+// later start was refused by the database (review of #1251, pass 1). The
+// "already running" probe (already-running.ts) cannot stop that: it observes,
+// it does not exclude, and it only recognises a stack whose runner already
+// answers.
+//
+// So the CLI commands that write config.json from what they read (`up`,
+// `init`) take this lock first, and hold it until what they wrote is settled:
+// they are ordered among themselves (`reset` takes it too, since it moves the
+// whole folder aside). The dashboard writes config.json as well, and does not
+// take this lock: the order between those writers is not this lock's, it is
+// #1217's. The loser stops at once
+// with a named error that says who holds it and which folder. It waits for
+// nothing and writes nothing in the folder: the only thing done before the
+// lock is creating the folder itself, when it is missing, since the lock lives
+// in it.
+//
+// The lock itself is the one every Nodal program uses when it needs to know
+// who holds a lock (packages/shared/src/owned-lock.ts): a file created
+// exclusively, naming its holder by pid and the mark the OS gave that process
+// at its creation, compared by equality and never derived from the wall clock
+// (review of #1251, pass 2). A holder that died without releasing it (a hard
+// kill, a power cut) is taken over only on a proof; a live pid whose mark
+// cannot be read is never taken over (invariant #4); the takeover is itself
+// exclusive. This file adds what is particular to the start: where the lock
+// lives, that it is held for minutes (asynchronous form, no waiting: the loser
+// stops at once), and what a refused start says.
+
+import { dirname, join } from 'node:path';
+import {
+  OwnedLockError,
+  takeOwnedLock,
+  type LockHolder,
+  type LockProbes,
+} from '@nodal-agents/shared/owned-lock';
+import { CONFIG_DIR } from './config.ts';
+
+/** The lock's file name, in the Nodal folder. */
+export const START_LOCK_FILE = 'start.lock';
+
+export type StartLockCode =
+  | 'START_LOCK_HELD'
+  | 'START_LOCK_UNCONFIRMED'
+  | 'START_LOCK_UNREADABLE'
+  | 'START_LOCK_FAILED';
+
+/** The start could not take the lock. It wrote nothing in the Nodal folder. */
+export class StartLockError extends Error {
+  constructor(
+    readonly code: StartLockCode,
+    message: string,
+    readonly holder: LockHolder | null,
+    options?: { cause?: unknown },
+  ) {
+    super(`${code}: ${message}`, options);
+    this.name = 'StartLockError';
+  }
+}
+
+export interface StartLock {
+  /** The lock's file. */
+  readonly path: string;
+  /** A holder found dead and taken over on the way in, to be said by the caller. */
+  readonly tookOver: LockHolder | null;
+  /** Remove the file if it is still ours. Idempotent, synchronous (it also runs at exit). */
+  release(): void;
+}
+
+/**
+ * Take the start lock of a Nodal folder, or throw `StartLockError`.
+ *
+ * Released by `release()`, and at process exit whatever the path to it
+ * (`process.exit`, an error reaching the top, a signal handled by an exit
+ * hook). A process killed outright cannot release it: the next start finds
+ * it dead and takes it over.
+ */
+export async function acquireStartLock(
+  command: string,
+  opts: { dir?: string; probes?: LockProbes } = {},
+): Promise<StartLock> {
+  const path = join(opts.dir ?? CONFIG_DIR, START_LOCK_FILE);
+  try {
+    const lock = await takeOwnedLock(path, {
+      purpose: `nodal-agents ${command}`,
+      ...(opts.probes ? { probes: opts.probes } : {}),
+    });
+    return { path, tookOver: lock.tookOver, release: lock.release };
+  } catch (err) {
+    if (!(err instanceof OwnedLockError)) throw err;
+    throw startRefused(err);
+  }
+}
+
+/** What a refused start says: the lock's own reason, what it did not do, and what to do. */
+function startRefused(err: OwnedLockError): StartLockError {
+  const nothingWritten = `This command wrote nothing in ${dirname(err.path)}.`;
+  const code = `START_${err.code}` as StartLockCode;
+  if (err.code === 'LOCK_HELD' && err.holder !== null) {
+    const h = err.holder;
+    return new StartLockError(
+      code,
+      `another \`${h.purpose}\` (pid ${h.pid}, since ${h.since}) is starting or writing ` +
+        `the Nodal folder ${dirname(err.path)}. ${nothingWritten} ` +
+        'Run again once it has finished, or stop it first.',
+      h,
+      { cause: err },
+    );
+  }
+  return new StartLockError(code, `${err.detail} ${nothingWritten}`, err.holder, { cause: err });
+}

@@ -15,6 +15,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -149,6 +150,85 @@ describe('the VC++ runtime next to postgres.exe @cap:installer-et-demarrer/moteu
     expect(readFileVersion(readFileSync(join(binDir, 'vcruntime140_1.dll')))).toEqual([
       14, 99, 0, 0,
     ]);
+  });
+
+  it('a copy cut short leaves the DLL next to postgres.exe whole: the old one, never half a new one', () => {
+    const { binDir, systemDir } = fixture();
+    cpSync(shippedDir, binDir, { recursive: true });
+    const old = fileWithVersion([14, 24, 28127, 4]);
+    writeFileSync(join(binDir, 'msvcp140.dll'), old);
+    writeFileSync(join(systemDir, 'msvcp140.dll'), fileWithVersion([14, 50, 35719, 0]));
+    // Writes half the file where it was asked to, then dies (a disk full, a
+    // second start, an antivirus).
+    const cutShort = (from: string, to: string) => {
+      const whole = readFileSync(from);
+      writeFileSync(to, whole.subarray(0, whole.length >> 1));
+      throw new Error('ENOSPC: no space left on device, copyfile');
+    };
+
+    const out = ensureVcRuntime({ binDir, shippedDir, systemDir, copyFile: cutShort });
+
+    expect(out).toMatchObject({ kind: 'system' });
+    expect(readFileSync(join(binDir, 'msvcp140.dll')).equals(old)).toBe(true);
+    expect(readdirSync(binDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  // Two starts share the package folder. Both find an old DLL and stage the
+  // shipped one; the first renames its copy into place, the second's rename is
+  // refused. What decides is what is next to postgres.exe AFTER: here the
+  // right version, so the start goes on, on the app-local runtime, and does not
+  // count the DLL as its own copy. The rename is made to fail for real: the
+  // other start's hand removes this one's staged file before it is renamed.
+  /** Another start finishes its own placement of `put`, between this one's copy and rename. */
+  const otherStartPlaces =
+    (put: (to: string) => void) =>
+    (from: string, staged: string): void => {
+      writeFileSync(staged, readFileSync(from));
+      const to = staged.replace(/\.[0-9a-f]+\.tmp$/, '');
+      put(to);
+      rmSync(staged);
+    };
+
+  it('a refused placement is judged on what is in place after: the right DLL placed by another start, the start goes on', () => {
+    const { binDir, systemDir } = fixture();
+    cpSync(shippedDir, binDir, { recursive: true });
+    writeFileSync(join(binDir, 'msvcp140.dll'), fileWithVersion([14, 24, 28127, 4]));
+    // System32 too old: a fall to System32 would stop on VC_RUNTIME_OUTDATED.
+    writeFileSync(join(systemDir, 'msvcp140.dll'), fileWithVersion([14, 24, 28127, 4]));
+    const copyFile = otherStartPlaces((to) =>
+      writeFileSync(to, readFileSync(join(shippedDir, 'msvcp140.dll'))),
+    );
+
+    const out = ensureVcRuntime({ binDir, shippedDir, systemDir, copyFile });
+
+    expect(out).toEqual({
+      kind: 'app-local',
+      copied: [],
+      version: readFileVersion(readFileSync(join(shippedDir, 'msvcp140.dll'))),
+    });
+    expect(sha(join(binDir, 'msvcp140.dll'))).toBe(sha(join(shippedDir, 'msvcp140.dll')));
+    expect(readdirSync(binDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('a refused placement with the old DLL still in place keeps the failure path: System32 judged, coded refusal', () => {
+    const { binDir, systemDir } = fixture();
+    cpSync(shippedDir, binDir, { recursive: true });
+    const old = fileWithVersion([14, 24, 28127, 4]);
+    writeFileSync(join(binDir, 'msvcp140.dll'), old);
+    writeFileSync(join(systemDir, 'msvcp140.dll'), old);
+    // The other hand puts an old DLL back: what is in place is not enough.
+    const copyFile = otherStartPlaces((to) => writeFileSync(to, old));
+
+    let caught: unknown;
+    try {
+      ensureVcRuntime({ binDir, shippedDir, systemDir, copyFile });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(VcRuntimeUnavailableError);
+    expect((caught as VcRuntimeUnavailableError).reason).toBe('VC_RUNTIME_OUTDATED');
+    expect((caught as Error).message).toContain('ENOENT');
+    expect(readFileSync(join(binDir, 'msvcp140.dll')).equals(old)).toBe(true);
   });
 
   it('when no copy can be made, refuses with a coded error if System32 is too old', () => {

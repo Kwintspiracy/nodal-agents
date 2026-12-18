@@ -1,8 +1,20 @@
 // postgres.ts — start/stop embedded Postgres using the embedded-postgres package
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';
+import { renameWithRetry } from '@nodal-agents/shared/rename-with-retry';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
 import {
@@ -11,6 +23,7 @@ import {
   armDetachedPostgresSpawn,
   releaseEmbeddedPostgresFromExit,
   type DetachedSpawnArm,
+  type EmbeddedPostgresCtor,
 } from './embedded-postgres-module.ts';
 import { applyPostgresLoggingConfig, postgresLogDirFor } from './pg-logging.ts';
 import {
@@ -153,7 +166,7 @@ export function livePostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
  * Split out so a caller holding a pid can ask about THAT pid, instead of going
  * through `livePostmasterPid` and re-reading the lockfile underneath it.
  */
-function isPidRunning(pid: number): boolean {
+export function isPidRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -502,11 +515,11 @@ export interface PostgresHandle {
   /** True when pgvector extension was successfully loaded; false when we fell back to keyword-only memory. */
   vectorAvailable: boolean;
   /**
-   * Move the role to a new password on this running cluster (SECRET-003).
-   * Returns true on success. See the implementation for the required ordering:
-   * the caller persists the new value BEFORE calling, and reverts on false.
+   * True when this start found the role on the shipped password and moved it
+   * to the one it was given (`ensureRolePassword`). The caller says so; this
+   * module stays quiet.
    */
-  rotatePassword: (newPassword: string) => Promise<boolean>;
+  passwordReplaced: boolean;
   stop: () => Promise<void>;
   /**
    * Let the cluster outlive THIS process (`up --detach`, #835). The cluster is
@@ -537,10 +550,13 @@ export interface PostgresHandle {
  * now reports what actually happened.
  */
 /**
- * The password every install used before SECRET-003 (audit 2026-08-07): the role
- * and the password were both the literal `nodalai`, identical everywhere, on a
- * predictable port. Kept as the fallback for clusters initialised before the
- * per-install password existed — `rotatePostgresPassword` replaces it on boot.
+ * The password the role was created with on installs made before the
+ * per-install password existed (SECRET-003, audit 2026-08-07), and, until
+ * 2026-12-18, the one every NEW cluster was created with before `up` replaced
+ * it. No cluster is created with it any more: `up` writes the install's own
+ * password to config.json before the cluster exists. It is still known here
+ * for one reason only: `ensureRolePassword` recognises a role that carries it
+ * and moves that role to the install's password, or stops the start.
  */
 export const LEGACY_PG_PASSWORD = 'nodalai';
 
@@ -587,6 +603,132 @@ export function buildPgUrl(port: number, password: string): string {
  */
 function quotePgLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** Why a start refused to go on: the role's password is not the install's. */
+export type PostgresPasswordFailure =
+  /** The role accepts neither the install's password nor the shipped one. */
+  | 'EMBEDDED_POSTGRES_PASSWORD_REFUSED'
+  /** The role is on the shipped password and could not be moved off it. */
+  | 'EMBEDDED_POSTGRES_PASSWORD_NOT_SET'
+  /** The login that answers the question failed for another reason. */
+  | 'EMBEDDED_POSTGRES_PASSWORD_UNCHECKED';
+
+export class EmbeddedPostgresPasswordError extends Error {
+  readonly code: PostgresPasswordFailure;
+  constructor(code: PostgresPasswordFailure, detail: string, cause?: unknown) {
+    super(`${code}: ${detail}`, cause === undefined ? undefined : { cause });
+    this.name = 'EmbeddedPostgresPasswordError';
+    this.code = code;
+  }
+}
+
+/** A session on the running cluster, as the install's role, with one password. */
+export interface RoleSession {
+  connect: () => Promise<void>;
+  query: (sql: string) => Promise<unknown>;
+  end: () => Promise<void>;
+}
+
+/** The driver's message, with its SQLSTATE when it carries one. */
+function describeDbError(err: unknown): string {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const message = err instanceof Error && err.message ? err.message : String(err);
+  return typeof code === 'string' ? `${message} (SQLSTATE ${code})` : message;
+}
+
+/**
+ * Make the role answer to `password` — the install's, from config.json — or
+ * refuse to go on. Runs on every start, right after the server answers and
+ * before anything else uses it.
+ *
+ * A role can be in three states, and only three, because `up` writes the
+ * install's password to config.json BEFORE it creates the cluster or moves the
+ * role (apps/cli/src/commands/up.ts):
+ *   · on the install's password ............... nothing to do;
+ *   · on the shipped one (`LEGACY_PG_PASSWORD`)  a cluster created before the
+ *     per-install password, or a start cut between writing config.json and
+ *     ALTER ROLE: the role is moved, then the move is READ BACK by a new login;
+ *   · on neither ............................... EMBEDDED_POSTGRES_PASSWORD_REFUSED.
+ * A move that fails is EMBEDDED_POSTGRES_PASSWORD_NOT_SET, with the server's
+ * reason. Either error stops the start: no caller goes on with the shipped
+ * password (invariant #4). The CALLER stops the cluster (`startEmbeddedPostgres`).
+ *
+ * `sessionAs` opens a session with a given password; injected so the decision
+ * can be proven without a cluster.
+ */
+export async function ensureRolePassword(
+  sessionAs: (password: string) => RoleSession,
+  password: string,
+): Promise<'kept' | 'replaced'> {
+  const asInstall = sessionAs(password);
+  try {
+    await asInstall.connect();
+    return 'kept';
+  } catch (err) {
+    if (!isPostgresAuthFailure(err)) {
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_UNCHECKED',
+        `could not log in to the database to check its password: ${describeDbError(err)}`,
+        err,
+      );
+    }
+  } finally {
+    await asInstall.end().catch(() => {});
+  }
+
+  const asShipped = sessionAs(LEGACY_PG_PASSWORD);
+  try {
+    try {
+      await asShipped.connect();
+    } catch (err) {
+      if (isPostgresAuthFailure(err)) {
+        const code = (err as { code?: string }).code;
+        throw new EmbeddedPostgresPasswordError(
+          'EMBEDDED_POSTGRES_PASSWORD_REFUSED',
+          `Postgres refused the connection: authentication failed (SQLSTATE ${code}). The ` +
+            'role accepts neither the password in config.json nor the one the database was ' +
+            'first created with. The cluster was stopped.',
+          err,
+        );
+      }
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_UNCHECKED',
+        `could not log in to the database to check its password: ${describeDbError(err)}`,
+        err,
+      );
+    }
+    try {
+      await asShipped.query(`ALTER ROLE ${PG_USER} WITH PASSWORD ${quotePgLiteral(password)}`);
+    } catch (err) {
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+        'the database still has the password it was created with, and it could not be ' +
+          `replaced by the one in config.json: ${describeDbError(err)}. The cluster was ` +
+          'stopped; nothing was started.',
+        err,
+      );
+    }
+  } finally {
+    await asShipped.end().catch(() => {});
+  }
+
+  // Read back, never inferred: ALTER ROLE returning is not the role accepting
+  // the new password.
+  const readBack = sessionAs(password);
+  try {
+    await readBack.connect();
+  } catch (err) {
+    throw new EmbeddedPostgresPasswordError(
+      'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+      'ALTER ROLE returned, but the role still refuses the password in config.json: ' +
+        `${describeDbError(err)}. The cluster was stopped; nothing was started.`,
+      err,
+    );
+  } finally {
+    await readBack.end().catch(() => {});
+  }
+  return 'replaced';
 }
 
 export async function stopOrphanPostgres(
@@ -672,12 +814,127 @@ export async function resolvePgCtl(): Promise<string | null> {
  * - On first boot: runs initdb with UTF-8 encoding (must override the
  *   Windows default WIN1252 locale, which can't represent emojis used in
  *   our seed/migration default values like entity icons).
+ * - The cluster is created whole or not at all (`createCluster`): initdb
+ *   works in a folder of its own, renamed to the data directory once it has
+ *   succeeded. A creation cut short leaves only that folder, removed by the
+ *   next start; it never leaves a data directory the next start cannot use.
  * - On subsequent boots: detects existing cluster (PG_VERSION file) and
- *   skips initdb, so a partial-failure leftover doesn't block the next run.
+ *   skips initdb.
  *
  * pgvector: if CREATE EXTENSION vector fails we log a yellow warning and
  * continue in keyword-only memory mode (no halt).
  */
+/**
+ * Where initdb works before its result becomes the data directory:
+ * `<data dir>.creating-<12 lowercase hex>`, next to it (same volume, so the
+ * rename is one step).
+ */
+const CREATING = '.creating-';
+const creatingName = (dataDir: string): string =>
+  `${dataDir}${CREATING}${randomBytes(6).toString('hex')}`;
+/** The exact names `creatingName` gives, for the data directory named `base`. */
+const isCreatingName = (base: string, name: string): boolean =>
+  name.length === base.length + CREATING.length + 12 &&
+  name.startsWith(base + CREATING) &&
+  /^[0-9a-f]{12}$/.test(name.slice(base.length + CREATING.length));
+
+/**
+ * Remove what creations cut short left: the folders `createCluster` makes,
+ * and only those. A name of exactly that form (`creatingName`), and a real
+ * folder: not a file, not a link or a junction (never followed). Anything
+ * else next to the data directory is somebody's and is left alone, whatever
+ * its name starts with. No server ever runs in such a folder (a server starts
+ * in the data directory, after the rename), so removing one never removes a
+ * database anybody used. Called by `up` under its start lock: no creation is
+ * in progress in this folder while it runs.
+ */
+export function removeUnfinishedCreations(dataDir: string): void {
+  const parent = dirname(dataDir);
+  const base = basename(dataDir);
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  for (const name of names.filter((n) => isCreatingName(base, n))) {
+    const leftover = join(parent, name);
+    const kind = lstatSync(leftover, { throwIfNoEntry: false });
+    if (kind === undefined || !kind.isDirectory() || kind.isSymbolicLink()) continue;
+    try {
+      rmSync(leftover, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (err) {
+      throw new Error(
+        `EMBEDDED_POSTGRES_UNFINISHED_CREATION_NOT_REMOVED: ${leftover} is what a database ` +
+          `creation cut short left, and it could not be removed (${(err as Error).message}). ` +
+          'No database is in it. Delete that folder, then run again.',
+        { cause: err },
+      );
+    }
+  }
+}
+
+/**
+ * The data directory, before a cluster is created in it: absent, or empty
+ * (removed, so that the rename can take its place on every system). A data
+ * directory that holds files but no `PG_VERSION` is not a database this
+ * version created (it creates by rename), and it may be anything: an older
+ * version's creation cut short, or files somebody put there. Nothing is
+ * deleted; the start stops and says what to do (invariant #4).
+ */
+function clearForCreation(dataDir: string): void {
+  if (!existsSync(dataDir)) return;
+  const entries = readdirSync(dataDir);
+  if (entries.length === 0) {
+    rmdirSync(dataDir);
+    return;
+  }
+  throw new Error(
+    `EMBEDDED_POSTGRES_DATA_DIR_UNFINISHED: ${dataDir} holds files but no database ` +
+      '(it has no PG_VERSION). Nodal deletes nothing in it. If it is what an older version ' +
+      'left when a database creation was cut short, and holds nothing you need, delete or ' +
+      'move that folder, then run again: a new database is created there.',
+  );
+}
+
+/**
+ * Create the cluster whole: initdb in `<data dir>.creating-<random>`, then one
+ * rename to the data directory. Until the rename the data directory does not
+ * exist; after it, it is a complete cluster. A cut anywhere in between (a kill,
+ * a power cut) leaves only the creating folder, which the next start removes.
+ * initdb records no path inside the cluster, so the renamed folder is the
+ * cluster it made.
+ */
+async function createCluster(
+  EmbeddedPostgres: EmbeddedPostgresCtor,
+  options: ConstructorParameters<EmbeddedPostgresCtor>[0],
+  dataDir: string,
+): Promise<void> {
+  const staging = creatingName(dataDir);
+  // Nothing is cleaned up here when initdb fails: a creation that is killed
+  // runs no cleanup either, and the next start removes what either left
+  // (removeUnfinishedCreations). One path for both.
+  await new EmbeddedPostgres({ ...options, databaseDir: staging }).initialise();
+  try {
+    // A scanner or an indexer holding the new folder for a moment (Windows)
+    // is waited out, within a bound; past it, the error is said below.
+    // Limit: no test makes THIS move fail. The waiting is proven by
+    // renameWithRetry's own tests (an injected refusal, and a real file held
+    // by another process on Windows); none of four real holds of a folder
+    // tried on Windows made its rename fail. The error below is not proven
+    // by a test (backlog of #1251).
+    renameWithRetry(staging, dataDir);
+  } catch (err) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_CREATION_NOT_PLACED: the new database was created in ${staging} ` +
+        `but could not be moved to ${dataDir} (${(err as Error).message}). The next start ` +
+        'removes it and creates the database again.',
+      { cause: err },
+    );
+  }
+}
+
 /**
  * How long a cluster may take to accept its first connection.
  *
@@ -722,8 +979,9 @@ const READY_TIMEOUT_MS = 180_000;
  * postmaster nobody had a handle on.
  *
  * SQLSTATE class 28 is `invalid_authorization_specification` — 28000, and 28P01
- * for a bad password. Those never become true by waiting. Nothing else is
- * treated as fatal: a class this poll does not recognise stays a retry, because
+ * for a bad password. Those never become true by waiting, so the wait ends on
+ * the first one: the server answered, and `ensureRolePassword` judges the
+ * password. Nothing else ends the wait early: a class this poll does not recognise stays a retry, because
  * the cost of retrying a real startup error is one deadline, and the cost of
  * giving up on a cluster that WAS coming up is a failed boot.
  */
@@ -850,16 +1108,14 @@ export async function startAndWaitUntilReady(
       return;
     } catch (err) {
       await probe.end().catch(() => {});
-      // FAIL LOUD, IMMEDIATELY (invariant #4). Waiting cannot fix a password.
-      if (isPostgresAuthFailure(err)) {
-        await stopQuietly(pg, watchers);
-        const code = (err as { code?: string }).code;
-        throw new Error(
-          `Postgres refused the connection: authentication failed (SQLSTATE ${code}). ` +
-            'The cluster started and was stopped again. The password the CLI holds does not ' +
-            'match the one this data directory was initialised with.',
-        );
-      }
+      // A password refusal is an ANSWER: the server is up and ran the
+      // authentication, which is all this wait is about. Whether the role
+      // takes this password is the next question, and `ensureRolePassword`
+      // asks it right after — it moves a role still on the shipped password,
+      // and otherwise fails at once and stops the cluster (invariant #4).
+      // Returning here keeps the property of #114: a refusal is never
+      // retried until the deadline.
+      if (isPostgresAuthFailure(err)) return;
     }
     if (resolvedItself) {
       // The package saw its line, so the cluster is up even if this probe is
@@ -904,7 +1160,10 @@ function tailLogDirectory(logDirectory: string, lines = 40): string[] {
 export async function startEmbeddedPostgres(
   dataDir: string = PG_DATA_DIR,
   port: number = 25432,
-  password: string = LEGACY_PG_PASSWORD,
+  // No default: a cluster is created with this password, and on every start
+  // the role is made to answer to it (`ensureRolePassword`). The caller holds
+  // it — `up` reads it from config.json, where it was written BEFORE initdb.
+  password: string,
   // Derived from the data directory, one subdirectory per cluster: the file
   // name is a day and a day name is TRUNCATED when it comes round, so two
   // clusters sharing one directory would blank each other's crash history
@@ -938,12 +1197,12 @@ export async function startEmbeddedPostgres(
   // Windows — guard accordingly.
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-  const pg = new EmbeddedPostgres({
+  const pgOptions: ConstructorParameters<typeof EmbeddedPostgres>[0] = {
     databaseDir: dataDir,
     user: PG_USER,
-    // On FIRST boot this is what initdb sets the role's password to. On later
-    // boots the cluster already exists and this value is only used to build
-    // connection strings — which is why rotation has to go through ALTER USER.
+    // On FIRST boot this is what initdb sets the role's password to: the
+    // cluster is born with it. On later boots the cluster already exists, and
+    // `ensureRolePassword` below makes the role answer to it.
     password,
     port,
     persistent: true,
@@ -960,12 +1219,18 @@ export async function startEmbeddedPostgres(
       capturedLogs.push(m);
       if (verboseLog) process.stdout.write('[pg] ' + m + '\n');
     },
-  });
+  };
+  const pg = new EmbeddedPostgres(pgOptions);
 
-  // Skip initdb if a cluster already exists in the data dir. This handles
-  // both "previous successful run" and "previous partial-failure leftover"
-  // — the latter would otherwise crash with "directory exists but is not empty".
+  // A cluster already exists when the data directory has its PG_VERSION: this
+  // version creates the data directory whole, by rename (createCluster).
+  // Before a creation, what a cut one left is removed, and a data directory
+  // holding files but no cluster stops the start, deleting nothing.
   const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
+  if (!alreadyInitialised) {
+    removeUnfinishedCreations(dataDir);
+    clearForCreation(dataDir);
+  }
 
   // Clear any stale postmaster.pid (the recorded PID is dead). Postgres won't
   // start while it's there, and the embedded-postgres package surfaces the
@@ -974,7 +1239,7 @@ export async function startEmbeddedPostgres(
   let arm: DetachedSpawnArm | null = null;
   try {
     if (!alreadyInitialised) {
-      await pg.initialise();
+      await createCluster(EmbeddedPostgres, pgOptions, dataDir);
     }
     // The cluster keeps its OWN log from here on (issue #111). Written after
     // initdb — the data directory does not exist before it — and before every
@@ -1049,6 +1314,34 @@ export async function startEmbeddedPostgres(
     );
   }
 
+  // The role answers to `password`, or the start stops here — before the
+  // database is created, before pgvector, before any caller gets a URL. A
+  // session with another password goes through a second package instance:
+  // `getPgClient` takes the password from the instance's options, and only
+  // packages/db may import a driver (dep-cruiser `only-db-imports-pg`). That
+  // instance is never started; `persistent: true` because the package deletes
+  // the data directory on `stop()` otherwise.
+  const sessionAs = (pw: string): RoleSession =>
+    new EmbeddedPostgres({
+      databaseDir: dataDir,
+      user: PG_USER,
+      password: pw,
+      port,
+      persistent: true,
+      onLog: () => {},
+      onError: () => {},
+    }).getPgClient('postgres');
+  let passwordReplaced: boolean;
+  try {
+    passwordReplaced = (await ensureRolePassword(sessionAs, password)) === 'replaced';
+  } catch (err) {
+    await stopQuietly(pg, {
+      logs: () => capturedLogs,
+      gracefulStop: () => stopThisCluster(dataDir),
+    });
+    throw err;
+  }
+
   // Create the database if it doesn't exist. Not the package's
   // `createDatabase`: it connects to `localhost` (installDbClient).
   const admin = installDbClient(pg, 'postgres');
@@ -1082,35 +1375,7 @@ export async function startEmbeddedPostgres(
   return {
     url,
     vectorAvailable,
-    /**
-     * Move the role to `newPassword` on this running cluster (SECRET-003).
-     *
-     * A cluster initialised before the per-install password exists still carries
-     * the shipped default: initdb sets the password once, so the only way
-     * forward is ALTER USER against the live server.
-     *
-     * ORDER MATTERS, and it is the CALLER's job: persist `newPassword` to
-     * config.json BEFORE calling this, and revert if it returns false. The
-     * reverse order leaves a window where the role has changed and nothing on
-     * disk knows the new value — an install that cannot open its own database.
-     * This way the worst case is a config naming a password the role does not
-     * have yet, which the next boot simply retries.
-     *
-     * Uses embedded-postgres' own client rather than importing `pg` directly:
-     * only packages/db may depend on a driver (dep-cruiser `only-db-imports-pg`).
-     */
-    rotatePassword: async (newPassword: string): Promise<boolean> => {
-      const client = installDbClient(pg, PG_DATABASE);
-      try {
-        await client.connect();
-        await client.query(`ALTER USER ${PG_USER} WITH PASSWORD ${quotePgLiteral(newPassword)}`);
-        return true;
-      } catch {
-        return false;
-      } finally {
-        await client.end().catch(() => {});
-      }
-    },
+    passwordReplaced,
     stop: async () => {
       // GRACIEUX D'ABORD. `embedded-postgres@18.3.0-beta.17` arrête un cluster
       // sous Windows par `taskkill /pid … /f /t` (dist/index.js, `stop()`) :

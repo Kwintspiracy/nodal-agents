@@ -44,8 +44,9 @@
 // (la porte, avec certitude), et des binaires absents (installation
 // incomplète, cause à vérifier). Les deux nomment le paquet et la commande.
 
-import { existsSync, readFileSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { placeThenJudge } from '@nodal-agents/shared/place-then-judge';
 import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
 
 /** Un lien que `hydrate-symlinks.js` recrée, tel que le manifeste l'écrit. */
@@ -335,6 +336,8 @@ export class EmbeddedPostgresUnavailableError extends Error {
 export interface HydrationOps {
   readonly exists: (path: string) => boolean;
   readonly symlink: (target: string, path: string) => void;
+  /** Where the link at `path` points, or null when there is no link there. */
+  readonly readlink: (path: string) => string | null;
 }
 
 /** Ce que l'hydratation a fait, et ce qu'elle n'a pas pu faire. */
@@ -357,8 +360,15 @@ export function hydrateSymlinks(
     // Relatif au dossier du lien : déplacer tout le paquet ne le casse pas.
     const pointsTo = relative(dirname(linkPath), join(packageDir, source));
     try {
-      ops.symlink(pointsTo, linkPath);
-      created.push(linkPath);
+      // This runs before any start lock, in the package's folder, which every
+      // Nodal instance on the machine shares: another start may have made the
+      // same link a moment ago. The link being THERE, pointing where it must,
+      // is what is needed; any other link, or nothing, is a failure.
+      const outcome = placeThenJudge(
+        () => ops.symlink(pointsTo, linkPath),
+        () => ops.readlink(linkPath) === pointsTo,
+      );
+      if (outcome === 'placed') created.push(linkPath);
     } catch (err) {
       failed.push({ path: linkPath, error: err instanceof Error ? err.message : String(err) });
     }
@@ -377,6 +387,13 @@ export async function hydrateEmbeddedPostgres(): Promise<HydrationResult> {
   const result = hydrateSymlinks(packageDir, readSymlinkManifest(packageDir), {
     exists: existsSync,
     symlink: (target, path) => symlinkSync(target, path),
+    readlink: (path) => {
+      try {
+        return readlinkSync(path);
+      } catch {
+        return null;
+      }
+    },
   });
   if (result.failed.length > 0) {
     throw new EmbeddedPostgresUnavailableError(

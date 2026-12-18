@@ -105,6 +105,14 @@ export function ensureConfigDir(): void {
 
 // ─── Read ─────────────────────────────────────────────────────────────────────
 
+/**
+ * The settings in config.json, or null when there is none or it does not
+ * validate. It never writes the file's content (it only tightens the file's
+ * mode on POSIX, below). It used to add the two secrets an older config lacks and write the file back, from every command that read
+ * it (`mcp serve`, `open`, `init`), outside any lock (review of #1251, pass 3).
+ * `up` adds them now, under its start lock (`mintMissingSecrets`), before
+ * anything hands them to a service.
+ */
 export function readConfig(configFile: string = CONFIG_FILE): Config | null {
   if (!existsSync(configFile)) return null;
   let parsed: Config;
@@ -113,23 +121,6 @@ export function readConfig(configFile: string = CONFIG_FILE): Config | null {
     parsed = ConfigSchema.parse(raw);
   } catch {
     return null;
-  }
-
-  // Auto-migrate: ensure serverActionsKey exists for pre-existing configs.
-  // Without this, Next.js server actions break across dev restarts.
-  if (!parsed.serverActionsKey) {
-    parsed = { ...parsed, serverActionsKey: randomBytes(32).toString('base64') };
-    writeConfig(parsed, configFile);
-  }
-
-  // Auto-migrate: ensure authSecret exists and is DISTINCT from workerSecret
-  // (M-4). Pre-existing configs minted before this fix have no authSecret at
-  // all (better-auth fell back to workerSecret in env.ts); mint one now so
-  // the two secrets are separate going forward. This invalidates active
-  // better-auth sessions once — users re-login.
-  if (!parsed.authSecret) {
-    parsed = { ...parsed, authSecret: randomBytes(32).toString('base64') };
-    writeConfig(parsed, configFile);
   }
 
   // Best-effort tighten permissions on configs written before M-5. No-op on
@@ -144,6 +135,25 @@ export function readConfig(configFile: string = CONFIG_FILE): Config | null {
   }
 
   return parsed;
+}
+
+/**
+ * The secrets a config made by an older version may lack, added without
+ * touching anything else; null when both are there.
+ *
+ * - `serverActionsKey`: without it, Next.js server actions break across
+ *   restarts ("Server action was not found").
+ * - `authSecret`, DISTINCT from workerSecret (M-4): configs from before that
+ *   fix have none (better-auth fell back to workerSecret). Minting it
+ *   invalidates active better-auth sessions once: users sign in again.
+ */
+export function mintMissingSecrets(current: Config): Config | null {
+  if (current.serverActionsKey && current.authSecret) return null;
+  return {
+    ...current,
+    serverActionsKey: current.serverActionsKey || randomBytes(32).toString('base64'),
+    authSecret: current.authSecret || randomBytes(32).toString('base64'),
+  };
 }
 
 // ─── Write ────────────────────────────────────────────────────────────────────

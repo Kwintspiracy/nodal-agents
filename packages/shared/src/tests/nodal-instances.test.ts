@@ -2,7 +2,7 @@
 // relu tel quel, retiré par son instance, et jamais ignoré en silence.
 
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -86,6 +86,61 @@ describe('the instance registry', () => {
       /NODALAI_HOME must be an absolute path/,
     );
     expect(existsSync(nodalInstancesDir(user))).toBe(false);
+  });
+
+  // Two processes of the SAME instance register it at the same moment (two
+  // `up` started together, measured on #1251): on Windows, a rename onto a
+  // file another rename is replacing fails with EPERM. The rule is general: a
+  // registration whose own write fails is judged on the file read back
+  // (`placeThenJudge`). Its write is made to fail for real here, sequentially
+  // in this process: a directory sits where it stages its file
+  // (`<file>.<pid>.tmp`), so writing it fails whatever the platform.
+  //
+  // What these tests prove: a real failure of the write, deterministic (it
+  // happens on every run), and the judgement on the file read back after it.
+  // What they do not prove: the collision between two processes itself. No
+  // test makes two real processes rename at the same moment; without a seam
+  // in the production code such a test would turn red only now and then if
+  // the rule broke.
+  const blockStaging = (file: string) => mkdirSync(`${file}.${process.pid}.tmp`);
+
+  it('the entry already in place when this registration’s own write fails: kept, not an error', () => {
+    const b = join(user, 'nodal-b');
+    // The other registration of the same instance, already done.
+    const file = registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW);
+    blockStaging(file);
+    expect(registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW)).toBe(file);
+    expect(readNodalInstances(user)).toEqual([
+      expect.objectContaining({
+        home: b,
+        entries: expect.objectContaining({ workspaces: join(b, 'workspaces') }),
+      }),
+    ]);
+  });
+
+  it('a failed write with nobody else writing the entry stays an error', () => {
+    const b = join(user, 'nodal-b');
+    const file = registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW);
+    unregisterNodalInstance({ NODALAI_HOME: b }, user);
+    blockStaging(file);
+    expect(() => registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW)).toThrow(
+      /Cannot register this instance/,
+    );
+    expect(readNodalInstances(user)).toEqual([]);
+  });
+
+  it('a failed write while the file holds OTHER entries for that folder stays an error', () => {
+    const b = join(user, 'nodal-b');
+    const file = registerNodalInstance(
+      { NODALAI_HOME: b, NODALAI_CONFIG_PATH: join(user, 'elsewhere', 'config.json') },
+      user,
+      process.platform,
+      NOW,
+    );
+    blockStaging(file);
+    expect(() => registerNodalInstance({ NODALAI_HOME: b }, user, process.platform, NOW)).toThrow(
+      /Cannot register this instance/,
+    );
   });
 
   it('says why it cannot register, instead of carrying on unregistered', () => {
