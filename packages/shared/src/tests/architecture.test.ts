@@ -81,7 +81,7 @@ describe('architecture invariants', () => {
     assertNoViolations('chemin ~/.nodalai recopié', violations);
   });
 
-  it('the state files are read and written only through state-files.ts; the other lines that name one are listed (three developer scripts read config.json), and so are the files that know their path @cap:installer-et-demarrer/moteur', () => {
+  it('outside state-files.ts, a source line that names a state file is a listed one (three developer scripts read config.json), and so is a file that knows their path: a scan of the text, not of what runs @cap:installer-et-demarrer/moteur', () => {
     // Repo-wide, like the two rules above: the config had two writers (CLI and
     // dashboard), both truncating it in place, and the bench wrote a third.
     //
@@ -92,7 +92,11 @@ describe('architecture invariants', () => {
     //     are the product's test harness, run in CI against the pack;
     //   - inside a file allowed to know a path (STATE_FILE_PATH_USERS below), a
     //     path copied into another variable is not followed: each of those
-    //     files was read for it, and a new one makes this test red.
+    //     files was read for it, and a new one makes this test red;
+    //   - a name built at run time (`'config' + '.json'`), or a path reached
+    //     through a TypeScript path alias, is not seen: the scan reads text.
+    // So it keeps the ordinary ways of reaching a state file in one place; it
+    // does not prove that no other code can.
     const repo = join(srcDir, '..', '..', '..');
     const norm = (f: string): string => f.split('\\').join('/');
     const scan = { skipDirs: ['tests', '__tests__'] };
@@ -325,10 +329,18 @@ describe('architecture invariants', () => {
 // `updateConfig`, `updateNodalaiConfig` and `updateNodalConfigFile` hand their
 // change the config AS IT IS at the write. A change that does not read it
 // writes back a copy from earlier: `update…((current) => saved)` erased what
-// another program changed meanwhile, whatever its parameter is called. The
-// check reads the code (TypeScript's parser): a change written inline must
-// USE its parameter; a change passed by name is allowed only in the two
-// functions that forward their own caller's change, listed below.
+// another program changed meanwhile, whatever its parameter is called.
+//
+// WHAT THE CHECK SEES (TypeScript's parser, not a run): a DIRECT call whose
+// callee is one of these three names. A change written inline there must
+// mention its parameter somewhere in its body; a change passed by name is
+// allowed only in the two functions that forward their own caller's change,
+// listed below. WHAT IT DOES NOT SEE, each pinned by a test below: a call
+// through an alias (`const c = updateConfig; c(...)`) or through a member
+// (`shared.updateNodalConfigFile(...)`); and a mention that does not use the
+// value (`void current; return saved`). An optional call (`updateConfig?.(...)`)
+// is a direct call to the parser, and is seen.
+// It catches the ordinary form of the mistake; it is not a proof.
 
 /** Each changer, and the position of its change among its arguments. */
 const CONFIG_CHANGERS = new Map([
@@ -395,8 +407,8 @@ function changesIgnoringCurrent(file: string, source: string): string[] {
   return out;
 }
 
-describe('a change of config.json uses the config it is given @cap:installer-et-demarrer/moteur', () => {
-  it('a change that ignores its parameter is refused, whatever the parameter is called', () => {
+describe('a direct call of a config changer mentions the config it is given @cap:installer-et-demarrer/moteur', () => {
+  it('a change written inline that never mentions its parameter is refused, whatever the parameter is called', () => {
     for (const src of [
       'await updateConfig(() => saved);',
       'await updateConfig((current) => saved);',
@@ -404,18 +416,30 @@ describe('a change of config.json uses the config it is given @cap:installer-et-
       'await updateNodalConfigFile(path, function (cfg) { return saved; });',
       'await updateConfig(({ ports }) => saved);',
       'await updateConfig((current) => saved, configFile);',
+      // An optional call is a direct call.
+      'updateConfig?.((_current) => saved);',
     ]) {
       expect(changesIgnoringCurrent('x.ts', src), src).toHaveLength(1);
     }
   });
 
-  it('a change that reads its parameter passes, in every form it is written', () => {
+  it('a change that mentions its parameter passes, in every form it is written', () => {
     for (const src of [
       'await updateConfig((current) => ({ ...current, ports }));',
       'await updateConfig((c) => { const n = { ...c }; return n; });',
       'await updateNodalConfigFile(path, (cfg) => ({ ...cfg, a: 1 }));',
       'await updateConfig((c) => ({ ...c, a: 1 }), configFile);',
       'await updateConfig(({ ports, ...rest }) => ({ ...rest, ports: { ...ports, web: 1 } }));',
+    ]) {
+      expect(changesIgnoringCurrent('x.ts', src), src).toEqual([]);
+    }
+  });
+
+  it('what the check does not see, said as it is: an alias, a member call, a mention that uses nothing', () => {
+    for (const src of [
+      'const changeConfig = updateConfig; changeConfig((_current) => saved);',
+      'shared.updateNodalConfigFile(path, (_current) => saved);',
+      'updateConfig((current) => { void current; return saved; });',
     ]) {
       expect(changesIgnoringCurrent('x.ts', src), src).toEqual([]);
     }
@@ -433,7 +457,7 @@ describe('a change of config.json uses the config it is given @cap:installer-et-
     ).toEqual([]);
   });
 
-  it('no change in apps/, packages/ or scripts/ ignores the config it is given', () => {
+  it('no direct call in apps/, packages/ or scripts/ passes a change that never mentions the config it is given', () => {
     const repo = join(srcDir, '..', '..', '..');
     const norm = (f: string): string => f.split('\\').join('/');
     const found: string[] = [];
