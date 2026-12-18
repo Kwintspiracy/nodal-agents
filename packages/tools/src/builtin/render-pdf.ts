@@ -33,7 +33,8 @@
 // dit comment l'installer. Jamais le navigateur de la personne.
 
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { mkdir } from './file-ops/guarded-fs';
 import { dirname, extname } from 'node:path';
 import { z } from 'zod';
 import {
@@ -63,6 +64,9 @@ import {
   isProtectedWorkflowTemplate,
   MAX_READ_FILE_BYTES,
   resolveAndCheckPath,
+  resolveWritePath,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
   WORKFLOW_TEMPLATE_PROTECTED_MESSAGE,
   WorkspaceError,
 } from './file-ops/workspace';
@@ -154,7 +158,7 @@ export type RenderPdfOutput =
       summary: string;
       deliverable_key?: string;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 /** `x` → `x.pdf`, `x.PDF` → `x.pdf` ; toute autre extension est refusée. */
 function pdfPath(path: string): string | null {
@@ -282,7 +286,7 @@ export const renderPdfTool: ToolDefinition<typeof RenderPdfInputSchema, RenderPd
     if (target === null) return [];
     let path: string;
     try {
-      path = await resolveAndCheckPath(ctx, target);
+      path = await resolveWritePath(ctx, target);
     } catch {
       return [];
     }
@@ -296,7 +300,7 @@ export const renderPdfTool: ToolDefinition<typeof RenderPdfInputSchema, RenderPd
     const target = pdfPath(input.output);
     if (target === null) return false;
     try {
-      const path = await resolveAndCheckPath(ctx, target);
+      const path = await resolveWritePath(ctx, target);
       if (await isProtectedWorkflowTemplate(ctx, path)) return false;
     } catch {
       return false;
@@ -315,9 +319,9 @@ export const renderPdfTool: ToolDefinition<typeof RenderPdfInputSchema, RenderPd
     let output: string;
     try {
       source = await resolveAndCheckPath(ctx, input.source);
-      output = await resolveAndCheckPath(ctx, target);
+      output = await resolveWritePath(ctx, target);
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       throw err;
     }
     const info = await stat(source).catch(() => null);
@@ -397,7 +401,7 @@ export const renderPdfTool: ToolDefinition<typeof RenderPdfInputSchema, RenderPd
         ...(deliverableKey !== null ? { deliverable_key: deliverableKey } : {}),
       };
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return {
           ok: false,

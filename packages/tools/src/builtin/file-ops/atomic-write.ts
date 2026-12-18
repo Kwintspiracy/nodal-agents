@@ -31,7 +31,7 @@
 // (`current-content-window.test.ts`).
 
 import { createHash, randomBytes } from 'node:crypto';
-import { rename, unlink, writeFile } from 'node:fs/promises';
+import { rename, unlink, writeFile } from './guarded-fs';
 import { basename, dirname } from 'node:path';
 import type { ToolContext } from '../../types';
 import { computeSharedOverwriteApproval, WorkspaceError } from './workspace';

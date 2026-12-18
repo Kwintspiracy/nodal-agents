@@ -18,6 +18,7 @@ import {
   scanForCompleteJobCallers,
   scanForTerminalSendOutsideOutbox,
   scanFilesForDeliverableTypeLiterals,
+  scanForFsWritesOutsideGuard,
 } from '../index';
 import { mkdtempSourceTree } from '../source-files';
 
@@ -152,6 +153,70 @@ describe('scanForMutatingSpawnOutsideIntent', () => {
     const v = scanForMutatingSpawnOutsideIntent({ srcDir: tree }, /binding\.run\(/);
     expect(v).toHaveLength(1);
     expect(v[0]?.file).toContain('other.ts');
+  });
+});
+
+describe('scanForFsWritesOutsideGuard (file tools write only through the .git guard)', () => {
+  let tree: string;
+
+  beforeAll(() => {
+    tree = mkdtempSourceTree('archi-fs-write-');
+    mkdirSync(join(tree, 'tests'), { recursive: true });
+    const files: Record<string, string> = {
+      // Every form that reaches a writer, one per file.
+      'named.ts': "import { readFile, writeFile } from 'node:fs/promises';\n",
+      'multiline.ts': "import {\n  stat,\n  rename,\n} from 'fs/promises';\n",
+      'sync.ts': "import { mkdirSync, statSync } from 'node:fs';\n",
+      'aliased.ts': "import { unlink as remove } from 'node:fs/promises';\n",
+      'promises-member.ts': "import { promises as fsp } from 'node:fs';\n",
+      'namespace.ts': "import * as fs from 'node:fs';\n",
+      'default.ts': "import fs from 'fs';\n",
+      'required.ts': "const fs = require('node:fs');\n",
+      'dynamic.ts': "const fsp = await import('node:fs/promises');\n",
+      'open-write.ts': "const h = await open(target, 'wx');\n",
+      'open-append.ts': 'const h = await open(target, "a+");\n',
+      // What reads only: never reported.
+      'reader.ts':
+        "import { readFile, readlink, realpath, stat, lstat, open } from 'node:fs/promises';\n" +
+        "const h = await open(target, 'r');\n",
+      'type-only.ts': "import type { WriteStream } from 'node:fs';\n",
+      'type-member.ts': "import { stat, type FileHandle } from 'node:fs/promises';\n",
+      // The host of the guarded writes, spared by skipFiles.
+      'guarded-fs.ts': "import { writeFile as fsWriteFile } from 'node:fs/promises';\n",
+      // A test file sets up its tree with direct writes: its right.
+      'setup.test.ts': "import { writeFile } from 'node:fs/promises';\n",
+      'tests/fixture.ts': "import { writeFile } from 'node:fs/promises';\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
+  });
+
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+
+  const names = (v: { file: string }[]) => v.map((x) => x.file.split(/[\\/]/).pop()).sort();
+
+  it('reports every form that reaches a writer, and nothing that only reads', () => {
+    const v = scanForFsWritesOutsideGuard({ srcDir: tree, skipFiles: ['guarded-fs.ts'] });
+    expect(names(v)).toEqual([
+      'aliased.ts',
+      'default.ts',
+      'dynamic.ts',
+      'multiline.ts',
+      'named.ts',
+      'namespace.ts',
+      'open-append.ts',
+      'open-write.ts',
+      'promises-member.ts',
+      'required.ts',
+      'sync.ts',
+    ]);
+    const multiline = v.find((x) => x.file.endsWith('multiline.ts'));
+    expect(multiline?.line).toBe(1);
+    expect(multiline?.rule).toBe('fs-write-import-outside-guard');
+  });
+
+  it('it is skipFiles that spares the host, not luck', () => {
+    const v = scanForFsWritesOutsideGuard({ srcDir: tree });
+    expect(names(v)).toContain('guarded-fs.ts');
   });
 });
 

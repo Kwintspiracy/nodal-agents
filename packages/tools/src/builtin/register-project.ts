@@ -22,14 +22,15 @@
 // INVARIANT #2 : rien ici ne fabrique de phrase pour l'utilisateur. La sortie
 // est une ligne de données ; c'est le LLM qui la raconte.
 
-import { mkdir, rmdir, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
+import { mkdir, rmdir } from './file-ops/guarded-fs';
 import { basename } from 'node:path/posix';
 import { z } from 'zod';
 import { and, eq, codeProjects, excludedProjectPaths } from '@nodal-agents/db';
 import { isSafeSubfolder, projectKey } from '@nodal-agents/shared';
 import type { ToolDefinition } from '../types';
 import { textCard, failureText } from '../presenters';
-import { resolveAndCheckPath, WorkspaceError } from './file-ops/workspace';
+import { resolveWritePath, WorkspaceError, type WorkspaceErrorCode } from './file-ops/workspace';
 import { registerCodeProjects } from '../projects/register';
 import { attachProductionToProject } from '../projects/attach';
 
@@ -74,7 +75,7 @@ export type RegisterProjectOutput =
       /** False when the folder was ALREADY a registered project — nothing was declared. */
       created: boolean;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 export const registerProjectTool: ToolDefinition<
   typeof RegisterProjectInputSchema,
@@ -161,7 +162,8 @@ export const registerProjectTool: ToolDefinition<
   execute: async (input, ctx): Promise<RegisterProjectOutput> => {
     let abs: string;
     try {
-      abs = await resolveAndCheckPath(ctx, input.path);
+      // Résolu comme un chemin ÉCRIT : l'outil crée le dossier (garde `.git`).
+      abs = await resolveWritePath(ctx, input.path);
     } catch (err) {
       if (err instanceof WorkspaceError) {
         // Hors terrain : le seul refus que l'agent doit lire comme tel, et le
@@ -171,6 +173,7 @@ export const registerProjectTool: ToolDefinition<
         return {
           ok: false,
           reason: err.code === 'path_traversal_blocked' ? 'outside_workspace' : err.message,
+          code: err.code,
         };
       }
       throw err;

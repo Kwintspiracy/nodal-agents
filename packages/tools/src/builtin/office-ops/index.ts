@@ -55,7 +55,7 @@ import {
 import { pptxReadTool, pptxCreateTool, pptxAppendSlidesTool, pptxReplaceTextTool } from './pptx';
 import type { MutationTarget, ToolContext, ToolDefinition } from '../../types';
 import type { z } from 'zod';
-import { resolveAndCheckPath } from '../file-ops/workspace';
+import { resolveWritePath } from '../file-ops/workspace';
 
 /**
  * Les outils Office qui ne font que LIRE. Tous les autres écrivent un fichier
@@ -91,7 +91,7 @@ export async function officeMutationTargets(
     // Un document bureautique est un livrable À PART, jamais une modification
     // du projet de code qui l'héberge (v7-A) : il ne relance pas ses tests.
     return [
-      { kind: 'file', path: await resolveAndCheckPath(ctx, path), deliverableType: 'office_file' },
+      { kind: 'file', path: await resolveWritePath(ctx, path), deliverableType: 'office_file' },
     ];
   } catch {
     return [];

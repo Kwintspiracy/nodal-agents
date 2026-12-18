@@ -1,0 +1,666 @@
+// git-directory-guard.test.ts — the file tools never write in a `.git`.
+//
+// Rule (owner's decision, 2026-12-18): file_write, file_edit, file_move,
+// generate_speech, render_pdf, the Office writers, register_project and
+// skill_file_write refuse any path that is, or is inside, a `.git` directory
+// or `.git` file, with the stable code `git_directory_write_refused`. Reading
+// stays allowed. Git work goes through a git command.
+//
+// Real folders on disk. For every refused call, the WHOLE tree is read before
+// and after (every entry, its type, its bytes): nothing may be created,
+// changed or removed anywhere, not only at the name the call gave. For every
+// allowed call, the file is read back.
+
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { getSpeechAdapter, type BoundSpeech } from '@nodal-agents/speech';
+import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
+import type { TestDb } from '@nodal-agents/db/test-utils';
+import { approvalRequests, eq } from '@nodal-agents/db';
+import type { ToolContext, ToolSpeech } from '../../types';
+import { executeTool } from '../../execute';
+import { rowsAsWritten } from '../../tests/autonomy-rows-fixture';
+import { fileWriteTool } from './file-write';
+import { fileEditTool } from './file-edit';
+import { fileMoveTool, FileMoveInputSchema } from './file-move';
+import { fileReadTool } from './file-read';
+import { generateSpeechTool, GenerateSpeechInputSchema } from '../generate-speech';
+import { renderPdfTool, RenderPdfInputSchema } from '../render-pdf';
+import { docxCreateTool } from '../office-ops/docx';
+import { registerProjectTool, RegisterProjectInputSchema } from '../register-project';
+import { skillFileWriteTool, SkillFileWriteInputSchema } from '../skill-ops/skill-files';
+import { isGitDirectoryName, resolveWritePath, SHARED_WORKSPACE_LABEL } from './workspace';
+import { rename as guardedRename } from './guarded-fs';
+
+const GIT = 'git_directory_write_refused';
+const WIN = process.platform === 'win32';
+
+let WS: string;
+let SKILLS: string;
+
+const noProjectsDb = {
+  select: () => ({ from: () => ({ where: async () => [] }) }),
+} as unknown as ToolContext['db'];
+
+/** A minimal WAV: RIFF header then two samples. */
+const WAV = new Uint8Array([
+  ...new TextEncoder().encode('RIFF'),
+  0,
+  0,
+  0,
+  0,
+  ...new TextEncoder().encode('WAVE'),
+  1,
+  0,
+  2,
+  0,
+]);
+
+function speech(): ToolSpeech {
+  const adapter = getSpeechAdapter('openrouter');
+  const bound: BoundSpeech = {
+    provider: adapter.provider,
+    capabilities: adapter.capabilities,
+    listVoices: async () => [],
+    synthesize: async () => ({ audio: WAV, mimeType: 'audio/wav', latencyMs: 0 }),
+  };
+  return {
+    ok: true,
+    voice: {
+      source: 'openrouter',
+      model: 'google/gemini-3.8-flash-tts',
+      voice: 'Kore',
+      speech: bound,
+    },
+  };
+}
+
+function ctx(): ToolContext {
+  return {
+    jobId: '00000000-0000-0000-0000-000000000aaa',
+    agentId: '00000000-0000-0000-0000-000000000bbb',
+    entityId: '00000000-0000-0000-0000-000000000ccc',
+    db: noProjectsDb,
+    jobChatId: null,
+    workspaces: [{ label: 'ws', path: WS }],
+    speech: speech(),
+    skillStoreDir: SKILLS,
+    assignedSkillSlugs: ['demo'],
+    fileWritableSkillSlugs: ['demo'],
+  };
+}
+
+beforeEach(async () => {
+  WS = await realpath(await mkdtemp(join(tmpdir(), 'nodal-gitguard-ws-')));
+  SKILLS = await realpath(await mkdtemp(join(tmpdir(), 'nodal-gitguard-skills-')));
+  await mkdir(join(WS, 'repo', '.git', 'hooks'), { recursive: true });
+  await mkdir(join(WS, 'repo', 'sub'), { recursive: true });
+  await writeFile(join(WS, 'repo', '.git', 'config'), 'ORIGINAL');
+  // A worktree's `.git` is a FILE that points to the repository.
+  await mkdir(join(WS, 'wt'), { recursive: true });
+  await writeFile(join(WS, 'wt', '.git'), 'gitdir: ../repo/.git');
+  await writeFile(join(WS, 'src.txt'), 'SOURCE');
+  await writeFile(join(WS, 'page.html'), '<p>page</p>');
+  // A junction (a symlink on POSIX: the type is ignored there) into a .git,
+  // and one that dangles towards a .git that does not exist yet.
+  await symlink(join(WS, 'repo', '.git'), join(WS, 'j'), 'junction');
+  await symlink(join(WS, 'later', '.git'), join(WS, 'dj'), 'junction');
+  await mkdir(join(SKILLS, 'demo', '.git'), { recursive: true });
+  await writeFile(join(SKILLS, 'demo', '.git', 'config'), 'ORIGINAL');
+  await writeFile(join(SKILLS, 'demo', 'SKILL.md'), '# demo');
+});
+
+afterEach(async () => {
+  await rm(WS, { recursive: true, force: true });
+  await rm(SKILLS, { recursive: true, force: true });
+});
+
+/** Every entry under `root`, links not followed: type, and bytes for a file. */
+async function tree(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const walk = async (dir: string) => {
+    for (const name of await readdir(dir)) {
+      const at = join(dir, name);
+      const rel = at.slice(root.length);
+      const st = await lstat(at);
+      if (st.isSymbolicLink()) out[rel] = `link:${await readlink(at)}`;
+      else if (st.isDirectory()) {
+        out[rel] = 'dir';
+        await walk(at);
+      } else {
+        out[rel] = `file:${createHash('sha256')
+          .update(await readFile(at))
+          .digest('hex')}`;
+      }
+    }
+  };
+  await walk(root);
+  return out;
+}
+
+type Refusal = { ok: false; reason: string; code?: string };
+
+/** Asserts the call was refused with `code` and left both trees exactly as they were. */
+async function expectRefused(call: () => Promise<unknown>, code: string): Promise<void> {
+  const before = { ws: await tree(WS), skills: await tree(SKILLS) };
+  const out = (await call()) as Refusal;
+  expect(out.ok).toBe(false);
+  expect(out.code).toBe(code);
+  if (code === GIT) expect(out.reason).toMatch(/git command/);
+  expect({ ws: await tree(WS), skills: await tree(SKILLS) }).toEqual(before);
+}
+
+// ─── Where a write is refused ────────────────────────────────────────────────
+
+/** A folder that is, or resolves to, a `.git` — each written INTO by every tool. */
+type DirCase = { name: string; dir: () => string | Promise<string>; code?: string };
+
+const DIR_CASES: DirCase[] = [
+  { name: 'repo/.git', dir: () => 'repo/.git' },
+  { name: 'foo/../.git (resolved, not read as text)', dir: () => 'repo/sub/../.git' },
+  { name: '.GIT (case)', dir: () => 'repo/.GIT' },
+  { name: '.Git (case)', dir: () => 'repo/.Git' },
+  { name: '.git. (trailing dot, stripped by Windows)', dir: () => 'repo/.git.' },
+  { name: '".git " (trailing space, stripped by Windows)', dir: () => 'repo/.git ' },
+  { name: '".git. ." (trailing dots and spaces)', dir: () => 'repo/.git. .' },
+  { name: 'GIT~1 (the 8.3 short name, as text)', dir: () => 'repo/GIT~1' },
+  { name: 'backslash separators', dir: () => 'repo\\.git' },
+  { name: '.g<U+200C>it (HFS+ ignorable code point)', dir: () => 'repo/.g‌it' },
+  { name: 'absolute path', dir: () => join(WS, 'repo', '.git') },
+  { name: 'a .git created where there is none', dir: () => 'fresh/.git' },
+  { name: 'a junction / symlink into a .git', dir: () => 'j' },
+  { name: 'a dangling junction / symlink towards a .git', dir: () => 'dj' },
+];
+
+if (WIN) {
+  DIR_CASES.push({
+    name: 'a \\\\?\\ prefixed path (Windows: refused as a UNC path, before any stat)',
+    dir: () => `\\\\?\\${join(WS, 'repo', '.git')}`,
+    code: 'path_traversal_blocked',
+  });
+}
+
+/**
+ * The 8.3 name Windows gives `path`, as `cmd` reads it. When the volume does
+ * not make 8.3 names, cmd answers the long name: the case then says so.
+ */
+function shortNameOf(path: string): string {
+  // Verbatim: Node would escape the quotes cmd needs around the path.
+  const r = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], {
+    encoding: 'utf8',
+    windowsVerbatimArguments: true,
+  });
+  if (r.status !== 0) throw new Error(`cmd failed: ${r.stderr}`);
+  return basename(r.stdout.trim());
+}
+
+/** Every tool that writes a path an agent gives, called to write INTO `dir`. */
+const WRITERS_INTO: Array<{ tool: string; call: (dir: string) => Promise<unknown> }> = [
+  {
+    tool: 'file_write',
+    call: (d) =>
+      fileWriteTool.execute({ path: `${d}/config`, content: 'NEW', create_dirs: true }, ctx()),
+  },
+  {
+    tool: 'file_edit',
+    call: (d) =>
+      fileEditTool.execute(
+        { path: `${d}/config`, old_string: 'ORIGINAL', new_string: 'NEW', replace_all: false },
+        ctx(),
+      ),
+  },
+  {
+    tool: 'file_move (destination)',
+    call: (d) =>
+      fileMoveTool.execute(
+        FileMoveInputSchema.parse({
+          source: 'src.txt',
+          destination: `${d}/moved`,
+          create_dirs: true,
+        }),
+        ctx(),
+      ),
+  },
+  {
+    tool: 'file_move (source of a move)',
+    call: (d) =>
+      fileMoveTool.execute(
+        FileMoveInputSchema.parse({ source: `${d}/config`, destination: 'out.txt' }),
+        ctx(),
+      ),
+  },
+  {
+    tool: 'generate_speech',
+    call: (d) =>
+      generateSpeechTool.execute(
+        GenerateSpeechInputSchema.parse({ text: 'hello', path: `${d}/voice.wav` }),
+        ctx(),
+      ),
+  },
+  {
+    tool: 'render_pdf',
+    call: (d) =>
+      renderPdfTool.execute(
+        RenderPdfInputSchema.parse({ source: 'page.html', output: `${d}/out.pdf` }),
+        ctx(),
+      ),
+  },
+  {
+    tool: 'docx_create',
+    call: (d) =>
+      docxCreateTool.execute(
+        { path: `${d}/doc.docx`, paragraphs: [{ text: 'x' }], overwrite: true } as never,
+        ctx(),
+      ),
+  },
+  {
+    tool: 'register_project',
+    call: (d) => registerProjectTool.execute(RegisterProjectInputSchema.parse({ path: d }), ctx()),
+  },
+];
+
+describe('file tools refuse to write in a .git directory @cap:travailler-sur-des-fichiers/moteur', () => {
+  for (const c of DIR_CASES) {
+    for (const w of WRITERS_INTO) {
+      it(`${w.tool} into ${c.name}: refused, nothing on disk changes`, async () => {
+        const dir = await c.dir();
+        await expectRefused(() => w.call(dir), c.code ?? GIT);
+      });
+    }
+  }
+
+  // The path IS the `.git` entry: a worktree's `.git` file, a new one, a stream of it.
+  const ENTRY_CASES: Array<{ name: string; path: string; code: string }> = [
+    { name: "a worktree's .git FILE", path: 'wt/.git', code: GIT },
+    { name: 'a new file named .git', path: 'newdir/.git', code: GIT },
+    // Windows refuses any stream marker first (`windowsPathViolation`); on
+    // POSIX `:` is a plain character, and the name is still git's on NTFS.
+    {
+      name: 'a stream of .git (.git:x)',
+      path: 'repo/.git:x',
+      code: WIN ? 'path_traversal_blocked' : GIT,
+    },
+    {
+      name: '.git::$INDEX_ALLOCATION (creates the directory on NTFS)',
+      path: 'repo/.git::$INDEX_ALLOCATION',
+      code: WIN ? 'path_traversal_blocked' : GIT,
+    },
+  ];
+  for (const e of ENTRY_CASES) {
+    it(`file_write replacing / creating ${e.name}: refused, nothing changes`, async () => {
+      await expectRefused(
+        () => fileWriteTool.execute({ path: e.path, content: 'NEW', create_dirs: true }, ctx()),
+        e.code,
+      );
+    });
+  }
+
+  it("file_edit of a worktree's .git file: refused, nothing changes", async () => {
+    await expectRefused(
+      () =>
+        fileEditTool.execute(
+          { path: 'wt/.git', old_string: 'gitdir', new_string: 'x', replace_all: false },
+          ctx(),
+        ),
+      GIT,
+    );
+  });
+
+  it("file_move of a worktree's .git file elsewhere: refused, nothing changes", async () => {
+    await expectRefused(
+      () =>
+        fileMoveTool.execute(
+          FileMoveInputSchema.parse({ source: 'wt/.git', destination: 'gitfile.txt' }),
+          ctx(),
+        ),
+      GIT,
+    );
+  });
+
+  it("file_move replacing a worktree's .git file: refused, nothing changes", async () => {
+    await expectRefused(
+      () =>
+        fileMoveTool.execute(
+          FileMoveInputSchema.parse({ source: 'src.txt', destination: 'wt/.git', replace: true }),
+          ctx(),
+        ),
+      GIT,
+    );
+  });
+
+  // skill_file_write resolves in the skill's folder: the same guard.
+  for (const p of [
+    '.git/config',
+    'sub/../.git/config',
+    '.GIT/config',
+    '.git./config',
+    'GIT~1/config',
+    '.git',
+  ]) {
+    it(`skill_file_write to ${p}: refused, nothing changes`, async () => {
+      await expectRefused(
+        () =>
+          skillFileWriteTool.execute(
+            SkillFileWriteInputSchema.parse({
+              purpose: 'test',
+              skill: 'demo',
+              path: p,
+              content: 'NEW',
+            }),
+            ctx(),
+          ),
+        GIT,
+      );
+    });
+  }
+
+  it.skipIf(!WIN)(
+    'file_write through the real 8.3 short name of an existing .git (Windows only: 8.3 names are an NTFS feature)',
+    async (t) => {
+      // `GIT~1` is taken by a file of that name first, so the .git gets another
+      // short name (`GIT~2`), one the rule on names does not know: only the
+      // resolution, which expands it, can see that it is the .git.
+      await mkdir(join(WS, 'repo8'));
+      await writeFile(join(WS, 'repo8', 'GIT~1'), 'taken');
+      await mkdir(join(WS, 'repo8', '.git'));
+      await writeFile(join(WS, 'repo8', '.git', 'config'), 'ORIGINAL');
+      const short = shortNameOf(join(WS, 'repo8', '.git'));
+      // A volume can be set to make no 8.3 names: cmd then answers the long one.
+      if (short.toLowerCase() === '.git') t.skip('this volume makes no 8.3 names');
+      expect(isGitDirectoryName(short)).toBe(false);
+      await expectRefused(
+        () =>
+          fileWriteTool.execute(
+            { path: `repo8/${short}/config`, content: 'NEW', create_dirs: false },
+            ctx(),
+          ),
+        GIT,
+      );
+    },
+  );
+
+  it('a refused target is no mutation target: no intention is recorded for it', async () => {
+    const hook = fileWriteTool.resolveMutationTargets;
+    expect(hook).toBeDefined();
+    expect(
+      await hook!({ path: 'repo/.git/config', content: 'x', create_dirs: false }, ctx()),
+    ).toEqual([]);
+  });
+});
+
+// ─── Through the seam: no approval card for a call that cannot run ──────────
+
+describe('a refused write never asks the owner first @cap:travailler-sur-des-fichiers/moteur', () => {
+  let db: TestDb;
+  let seed: { userId: string; entityId: string; agentId: string; jobId: string };
+
+  beforeAll(async () => {
+    db = (await spinUpTestDb()).db;
+    seed = await seedMinimal(db);
+  });
+
+  // The shared folder asks the owner before an existing file there is
+  // replaced (propose_confirm). An existing .git/config in it is such a file:
+  // the call must come back refused, not held for an approval it could never use.
+  function sharedCtx(): ToolContext {
+    return {
+      jobId: seed.jobId,
+      agentId: seed.agentId,
+      entityId: seed.entityId,
+      db: db as unknown as ToolContext['db'],
+      jobChatId: null,
+      workspaces: [{ label: SHARED_WORKSPACE_LABEL, path: WS }],
+    };
+  }
+
+  it('file_write over shared/repo/.git/config: refused with the code, no approval row', async () => {
+    const before = await tree(WS);
+    const result = await executeTool(
+      fileWriteTool,
+      { path: `${SHARED_WORKSPACE_LABEL}/repo/.git/config`, content: 'NEW', purpose: 'test' },
+      sharedCtx(),
+      {
+        approvalRules: rowsAsWritten(seed, [fileWriteTool, fileMoveTool], 'propose_confirm'),
+        onApprovalRequired: async () => {},
+      },
+    );
+    expect(result.outcome).toBe('success');
+    const output = result.outcome === 'success' ? (result.output as Refusal) : null;
+    expect(output?.ok).toBe(false);
+    expect(output?.code).toBe(GIT);
+    const rows = await db
+      .select()
+      .from(approvalRequests)
+      .where(eq(approvalRequests.jobId, seed.jobId));
+    expect(rows).toEqual([]);
+    expect(await tree(WS)).toEqual(before);
+  });
+
+  it('file_move replacing shared/wt/.git: refused with the code, no approval row', async () => {
+    const before = await tree(WS);
+    const result = await executeTool(
+      fileMoveTool,
+      {
+        source: `${SHARED_WORKSPACE_LABEL}/src.txt`,
+        destination: `${SHARED_WORKSPACE_LABEL}/wt/.git`,
+        replace: true,
+      },
+      sharedCtx(),
+      {
+        approvalRules: rowsAsWritten(seed, [fileWriteTool, fileMoveTool], 'propose_confirm'),
+        onApprovalRequired: async () => {},
+      },
+    );
+    expect(result.outcome).toBe('success');
+    const output = result.outcome === 'success' ? (result.output as Refusal) : null;
+    expect(output?.code).toBe(GIT);
+    const rows = await db
+      .select()
+      .from(approvalRequests)
+      .where(eq(approvalRequests.jobId, seed.jobId));
+    expect(rows).toEqual([]);
+    expect(await tree(WS)).toEqual(before);
+  });
+});
+
+// ─── A folder that HOLDS a .git ──────────────────────────────────────────────
+
+describe('moving a folder that holds a .git is a write in that .git @cap:travailler-sur-des-fichiers/moteur', () => {
+  it('the guarded rename refuses a folder holding a .git at any depth, and moves nothing', async () => {
+    await mkdir(join(WS, 'grand', 'inner', '.git'), { recursive: true });
+    await writeFile(join(WS, 'grand', 'inner', '.git', 'HEAD'), 'ref: refs/heads/main');
+    const before = await tree(WS);
+    // A repository (holds the .git directory), a worktree (holds a .git FILE),
+    // and a grandparent (the .git is two levels down).
+    for (const folder of ['repo', 'wt', 'grand']) {
+      await expect(
+        guardedRename(join(WS, folder), join(WS, `${folder}-moved`)),
+      ).rejects.toMatchObject({ code: GIT });
+    }
+    expect(await tree(WS)).toEqual(before);
+  });
+
+  it('a folder without a .git moves', async () => {
+    await mkdir(join(WS, 'plain', 'deep'), { recursive: true });
+    await writeFile(join(WS, 'plain', 'deep', 'a.txt'), 'A');
+    await guardedRename(join(WS, 'plain'), join(WS, 'plain-moved'));
+    expect(await readFile(join(WS, 'plain-moved', 'deep', 'a.txt'), 'utf8')).toBe('A');
+  });
+
+  it('file_move refuses any folder as source (one file at a time)', async () => {
+    const before = await tree(WS);
+    const out = (await fileMoveTool.execute(
+      FileMoveInputSchema.parse({ source: 'repo', destination: 'repo2' }),
+      ctx(),
+    )) as Refusal;
+    expect(out.ok).toBe(false);
+    expect(out.reason).toMatch(/is a folder/);
+    expect(await tree(WS)).toEqual(before);
+  });
+});
+
+// ─── What stays allowed ──────────────────────────────────────────────────────
+
+describe('names that are not .git stay writable @cap:travailler-sur-des-fichiers/moteur', () => {
+  // Files: every tool that writes an exact name.
+  for (const name of [
+    '.gitignore',
+    '.gitattributes',
+    '.gitmodules',
+    'x.git',
+    '.git.bak',
+    'repo/.gitkeep',
+  ]) {
+    it(`file_write, file_edit, file_move and skill_file_write write ${name}`, async () => {
+      const w = (await fileWriteTool.execute(
+        { path: name, content: 'ONE', create_dirs: true },
+        ctx(),
+      )) as {
+        ok: boolean;
+      };
+      expect(w.ok).toBe(true);
+      expect(await readFile(join(WS, name), 'utf8')).toBe('ONE');
+
+      const e = (await fileEditTool.execute(
+        { path: name, old_string: 'ONE', new_string: 'TWO', replace_all: false },
+        ctx(),
+      )) as { ok: boolean };
+      expect(e.ok).toBe(true);
+      expect(await readFile(join(WS, name), 'utf8')).toBe('TWO');
+
+      const m = (await fileMoveTool.execute(
+        FileMoveInputSchema.parse({ source: 'src.txt', destination: name, replace: true }),
+        ctx(),
+      )) as { ok: boolean };
+      expect(m.ok).toBe(true);
+      expect(await readFile(join(WS, name), 'utf8')).toBe('SOURCE');
+
+      const s = (await skillFileWriteTool.execute(
+        SkillFileWriteInputSchema.parse({
+          purpose: 't',
+          skill: 'demo',
+          path: name,
+          content: 'SKILL',
+        }),
+        ctx(),
+      )) as { ok: boolean };
+      expect(s.ok).toBe(true);
+      expect(await readFile(join(SKILLS, 'demo', name), 'utf8')).toBe('SKILL');
+    });
+  }
+
+  // Folders: every tool writes a file inside.
+  for (const dir of ['.github/workflows', 'projet.git', 'repo']) {
+    it(`every writer writes inside ${dir}/`, async () => {
+      await mkdir(join(WS, dir), { recursive: true });
+      const c = ctx();
+      const write = (await fileWriteTool.execute(
+        { path: `${dir}/a.txt`, content: 'A', create_dirs: false },
+        c,
+      )) as {
+        ok: boolean;
+      };
+      expect(write.ok).toBe(true);
+      expect(await readFile(join(WS, dir, 'a.txt'), 'utf8')).toBe('A');
+
+      const move = (await fileMoveTool.execute(
+        FileMoveInputSchema.parse({ source: 'src.txt', destination: `${dir}/moved.txt` }),
+        c,
+      )) as { ok: boolean };
+      expect(move.ok).toBe(true);
+      expect(await readFile(join(WS, dir, 'moved.txt'), 'utf8')).toBe('SOURCE');
+
+      const voice = (await generateSpeechTool.execute(
+        GenerateSpeechInputSchema.parse({ text: 'hello', path: `${dir}/voice.wav` }),
+        c,
+      )) as { ok: boolean };
+      expect(voice.ok).toBe(true);
+      expect(new Uint8Array(await readFile(join(WS, dir, 'voice.wav')))).toEqual(WAV);
+
+      const docx = (await docxCreateTool.execute(
+        { path: `${dir}/doc.docx`, paragraphs: [{ text: 'x' }], overwrite: false } as never,
+        c,
+      )) as { ok: boolean };
+      expect(docx.ok).toBe(true);
+      // A .docx is a zip: its first bytes are the zip signature.
+      expect((await readFile(join(WS, dir, 'doc.docx'))).subarray(0, 2).toString('latin1')).toBe(
+        'PK',
+      );
+    });
+  }
+
+  it('reading inside .git stays allowed: file_read, and file_move with copy:true', async () => {
+    const r = (await fileReadTool.execute({ path: 'repo/.git/config' } as never, ctx())) as {
+      ok: boolean;
+      content?: string;
+    };
+    expect(r.ok).toBe(true);
+    expect(r.content).toContain('ORIGINAL');
+    const c = (await fileMoveTool.execute(
+      FileMoveInputSchema.parse({
+        source: 'repo/.git/config',
+        destination: 'config-copy',
+        copy: true,
+      }),
+      ctx(),
+    )) as { ok: boolean };
+    expect(c.ok).toBe(true);
+    expect(await readFile(join(WS, 'config-copy'), 'utf8')).toBe('ORIGINAL');
+    expect(await readFile(join(WS, 'repo', '.git', 'config'), 'utf8')).toBe('ORIGINAL');
+  });
+
+  it('resolveWritePath hands back the resolved path for an allowed write', async () => {
+    expect(await resolveWritePath(ctx(), '.github/x.yml')).toBe(join(WS, '.github', 'x.yml'));
+  });
+});
+
+// ─── The rule on names, alone ────────────────────────────────────────────────
+
+describe('isGitDirectoryName — the names git treats as its own directory', () => {
+  it.each([
+    '.git',
+    '.GIT',
+    '.Git',
+    '.git.',
+    '.git ',
+    '.git. . ',
+    'git~1',
+    'GIT~1',
+    '.git:x',
+    '.git::$INDEX_ALLOCATION',
+    '.g‌it',
+    '﻿.git',
+  ])('%j is .git', (name) => {
+    expect(isGitDirectoryName(name)).toBe(true);
+  });
+  it.each([
+    '.gitignore',
+    '.gitattributes',
+    '.gitmodules',
+    '.github',
+    '.gitkeep',
+    '.git.bak',
+    'x.git',
+    'projet.git',
+    'git',
+    ' .git',
+    'git~2',
+  ])('%j is not', (name) => {
+    expect(isGitDirectoryName(name)).toBe(false);
+  });
+});

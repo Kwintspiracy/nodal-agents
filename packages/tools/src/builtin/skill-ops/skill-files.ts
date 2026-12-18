@@ -15,7 +15,8 @@
 // universal workspace guard, so this feature cannot regress file_* security.
 
 import { createHash } from 'node:crypto';
-import { readFile, realpath, stat, readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, realpath, stat, readdir } from 'node:fs/promises';
+import { writeFile, mkdir } from '../file-ops/guarded-fs';
 import {
   resolve as resolvePath,
   join as joinPath,
@@ -27,7 +28,14 @@ import {
 import { z } from 'zod';
 import type { ToolContext, ToolDefinition } from '../../types';
 import { failureText, filesCard, readCard, writtenFile } from '../../presenters';
-import { windowsPathViolation, MAX_READ_FILE_BYTES } from '../file-ops/workspace';
+import {
+  windowsPathViolation,
+  guardWritePath,
+  workspaceRefusal,
+  WorkspaceError,
+  type WorkspaceErrorCode,
+  MAX_READ_FILE_BYTES,
+} from '../file-ops/workspace';
 import { readLinesWindowed, ReadLinesCapExceededError } from '../file-ops/read-lines';
 
 /** Max bytes returned by a single skill_file_read call (same cap as file_read). */
@@ -151,6 +159,19 @@ export async function resolveWithinSkill(realRoot: string, requestedPath: string
     );
   }
   return canonical;
+}
+
+/**
+ * `resolveWithinSkill` for a path `skill_file_write` is about to write: the
+ * same boundary, then the `.git` guard of every file tool (`guardWritePath`).
+ */
+export async function resolveSkillWritePath(
+  realRoot: string,
+  requestedPath: string,
+): Promise<string> {
+  const target = await resolveWithinSkill(realRoot, requestedPath);
+  await guardWritePath(target, requestedPath);
+  return target;
 }
 
 // ─── skill_file_read ────────────────────────────────────────────────────────
@@ -443,7 +464,7 @@ export const SkillFileWriteInputSchema = z.object({
 export type SkillFileWriteInput = z.infer<typeof SkillFileWriteInputSchema>;
 export type SkillFileWriteOutput =
   | { ok: true; path: string; bytes_written: number; overwritten: boolean }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 export const skillFileWriteTool: ToolDefinition<
   typeof SkillFileWriteInputSchema,
@@ -483,7 +504,7 @@ export const skillFileWriteTool: ToolDefinition<
       // SCOPE — resolve the skill root (verifies assigned + installed) and the
       // target path strictly within it (realpath + prefix guard, shared reader logic).
       const realRoot = await resolveSkillRoot(ctx, input.skill);
-      const target = await resolveWithinSkill(realRoot, input.path);
+      const target = await resolveSkillWritePath(realRoot, input.path);
 
       // Refuse to clobber a directory with a file write.
       let overwritten = false;
@@ -510,6 +531,7 @@ export const skillFileWriteTool: ToolDefinition<
     } catch (err) {
       if (err instanceof FilesNotWritableError) return { ok: false, reason: err.message };
       if (err instanceof SkillFileError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       throw err;
     }
   },

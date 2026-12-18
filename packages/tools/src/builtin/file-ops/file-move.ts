@@ -10,8 +10,10 @@
 // LE PÉRIMÈTRE EST CELUI DE `file_write`, des deux côtés. La source et la
 // destination se résolvent par `resolveAndCheckPath` (libellé ou chemin
 // absolu, liens qui sortent refusés) : les dossiers de l'agent et `shared`,
-// rien d'autre. Les dossiers permis du bac à sable gouvernent les COMMANDES,
-// pas cet outil.
+// rien d'autre. Ce que l'appel ÉCRIT (la destination, la source d'un
+// déplacement) passe en plus le garde `.git` (`resolveWritePath`), et chaque
+// geste sur le disque passe par `guarded-fs.ts`. Les dossiers permis du bac à
+// sable gouvernent les COMMANDES, pas cet outil.
 //
 // LES OCTETS NE PASSENT JAMAIS PAR LE MODÈLE. L'outil renomme ou copie sur le
 // disque ; le résultat ne porte que les deux chemins et la taille. N'importe
@@ -53,26 +55,19 @@
 // qui échoue laisse la source en place (`claimName`, `removeSource`).
 
 import { randomBytes } from 'node:crypto';
-import {
-  copyFile,
-  link,
-  lstat,
-  mkdir,
-  open,
-  readFile,
-  rename,
-  stat,
-  unlink,
-  utimes,
-} from 'node:fs/promises';
+import { lstat, open, readFile, stat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { ToolContext, ToolDefinition } from '../../types';
 import { failureText, filesCard } from '../../presenters';
 import { deliverableTypeForWrittenFile } from '../../verification/written-file-type';
+import { copyFile, link, mkdir, openExclusive, rename, unlink, utimes } from './guarded-fs';
 import {
   resolveAndCheckPath,
+  resolveWritePath,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
   isProtectedWorkflowTemplate,
   WORKFLOW_TEMPLATE_PROTECTED_MESSAGE,
@@ -139,6 +134,8 @@ export type FileMoveOutput =
   | {
       ok: false;
       reason: string;
+      /** Le code stable d'un refus du périmètre (`WorkspaceError`). */
+      code?: WorkspaceErrorCode;
       /** Le fichier qui occupe déjà la destination, quand c'est la raison du refus (#933). */
       existing?: { path: string; bytes: number; modified: string };
     };
@@ -159,7 +156,7 @@ function errnoOf(err: unknown): string | undefined {
  * de la source.
  *
  * Le nom est raccroché au chemin DEMANDÉ, pas au chemin résolu : il repasse
- * ainsi par `resolveAndCheckPath` comme n'importe quel chemin de l'agent, et
+ * ainsi par `resolveWritePath` comme n'importe quel chemin écrit par l'agent, et
  * un libellé (`archive/`) reste un libellé.
  */
 async function resolveDestination(
@@ -168,11 +165,11 @@ async function resolveDestination(
   sourceName: string,
 ): Promise<{ ok: true; destination: string } | { ok: false; reason: string }> {
   const namesFolder = /[\\/]$/.test(requested);
-  const resolved = await resolveAndCheckPath(ctx, requested);
+  const resolved = await resolveWritePath(ctx, requested);
   const existing = await stat(resolved).catch(() => null);
   if (existing?.isDirectory() || (namesFolder && existing === null)) {
     const inFolder = `${requested.replace(/[\\/]+$/, '')}/${sourceName}`;
-    return { ok: true, destination: await resolveAndCheckPath(ctx, inFolder) };
+    return { ok: true, destination: await resolveWritePath(ctx, inFolder) };
   }
   if (namesFolder) {
     return {
@@ -206,9 +203,13 @@ function withSpelledName(resolved: string, requested: string): string {
  */
 async function resolveMove(
   ctx: Pick<ToolContext, 'workspaces'>,
-  input: Pick<FileMoveInput, 'source' | 'destination'>,
+  input: Pick<FileMoveInput, 'source' | 'destination' | 'copy'>,
 ): Promise<MovePaths> {
-  const source = await resolveAndCheckPath(ctx, input.source);
+  // La source d'un DÉPLACEMENT est écrite (elle quitte sa place) ; celle
+  // d'une copie est seulement lue.
+  const source = input.copy
+    ? await resolveAndCheckPath(ctx, input.source)
+    : await resolveWritePath(ctx, input.source);
   const st = await stat(source).catch((err: unknown) => {
     if (errnoOf(err) === 'ENOENT') return null;
     throw err;
@@ -550,7 +551,7 @@ async function claimName(from: string, destination: string): Promise<'linked' | 
     if (!NO_HARD_LINK.has(errnoOf(err) ?? '')) throw err;
   }
   const mark = reservationMark();
-  const handle = await open(destination, 'wx');
+  const handle = await openExclusive(destination);
   try {
     try {
       await handle.writeFile(mark);
@@ -1002,7 +1003,7 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
     try {
       paths = await resolveMove(ctx, input);
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       throw err;
     }
     if (!paths.ok) return paths;
@@ -1053,7 +1054,7 @@ export const fileMoveTool: ToolDefinition<typeof FileMoveInputSchema, FileMoveOu
       }
       return { ok: true, operation: 'moved', source, destination, bytes };
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       if (errnoOf(err) === 'ENOENT') {
         const parent = await stat(dirname(destination)).catch(() => null);
         if (parent === null) {

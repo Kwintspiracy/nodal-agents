@@ -21,7 +21,7 @@
 // Offered through the "Speech generation" tool group (Tools tab), never on by
 // default (invariant #9).
 
-import { mkdir } from 'node:fs/promises';
+import { mkdir } from './file-ops/guarded-fs';
 import { dirname, extname } from 'node:path';
 import { writeFileAtomically } from './file-ops/atomic-write';
 import { z } from 'zod';
@@ -29,7 +29,9 @@ import type { ToolDefinition, ToolSpeech } from '../types';
 import { failureText, writtenFile } from '../presenters';
 import { deliverableTypeForWrittenFile } from '../verification/written-file-type';
 import {
-  resolveAndCheckPath,
+  resolveWritePath,
+  workspaceRefusal,
+  type WorkspaceErrorCode,
   computeSharedOverwriteApproval,
   MAX_WRITE_BYTES,
   WorkspaceError,
@@ -95,7 +97,7 @@ export const GenerateSpeechInputSchema = z.object({
 export type GenerateSpeechInput = z.infer<typeof GenerateSpeechInputSchema>;
 export type GenerateSpeechOutput =
   | { ok: true; written: true; path: string; bytes: number; model: string; voice: string }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code?: WorkspaceErrorCode };
 
 /** `intro` → `intro.wav`, `intro.WAV` → `intro.wav`; any other extension is refused. */
 function wavPath(path: string): string | null {
@@ -138,7 +140,7 @@ export const generateSpeechTool: ToolDefinition<
     if (target === null) return [];
     let path: string;
     try {
-      path = await resolveAndCheckPath(ctx, target);
+      path = await resolveWritePath(ctx, target);
     } catch {
       return [];
     }
@@ -171,7 +173,7 @@ export const generateSpeechTool: ToolDefinition<
     const model = input.model ?? workspace.model;
     const voice = input.voice ?? workspace.voice;
     try {
-      const path = await resolveAndCheckPath(ctx, target);
+      const path = await resolveWritePath(ctx, target);
       const spoken = await workspace.speech.synthesize({
         model,
         text: input.text,
@@ -215,7 +217,7 @@ export const generateSpeechTool: ToolDefinition<
         voice,
       };
     } catch (err) {
-      if (err instanceof WorkspaceError) return { ok: false, reason: err.message };
+      if (err instanceof WorkspaceError) return workspaceRefusal(err);
       const message = err instanceof Error ? err.message : String(err);
       return { ok: false, reason: `Speech generation failed: ${message.slice(0, 400)}` };
     }
