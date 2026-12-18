@@ -345,15 +345,29 @@ type Regime = 'exact' | 'converted';
 const EXACT_BYTES_TRAILER_KEY = 'Nodal-Checkpoint-Bytes';
 const EXACT_BYTES_TRAILER = `${EXACT_BYTES_TRAILER_KEY}: exact`;
 
-/** Le régime d'un commit du magasin, lu dans son message (git lit le trailer). */
+/**
+ * Le régime d'un commit du magasin, lu dans son message (git lit les trailers :
+ * seul le DERNIER paragraphe en porte, et le sujet `<label> — <at>` d'un ancien
+ * commit finit toujours par la date, mesuré). Trois réponses et pas une de
+ * plus : aucun trailer de cette clé = un ancien ; exactement un, de valeur
+ * exactement `exact` = exact ; tout le reste (une valeur d'un autre format, un
+ * doublon, la sortie d'un git qui ne connaît pas ce format) est une ERREUR qui
+ * nomme le checkpoint et ce qui a été lu, jamais un ancien par défaut
+ * (invariant 4) : le restaurer avec conversions écrirait d'autres octets.
+ */
 async function regimeOf(store: string, workspace: string, sha: string): Promise<Regime> {
-  const value = await git(
+  const read = await git(
     store,
     workspace,
     ['log', '-1', `--format=%(trailers:key=${EXACT_BYTES_TRAILER_KEY},valueonly)`, sha],
     STORE,
   );
-  return value === 'exact' ? 'exact' : 'converted';
+  if (read === '') return 'converted';
+  if (read === 'exact') return 'exact';
+  throw new Error(
+    `CHECKPOINT_REGIME_UNREADABLE: checkpoint ${sha} carries ${EXACT_BYTES_TRAILER_KEY} ` +
+      `${JSON.stringify(read)}; expected one "exact" or none`,
+  );
 }
 
 /** Ce que la vue d'un ancien checkpoint reprend du magasin : tout sauf l'épingle. */

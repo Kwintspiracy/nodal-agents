@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hostProgramRunner, type ProgramRunner } from '@nodal-agents/shared/internal-git';
 import { diffFile, ensureStore, restoreCheckpoint, snapshot, workspaceKey } from './checkpoints';
+import { isCheckpointError } from './failure';
 
 let root = '';
 let store = '';
@@ -257,5 +258,84 @@ describe('a checkpoint is read under its own regime @cap:executer-une-commande/m
     }
     expect(seen.length).toBeGreaterThan(0);
     expect(new Set(seen)).toEqual(new Set([PIN]));
+  }, 120_000);
+});
+
+describe('the regime is read strictly: an unread mark is an error, never an old checkpoint @cap:executer-une-commande/moteur', () => {
+  /** A commit of the store over `tree`, with exactly this message. */
+  function commitWith(tree: string, ...paragraphs: string[]): string {
+    return storeGit(['commit-tree', tree, ...paragraphs.flatMap((p) => ['-m', p])]);
+  }
+
+  async function expectRefused(ws: string, sha: string, read: string): Promise<void> {
+    const pattern = new RegExp(
+      `CHECKPOINT_REGIME_UNREADABLE: checkpoint ${sha} carries Nodal-Checkpoint-Bytes ` +
+        JSON.stringify(read).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    );
+    // The restore says it as itself, and writes nothing.
+    scramble(ws, state(1));
+    await expect(restoreCheckpoint(store, ws, sha)).rejects.toThrow(pattern);
+    expect(readFileSync(join(ws, 'e.crlf'), 'utf8')).toBe('changed\n');
+    // The diff against the tree: a typed read failure carrying the same words,
+    // never `unchanged` nor `not_in_snapshot`.
+    const failed = await diffFile(store, ws, sha, null, 'e.crlf').then(
+      (answer) => answer,
+      (err: unknown) => err,
+    );
+    expect(isCheckpointError(failed), `diffFile answered ${JSON.stringify(failed)}`).toBe(true);
+    expect((failed as Error).message).toMatch(pattern);
+  }
+
+  it('a mark of another value, or a doubled one, is refused loudly by restore and by the diff', async () => {
+    const ws = join(root, 'ws');
+    writeState(ws, state(1));
+    const tree = storeGit(['rev-parse', `${(await snapshot(store, ws, 'seed'))!.sha}^{tree}`]);
+
+    await expectRefused(
+      ws,
+      commitWith(tree, 'future — at', 'Nodal-Checkpoint-Bytes: exact-v2'),
+      'exact-v2',
+    );
+    await expectRefused(
+      ws,
+      commitWith(
+        tree,
+        'doubled — at',
+        'Nodal-Checkpoint-Bytes: exact\nNodal-Checkpoint-Bytes: exact',
+      ),
+      'exact\nexact',
+    );
+  }, 120_000);
+
+  it('an old checkpoint whose label ends with the mark is never read as exact', async () => {
+    const ws = join(root, 'ws');
+    writeState(ws, state(1));
+    // The earlier version wrote `${label} — ${at}`: the date follows the label.
+    const old = oldSnapshot(ws, 'before tool\n\nNodal-Checkpoint-Bytes: exact');
+    const read = storeGit([
+      'log',
+      '-1',
+      '--format=%(trailers:key=Nodal-Checkpoint-Bytes,valueonly)',
+      old,
+    ]);
+    expect(read).toMatch(/^exact — \d{4}-/);
+    await expectRefused(ws, old, read);
+  }, 120_000);
+
+  it("a new checkpoint's regime does not depend on its label", async () => {
+    const ws = join(root, 'ws');
+    const one = state(1);
+    writeState(ws, one);
+    // Paragraphs, trailer-shaped lines, a divider: the mark stays the last
+    // paragraph, the only one git reads trailers from.
+    const label =
+      'before tool\n\nNodal-Checkpoint-Bytes: converted\n---\nSigned-off-by: someone\n\nKey: value';
+    const taken = (await snapshot(store, ws, label))!.sha;
+    expect(
+      storeGit(['log', '-1', '--format=%(trailers:key=Nodal-Checkpoint-Bytes,valueonly)', taken]),
+    ).toBe('exact');
+    scramble(ws, one);
+    await restoreCheckpoint(store, ws, taken);
+    expectFiles(ws, one, 'new checkpoint with a many-line label');
   }, 120_000);
 });
