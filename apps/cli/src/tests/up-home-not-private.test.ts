@@ -95,11 +95,24 @@ afterAll(() => {
   rmSync(paths.root, { recursive: true, force: true });
 });
 
+/** What `up` wrote on the real stdout before it ended, in the last `refusal()`. */
+let stdout = '';
+
 async function refusal(): Promise<Error & { code?: string }> {
-  const err = await runUp().then(
-    () => null,
-    (e: unknown) => e,
-  );
+  stdout = '';
+  const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+    stdout += String(chunk);
+    return true;
+  });
+  let err: unknown;
+  try {
+    err = await runUp().then(
+      () => null,
+      (e: unknown) => e,
+    );
+  } finally {
+    spy.mockRestore();
+  }
   expect(err).toBeInstanceOf(Error);
   return err as Error & { code?: string };
 }
@@ -117,6 +130,13 @@ describe('up refuses a Nodal folder that cannot be private, before starting or w
   it('a first run: no config is written, no key created', async () => {
     expectTheRefusal(await refusal());
     expect(readdirSync(paths.home)).toEqual([]);
+  });
+
+  // The check is a step `up` says as it begins it: on Windows a PowerShell
+  // call bounded at 120 s, where `up` waited for nothing before #1217.
+  it('says that it checks the folder before the refusal comes', async () => {
+    expectTheRefusal(await refusal());
+    expect(stdout).toContain(`Checking that the Nodal folder ${paths.home} is private…`);
   });
 
   it('an older config to complete: left byte for byte', async () => {

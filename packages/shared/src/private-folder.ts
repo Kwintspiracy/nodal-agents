@@ -79,7 +79,11 @@ export class PrivateFolderError extends Error {
   /** What is wrong, in a clause: "its owner is S-1-…, another account, …". */
   readonly reason: string;
   constructor(code: PrivateFolderErrorCode, folder: string, reason: string) {
-    super(`The folder ${folder} is not private to the account running Nodal: ${reason}.`);
+    super(
+      code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+        ? `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`
+        : `The folder ${folder} is not private to the account running Nodal: ${reason}.`,
+    );
     this.name = 'PrivateFolderError';
     this.code = code;
     this.folder = folder;
@@ -138,7 +142,7 @@ function runTool(
       throw new PrivateFolderError(
         'PRIVATE_FOLDER_TOOL_TIMEOUT',
         folder,
-        `${win32.basename(file)} did not answer within ${toolTimeoutMs} ms while ${doing}`,
+        `${win32.basename(file)} did not answer within ${toolTimeoutMs >= 1000 ? `${toolTimeoutMs / 1000} s` : `${toolTimeoutMs} ms`} while ${doing}`,
       );
     }
     throw err;

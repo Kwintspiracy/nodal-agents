@@ -391,8 +391,14 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
       expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
       expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_TOOL_TIMEOUT');
       expect((err as Error).message).toContain(dir);
-      expect((err as Error).message).toContain('Nodal did not start');
-      expect((err as Error).message).toContain('Try again');
+      expect((err as Error).message).toContain(`Could not check that the folder ${dir} is private`);
+      expect((err as Error).message).toContain('did not answer within 1 ms');
+      expect((err as Error).message).toContain(
+        'Nodal did not start: it does not run from a folder it could not check.',
+      );
+      expect((err as Error).message).toContain('Try again once the machine is less busy.');
+      expect((err as Error).message).toContain('check that the tool named above starts');
+      expect((err as Error).message).not.toContain('is not private');
       // Opened again once the tool answers: private, whether the folder had to
       // be changed or already was (a CI's temporary folder may hand down only
       // the account, SYSTEM and Administrators).

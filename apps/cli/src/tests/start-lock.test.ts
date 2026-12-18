@@ -26,7 +26,10 @@ import {
 import { NodalHomeNotPrivateError } from '@nodal-agents/shared/nodal-instances';
 import { START_LOCK_FILE, StartLockError, acquireStartLock } from '../lib/start-lock.ts';
 
-const privacy = vi.hoisted(() => ({ refusal: null as string | null }));
+const privacy = vi.hoisted(() => ({
+  refusal: null as string | null,
+  code: undefined as 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT' | undefined,
+}));
 vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
   const { privateFolderAnswering } = await import('@nodal-agents/test-kit/private-folder-fake');
   return privateFolderAnswering(
@@ -36,7 +39,29 @@ vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
 });
 beforeEach(() => {
   privacy.refusal = null;
+  privacy.code = undefined;
 });
+
+/** What `run` writes on the real stdout, and how it ends. */
+async function said(run: () => Promise<unknown>): Promise<{ out: string; err: unknown }> {
+  let out = '';
+  const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+    out += String(chunk);
+    return true;
+  });
+  try {
+    const result = await run().then(
+      (r) => ({ err: null, r }),
+      (e: unknown) => ({ err: e, r: null }),
+    );
+    if (result.r !== null && typeof result.r === 'object' && 'release' in result.r) {
+      (result.r as { release: () => void }).release();
+    }
+    return { out, err: result.err };
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 /** The environment that names `dir` as the Nodal folder, and nothing else. */
 const at = (dir: string) => ({ NODALAI_HOME: dir });
@@ -142,6 +167,50 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
     expect(err).not.toBeInstanceOf(StartLockError);
     expect((err as Error).message).toContain(`Nodal's home folder ${dir} cannot be created`);
     expect(readFileSync(dir, 'utf-8')).toBe('in the way');
+  });
+
+  // The check is a step the command says as it begins it (a PowerShell call on
+  // Windows, bounded at 120 s): the line is on stdout before the folder's
+  // answer, whatever that answer is.
+  it('says that it checks the folder, once, before the lock', async () => {
+    const dir = newDir();
+    const { out, err } = await said(() =>
+      acquireStartLock('up', { env: at(dir), probes: probes() }),
+    );
+    expect(err).toBeNull();
+    expect(out.match(/Checking that the Nodal folder/g)).toHaveLength(1);
+    expect(out).toContain(`Checking that the Nodal folder ${dir} is private…`);
+  });
+
+  it('a folder that is not private: the line, then the refusal with the way out', async () => {
+    const dir = newDir();
+    privacy.refusal = 'its owner is another account';
+    const { out, err } = await said(() =>
+      acquireStartLock('up', { env: at(dir), probes: probes() }),
+    );
+    expect(out).toContain(`Checking that the Nodal folder ${dir} is private…`);
+    expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+    expect((err as Error).message).toContain(`The folder ${dir} is not private`);
+    expect((err as Error).message).toContain('NODALAI_HOME');
+    expect(existsSync(join(dir, START_LOCK_FILE))).toBe(false);
+  });
+
+  it('a check past its bound: the line, then a refusal that says it could not check, and what to do', async () => {
+    const dir = newDir();
+    privacy.refusal = 'powershell.exe did not answer within 120 s while reading its permissions';
+    privacy.code = 'PRIVATE_FOLDER_TOOL_TIMEOUT';
+    const { out, err } = await said(() =>
+      acquireStartLock('up', { env: at(dir), probes: probes() }),
+    );
+    expect(out).toContain(`Checking that the Nodal folder ${dir} is private…`);
+    expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+    const message = (err as Error).message;
+    expect(message).toMatch(/^PRIVATE_FOLDER_TOOL_TIMEOUT: Could not check that the folder /);
+    expect(message).toContain('did not answer within 120 s');
+    expect(message).toContain('Try again once the machine is less busy.');
+    expect(message).toContain('check that the tool named above starts and answers in a terminal');
+    expect(message).not.toContain('is not private');
+    expect(existsSync(join(dir, START_LOCK_FILE))).toBe(false);
   });
 
   // Nothing in the folder is read before it is known to be private: a lock

@@ -29,6 +29,12 @@
 // the same ones at once end with the same result. The registry entry, the
 // sub-folders and every file come after, under the lock.
 //
+// That check is a step the command SAYS, before it begins: on Windows it is a
+// PowerShell call, about 0.2 s at rest, bounded at 120 s on a loaded machine
+// (packages/shared/src/private-folder.ts), and before #1217 nothing waited
+// there. A plain line and not a spinner: the reading is synchronous, a spinner
+// would not turn while it runs.
+//
 // The lock itself is the one every Nodal program uses when it needs to know
 // who holds a lock (packages/shared/src/owned-lock.ts): a file created
 // exclusively, naming its holder by pid and the mark the OS gave that process
@@ -47,7 +53,9 @@ import {
   type LockHolder,
   type LockProbes,
 } from '@nodal-agents/shared/owned-lock';
+import chalk from 'chalk';
 import { makeNodalHomePrivate } from '@nodal-agents/shared/nodal-instances';
+import { nodalHome } from '@nodal-agents/shared/nodal-home';
 
 /** The lock's file name, in the Nodal folder. */
 export const START_LOCK_FILE = 'start.lock';
@@ -95,7 +103,11 @@ export async function acquireStartLock(
   command: string,
   opts: { env?: Readonly<Record<string, string | undefined>>; probes?: LockProbes } = {},
 ): Promise<StartLock> {
-  const { dir } = makeNodalHomePrivate(opts.env ?? process.env);
+  const env = opts.env ?? process.env;
+  process.stdout.write(
+    chalk.gray(`  Checking that the Nodal folder ${nodalHome(env)} is private…\n`),
+  );
+  const { dir } = makeNodalHomePrivate(env);
   const path = join(dir, START_LOCK_FILE);
   try {
     const lock = await takeOwnedLock(path, {

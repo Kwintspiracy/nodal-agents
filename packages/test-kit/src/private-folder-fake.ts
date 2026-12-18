@@ -27,15 +27,19 @@
 
 import { mkdirSync } from 'node:fs';
 
-/** What the fake answers: private (null), or refused with this reason. */
+/**
+ * What the fake answers: private (null), or refused with this reason, as a
+ * folder that is not private (the default) or as a tool past its bound.
+ */
 export interface PrivacyAnswer {
   refusal: string | null;
+  code?: 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT';
 }
 
 /** The parts of the real module the fake replaces, and the error it throws. */
 interface PrivateFolderModuleLike {
   readonly PrivateFolderError: new (
-    code: 'PRIVATE_FOLDER_NOT_PRIVATE',
+    code: 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT',
     folder: string,
     reason: string,
   ) => Error;
@@ -54,7 +58,11 @@ export function privateFolderAnswering<M extends PrivateFolderModuleLike>(
 ): M {
   const refuse = (dir: string): void => {
     if (answer.refusal !== null) {
-      throw new actual.PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, answer.refusal);
+      throw new actual.PrivateFolderError(
+        answer.code ?? 'PRIVATE_FOLDER_NOT_PRIVATE',
+        dir,
+        answer.refusal,
+      );
     }
   };
   return {

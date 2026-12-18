@@ -39,11 +39,15 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual, default: { ...actual, readFileSync }, readFileSync };
 });
 
-// Not about the folder: the start lock makes it private first, and that step
-// reads the folder's path for the platform this process reports, which is
-// `linux` here whatever the machine (a Windows temp path is not a Linux one).
-// It is answered with the folder as given; the step itself is proven in
-// start-lock.test.ts and packages/shared/src/tests/nodal-instances.test.ts.
+// Not about the folder: the start lock names it and makes it private first,
+// and both read the folder's path for the platform this process reports,
+// which is `linux` here whatever the machine (a Windows temp path is not a
+// Linux one). They are answered with the folder as given; the step itself is
+// proven in start-lock.test.ts and packages/shared/src/tests/nodal-instances.test.ts.
+vi.mock('@nodal-agents/shared/nodal-home', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nodal-agents/shared/nodal-home')>()),
+  nodalHome: (env: Readonly<Record<string, string | undefined>>) => env['NODALAI_HOME']!,
+}));
 vi.mock('@nodal-agents/shared/nodal-instances', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nodal-agents/shared/nodal-instances')>()),
   makeNodalHomePrivate: (env: Readonly<Record<string, string | undefined>>) => ({
