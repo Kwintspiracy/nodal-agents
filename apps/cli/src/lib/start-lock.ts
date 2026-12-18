@@ -97,9 +97,13 @@ export function _forgetSaidCheckingForTests(): void {
 }
 
 /**
- * The first step of every CLI command that reads or writes the Nodal folder:
- * said on stdout, then the folder created and made private, or refused
- * (`NodalHomeNotPrivateError`). Nothing in the folder is read before. A
+ * The first step of the CLI commands that start Nodal or write its config,
+ * `up`, `init` and `reset`: said on stdout, then the folder created and made
+ * private, or refused (`NodalHomeNotPrivateError`). Nothing in the folder is
+ * read before. Other commands read the folder without it (`down`, `open`,
+ * `mcp`, `service` among them): `down` must still stop an install that a
+ * start would refuse. The runner and the dashboard open the folder
+ * themselves (`openNodalHome`). A
  * command that reads the folder before it takes the start lock (`init` reads
  * the config, then asks its questions, then writes under the lock) calls it
  * first; the start lock calls it again, which neither reads the folder again
