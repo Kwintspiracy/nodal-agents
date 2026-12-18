@@ -290,6 +290,14 @@ export interface StateFileWriteSeams {
 // cannot hold the Nodal folder anyway, whose files are created by hard links
 // (`createStateFile`, `exclusive-create.ts`), which those disks do not have.
 
+/**
+ * The system the files are on, read once when this module loads. A caller
+ * that pretends to be another platform (a test exercising the Linux branch
+ * of a process table) does not change the disk: the restriction and the
+ * exclusive reopen follow the real one.
+ */
+const HOST_IS_WINDOWS = process.platform === 'win32';
+
 /** libuv's share-mode-none flag (`UV_FS_O_EXLOCK`), Windows only. */
 const WINDOWS_EXCLUSIVE_OPEN = 0x10000000;
 
@@ -317,7 +325,7 @@ function windowsUserSid(): string {
  * Throws when that could not be done: the caller writes nothing secret then.
  */
 function restrictToOwner(path: string): void {
-  if (process.platform === 'win32') {
+  if (HOST_IS_WINDOWS) {
     execFileSync(
       systemTool('icacls.exe'),
       [path, '/inheritance:r', '/grant:r', `*${windowsUserSid()}:F`],
@@ -352,7 +360,7 @@ function notPrivate(target: string, err: unknown): StateFileError {
 
 /** Open the restricted, empty file for its first byte (Windows: alone). */
 function openForFirstByte(path: string): number {
-  if (process.platform !== 'win32') return openSync(path, constants.O_WRONLY);
+  if (!HOST_IS_WINDOWS) return openSync(path, constants.O_WRONLY);
   const deadline = Date.now() + RENAME_RETRY_MS;
   let wait = 10;
   for (;;) {
