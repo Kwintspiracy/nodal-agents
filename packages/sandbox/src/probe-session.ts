@@ -33,13 +33,59 @@ import type { JobContainer, SandboxLog, StartedProcess } from './types';
  */
 export const SANDBOX_PROBE_CLEANUP_MS = 10_000;
 
-interface Step {
+/** Une chose à ranger : ce que c'est, et la promesse de sa fin. */
+export interface CleanupStep {
   readonly what: string;
   readonly done: Promise<unknown>;
 }
+type Step = CleanupStep;
 
 function textOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+function boundOf(ms: number): { reached: Promise<void>; clear: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reached = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+  return { reached, clear: () => clearTimeout(timer) };
+}
+
+/** Les étapes qui n'ont pas fini avant `bound`, ou qui ont échoué, dites. */
+async function unsettled(
+  steps: readonly Step[],
+  bound: Promise<void>,
+  boundMs: number,
+): Promise<string[]> {
+  const outcomes = await Promise.all(
+    steps.map((s) =>
+      Promise.race([
+        s.done.then(
+          () => null,
+          (e: unknown) => `${s.what}: ${textOf(e)}`,
+        ),
+        bound.then(() => `${s.what}: not ended within ${boundMs / 1000} s`),
+      ]),
+    ),
+  );
+  return outcomes.filter((o): o is string => o !== null);
+}
+
+/**
+ * Attend la fin de `steps`, `boundMs` au plus, et rend ce qui n'a pas fini ou
+ * a échoué, en mots. Le ménage de la sonde et la relâche d'un backend
+ * (`SandboxBackend.release`) bornent leurs attentes par ici.
+ */
+export async function settleWithin(steps: readonly Step[], boundMs: number): Promise<string[]> {
+  if (steps.length === 0) return [];
+  const bound = boundOf(boundMs);
+  try {
+    return await unsettled(steps, bound.reached, boundMs);
+  } finally {
+    bound.clear();
+  }
 }
 
 export class ProbeSession {
@@ -121,7 +167,7 @@ export class ProbeSession {
   }
 
   private async clean(): Promise<void> {
-    const bound = this.bound();
+    const bound = boundOf(this.boundMs);
     // Les commandes d'abord, puis les conteneurs : une commande tuée par son
     // hôte avant que l'hôte ne soit fermé ne lui survit pas, quel que soit
     // le conteneur. Une seule borne pour les deux.
@@ -130,12 +176,12 @@ export class ProbeSession {
       proc.kill();
       commands.push({ what: 'a probe command', done: proc.done });
     }
-    const remaining = await this.within(commands, bound.reached);
+    const remaining = await unsettled(commands, bound.reached, this.boundMs);
     const containers: Step[] = [];
     for (const container of this.containers) {
       containers.push({ what: 'the probe container', done: container.close() });
     }
-    remaining.push(...(await this.within(containers, bound.reached)));
+    remaining.push(...(await unsettled(containers, bound.reached, this.boundMs)));
     bound.clear();
     for (const what of this.waiting.values()) remaining.push(`${what}: still waiting`);
     if (remaining.length > 0) this.log('SANDBOX_PROBE_CLEANUP_FAILED', { remaining });
@@ -143,34 +189,7 @@ export class ProbeSession {
 
   /** Ce qui arrive après le ménage : rangé seul, dans une borne à lui. */
   private async cleanLate(step: Step): Promise<void> {
-    const bound = this.bound();
-    const remaining = await this.within([step], bound.reached);
-    bound.clear();
+    const remaining = await settleWithin([step], this.boundMs);
     if (remaining.length > 0) this.log('SANDBOX_PROBE_CLEANUP_FAILED', { remaining });
-  }
-
-  private bound(): { reached: Promise<void>; clear: () => void } {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const reached = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, this.boundMs);
-      timer.unref?.();
-    });
-    return { reached, clear: () => clearTimeout(timer) };
-  }
-
-  /** Les étapes qui n'ont pas fini avant la borne, ou qui ont échoué, dites. */
-  private async within(steps: readonly Step[], bound: Promise<void>): Promise<string[]> {
-    const outcomes = await Promise.all(
-      steps.map((s) =>
-        Promise.race([
-          s.done.then(
-            () => null,
-            (e: unknown) => `${s.what}: ${textOf(e)}`,
-          ),
-          bound.then(() => `${s.what}: not ended within ${this.boundMs / 1000} s`),
-        ]),
-      ),
-    );
-    return outcomes.filter((o): o is string => o !== null);
   }
 }

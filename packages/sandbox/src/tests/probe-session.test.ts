@@ -68,6 +68,7 @@ describe('the probe deadline aborts the probe, and its one bounded cleanup puts 
             void session.cleanup();
           }
         },
+        release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: (code, fields) => logged.push({ code, fields }), deadlineMs: 50 },
@@ -95,6 +96,7 @@ describe('the probe deadline aborts the probe, and its one bounded cleanup puts 
           session.adoptProcess(command);
           return new Promise<SandboxStatus>(() => undefined);
         },
+        release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: () => undefined, deadlineMs: 50 },
@@ -116,6 +118,7 @@ describe('the probe deadline aborts the probe, and its one bounded cleanup puts 
           await session.until(new Promise<never>(() => undefined), "the broker's answer");
           return { state: 'available', backend: 'fake' };
         },
+        release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: (code, fields) => logged.push({ code, fields }), deadlineMs: 50 },
@@ -172,6 +175,7 @@ describe('the probe deadline aborts the probe, and its one bounded cleanup puts 
             void session.cleanup();
           }
         },
+        release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: (code) => logged.push(code) },

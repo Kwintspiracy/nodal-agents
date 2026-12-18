@@ -7,7 +7,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -136,5 +136,59 @@ describe('verifyPinnedNodeSync @cap:executer-une-commande/moteur', () => {
   it('le produit vérifie contre la somme épinglée de l’arch, pas contre une valeur reçue', () => {
     expect(pinnedBrokerNodeSha({}, 'x64')).toBe(BROKER_NODE_SHA256['win-x64']);
     expect(pinnedBrokerNodeSha({}, 'arm64')).toBe(BROKER_NODE_SHA256['win-arm64']);
+  });
+});
+
+describe('ensureBrokerNode — a download nobody waits for anymore is stopped, and writes nothing (#1243) @cap:executer-une-commande/moteur', () => {
+  /** A download that ends only when its signal is aborted, and says so. */
+  function stalled(): { deps: BrokerNodeDeps; sawAbort: () => boolean; finish: () => void } {
+    let aborted = false;
+    let finish: () => void = () => undefined;
+    return {
+      deps: deps({
+        fetchBytes: (_url, signal) =>
+          new Promise<Uint8Array>((resolve, reject) => {
+            finish = () => resolve(FAKE);
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(signal.reason);
+            });
+          }),
+      }),
+      sawAbort: () => aborted,
+      finish: () => finish(),
+    };
+  }
+
+  it('its only waiter leaves: the wait rejects with the reason, the download is aborted, no node.exe and no partial file', async () => {
+    const d = stalled();
+    const leave = new AbortController();
+    const waiting = ensureBrokerNode(
+      { ...d.deps, signal: leave.signal },
+      BROKER_NODE_VERSION,
+      ARCH,
+    );
+    leave.abort(new Error('released'));
+    await expect(waiting).rejects.toThrow('released');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(d.sawAbort()).toBe(true);
+    const nodeDir = brokerNodeDir(BROKER_NODE_VERSION, ARCH);
+    expect(existsSync(nodeDir) ? readdirSync(nodeDir) : []).toEqual([]);
+  });
+
+  it('one of two waiters leaves: the download goes on for the other one', async () => {
+    const d = stalled();
+    const leave = new AbortController();
+    const leaving = ensureBrokerNode(
+      { ...d.deps, signal: leave.signal },
+      BROKER_NODE_VERSION,
+      ARCH,
+    );
+    const staying = ensureBrokerNode(d.deps, BROKER_NODE_VERSION, ARCH);
+    leave.abort(new Error('released'));
+    await expect(leaving).rejects.toThrow('released');
+    d.finish();
+    expect(await staying).toBe(join(brokerNodeDir(BROKER_NODE_VERSION, ARCH), 'node.exe'));
+    expect(d.sawAbort()).toBe(false);
   });
 });

@@ -22,6 +22,7 @@ function fakeBackend(): {
   const opened: { roots: readonly string[]; closed: boolean; alive: boolean }[] = [];
   const backend: SandboxBackend = {
     probe: async () => ({ state: 'available', backend: 'fake' }),
+    release: () => Promise.resolve(),
     openContainer: async (roots) => {
       const record = { roots, closed: false, alive: true };
       opened.push(record);

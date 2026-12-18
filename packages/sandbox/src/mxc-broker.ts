@@ -22,7 +22,9 @@
 // Protocole, une ligne JSON par message, sur l'entrée et la sortie standard
 // du courtier :
 //   runner → courtier  {op:'open', id, request} | {op:'write', id, data}
-//                      | {op:'kill', id}
+//                      | {op:'kill', id} | {op:'cancel', id}
+//   (`cancel` : le runner ne veut plus de cette ouverture ; un conteneur qui
+//   s'ouvre quand même est tué de ce côté-ci, et le runner n'en entend plus parler)
 //   courtier → runner  {id, opened, pid} | {id, error: {code, message, remediation}}
 //                      | {id, o}  (ce que l'hôte a écrit sur sa sortie standard)
 //                      | {id, exited, output}  (output : la fin de sa sortie
@@ -52,6 +54,7 @@ const { createRequire } = require('module');
 const sdkPath = createRequire(process.argv[2]).resolve('@microsoft/mxc-sdk/v1');
 let sdk = null;
 const procs = new Map();
+const cancelled = new Set();
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const load = async () => (sdk = sdk || (await import(pathToFileURL(sdkPath).href)));
 let buffer = '';
@@ -72,6 +75,12 @@ process.stdin.on('end', () => {
   setTimeout(() => process.exit(0), 500);
 });
 async function handle(m) {
+  if (m.op === 'cancel') {
+    const c = procs.get(m.id);
+    if (c) { try { c.p.kill(); } catch {} }
+    else cancelled.add(m.id);
+    return;
+  }
   if (m.op === 'kill') {
     const c = procs.get(m.id);
     if (c) { try { c.p.kill(); } catch {} }
@@ -98,6 +107,8 @@ async function handle(m) {
   // container-process.js) — l'hôte lirait aussitôt la fin de son entrée.
   const stdin = p.standardInput;
   procs.set(m.id, { p, stdin });
+  // Annulée pendant qu'elle s'ouvrait : le conteneur est tué aussitôt.
+  if (cancelled.delete(m.id)) { try { p.kill(); } catch {} }
   let output = '';
   if (p.standardOutput) {
     p.standardOutput.setEncoding('utf8');
@@ -178,11 +189,20 @@ interface Pending {
   listener?: (chunk: string) => void;
 }
 
+/**
+ * Combien de temps un courtier qu'on ferme a pour tuer ses conteneurs et
+ * s'arrêter de lui-même (il le fait en 0,5 s, mxc-broker.ts) avant d'être
+ * arrêté par la poignée que Nodal tient sur lui.
+ */
+export const BROKER_STOP_GRACE_MS = 2_000;
+
 /** Le client du courtier, côté runner. Un par processus, relancé s'il meurt. */
 export class MxcBroker {
   private child: ChildProcess | null = null;
   private nextId = 0;
   private readonly pending = new Map<number, Pending>();
+  /** Fermé (`close`) : plus aucun courtier n'est lancé. */
+  private closed = false;
 
   /**
    * `resolveFrom` : le fichier depuis lequel le courtier résout le SDK.
@@ -211,6 +231,10 @@ export class MxcBroker {
   private start(): ChildProcess | null {
     const alive = this.live();
     if (alive) return alive;
+    if (this.closed) {
+      this.rejectPending('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
+      return null;
+    }
     if (this.expectedSha256 !== undefined) {
       try {
         verifyPinnedNodeSync(this.nodePath, this.expectedSha256);
@@ -360,18 +384,76 @@ export class MxcBroker {
     this.live()?.stdin?.write(`${JSON.stringify(message)}\n`);
   }
 
-  /** Ouvre un conteneur ; lève `SandboxStartError` avec la raison du SDK. */
-  open(request: ContainerRequest): Promise<BrokeredContainer> {
+  /**
+   * Ouvre un conteneur ; lève `SandboxStartError` avec la raison du SDK.
+   *
+   * `signal` ANNULE l'ouverture : l'entrée en attente est retirée (le courtier
+   * ne retient plus le processus pour elle), la promesse rejette avec la
+   * raison du signal, et le courtier tue de son côté un conteneur qui
+   * s'ouvrirait quand même.
+   */
+  open(request: ContainerRequest, signal?: AbortSignal): Promise<BrokeredContainer> {
     const id = ++this.nextId;
     let exit!: Pending['exit'];
     const exited = new Promise<{ code: number | null; output: string }>((r) => (exit = r));
     return new Promise<BrokeredContainer>((resolve, reject) => {
-      this.pending.set(id, { open: { resolve, reject }, exit, exited, early: [] });
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const onAbort = (): void => {
+        const p = this.pending.get(id);
+        if (!p?.open) return;
+        this.pending.delete(id);
+        this.post({ op: 'cancel', id });
+        this.hold();
+        p.exit({ code: null, output: 'cancelled' });
+        reject(signal?.reason);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const settle =
+        <T>(f: (v: T) => void) =>
+        (v: T): void => {
+          signal?.removeEventListener('abort', onAbort);
+          f(v);
+        };
+      this.pending.set(id, {
+        open: { resolve: settle(resolve), reject: settle(reject) },
+        exit,
+        exited,
+        early: [],
+      });
       // Seule une ouverture peut LANCER un courtier (start vérifie son Node).
       this.start();
       this.post({ op: 'open', id, request });
       this.hold();
     });
+  }
+
+  /**
+   * Ferme le courtier pour de bon : ce qui attend est rejeté, son entrée est
+   * fermée (il tue alors ses conteneurs et s'arrête), et s'il ne s'est pas
+   * arrêté dans `graceMs` (un courtier figé), il est arrêté par la poignée que
+   * Nodal tient sur lui, jamais par son numéro. Aucun courtier n'est relancé
+   * ensuite. Rend la main quand le courtier est arrêté ; c'est l'appelant qui
+   * borne l'attente.
+   */
+  async close(graceMs: number = BROKER_STOP_GRACE_MS): Promise<void> {
+    this.closed = true;
+    this.rejectPending('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
+    const child = this.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    child.stdin?.end();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const graceOver = new Promise<'grace-over'>((resolve) => {
+      timer = setTimeout(() => resolve('grace-over'), graceMs);
+      timer.unref?.();
+    });
+    const first = await Promise.race([exited, graceOver]);
+    clearTimeout(timer);
+    if (first === 'grace-over') child.kill();
+    await exited;
   }
 }
 

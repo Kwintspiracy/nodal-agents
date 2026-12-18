@@ -15,6 +15,7 @@ function sandboxGiving(status: SandboxStatus): Sandbox {
   return createSandbox(
     {
       probe: () => Promise.resolve(status),
+      release: () => Promise.resolve(),
       openContainer: () => Promise.reject(new Error('not used')),
     },
     { log: () => undefined },
@@ -211,6 +212,7 @@ describe('getDeploymentContext — the sandbox limits, read from the status the 
     const hanging = createSandbox(
       {
         probe: () => new Promise<SandboxStatus>(() => undefined),
+        release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: () => undefined, deadlineMs: 100 },

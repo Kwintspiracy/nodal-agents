@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { waitForDeath, watchProcess, type ProcessWatch } from './process-watch';
 
 /** Un refus de MXC avant qu'un conteneur existe (mots d'illustration, cités comme donnée). */
 export const FAKE_MXC_REFUSAL = {
@@ -29,13 +30,27 @@ export interface FakeMxcSdk {
   received: () => Array<Record<string, unknown>>;
   /** Le pid de chaque « conteneur » (l'hôte de job) que le faux a lancé, dans l'ordre. */
   spawned: () => number[];
+  /**
+   * Ce que le faux tient : une veille (`watchProcess`) sur chaque courtier qui
+   * l'a chargé et chaque hôte qu'il a lancé, ouverte dès que leur pid est écrit.
+   */
+  held: () => Promise<{ brokers: ProcessWatch[]; hosts: ProcessWatch[] }>;
+  /**
+   * Arrête, par ses veilles, chaque courtier et chaque hôte encore vivants, puis
+   * ferme les veilles : le `finally` d'un test, pour que rien ne lui survive
+   * même quand ce que le test prouve a régressé.
+   */
+  stop: () => Promise<void>;
   cleanup: () => void;
 }
 
 /**
  * Le faux SDK. Son `spawn` écrit la demande qu'il a REÇUE, une ligne JSON
- * chacune, puis :
+ * chacune, et le pid du courtier qui l'appelle, puis :
  *   - `refuse` : la refuse comme MXC le fait avant de créer un conteneur ;
+ *   - `silent` : ne répond JAMAIS, et fige le courtier entier (son fil est
+ *     bloqué : il ne lit plus rien, pas même la fin de son entrée) : un
+ *     courtier qui ne répond pas ;
  *   - `run` : la lance SANS AUCUN confinement — une machine dont le filtre du
  *     conteneur ne tient pas, et dont un serveur lancé dans le conteneur se
  *     joint depuis la machine.
@@ -47,20 +62,23 @@ export interface FakeMxcSdk {
  *   - `ingressRefused` : un serveur lancé dans le « conteneur » sur
  *     `127.0.0.1` ne se joint pas depuis la machine (il écoute ailleurs, sur
  *     `127.0.0.2`, et dit le même port) : ce que Windows fait sur certaines
- *     versions.
+ *     versions ;
+ *   - `openDelayMs` : le conteneur ne s'ouvre qu'après ce délai (une machine
+ *     lente), le temps qu'une ouverture soit annulée.
  *
  * Seul Windows lance l'hôte de job (cmd.exe) : `run` ne sert qu'aux suites
  * Windows.
  */
 export function fakeMxcSdk(
-  mode: 'refuse' | 'run',
-  machine: { offline?: boolean; ingressRefused?: boolean } = {},
+  mode: 'refuse' | 'run' | 'silent',
+  machine: { offline?: boolean; ingressRefused?: boolean; openDelayMs?: number } = {},
 ): FakeMxcSdk {
   const dir = mkdtempSync(join(tmpdir(), 'nodal-fake-mxc-'));
   const sdkDir = join(dir, 'node_modules', '@microsoft', 'mxc-sdk');
   mkdirSync(sdkDir, { recursive: true });
   const record = join(dir, 'received.ndjson');
   const pids = join(dir, 'spawned.txt');
+  const brokerPids = join(dir, 'brokers.txt');
   writeFileSync(
     join(sdkDir, 'package.json'),
     JSON.stringify({ name: '@microsoft/mxc-sdk', exports: { './v1': './v1.mjs' } }),
@@ -89,6 +107,7 @@ net.Server.prototype.listen = function (...args) {
 };`);
   }
   writeFileSync(machineModule, patches.join('\n') + '\n');
+  const silent = `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);`;
   const refuse = `throw Object.assign(new Error(${JSON.stringify(FAKE_MXC_REFUSAL.message)}), { code: ${JSON.stringify(FAKE_MXC_REFUSAL.code)}, remediation: ${JSON.stringify(FAKE_MXC_REFUSAL.remediation)} });`;
   const extraEnv =
     machine.offline || machine.ingressRefused
@@ -96,7 +115,8 @@ net.Server.prototype.listen = function (...args) {
       : '{}';
   // `run` : la commande de la demande est `"<node>" "<job host>"`,
   // lancée telle quelle, sans shell, pour que tuer le « conteneur » tue l'hôte.
-  const run = `const argv = [...request.command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  const run = `${machine.openDelayMs ? `await new Promise((r) => setTimeout(r, ${machine.openDelayMs}));` : ''}
+  const argv = [...request.command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
   const c = spawnChild(argv[0], argv.slice(1), { cwd: request.workingDirectory, env: { ...request.environment, ...${extraEnv} }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   await new Promise((res, rej) => { c.once('spawn', res); c.once('error', rej); });
   appendFileSync(${JSON.stringify(pids)}, c.pid + '\\n');
@@ -109,12 +129,53 @@ import { appendFileSync } from 'node:fs';
 export function getPlatformSupport() { return { isSupported: true, reason: '', availableMethods: ['processcontainer'], isolationTier: 'base-container' }; }
 export async function spawn(request) {
   appendFileSync(${JSON.stringify(record)}, JSON.stringify(request) + '\\n');
-  ${mode === 'refuse' ? refuse : run}
+  appendFileSync(${JSON.stringify(brokerPids)}, process.pid + '\\n');
+  ${mode === 'refuse' ? refuse : mode === 'silent' ? silent : run}
 }
 `,
   );
+  const pidsIn = (file: string): number[] =>
+    existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .split('\n')
+          .filter((l) => l.trim() !== '')
+          .map((l) => Number(l))
+      : [];
+  // Les veilles, ouvertes dès qu'un pid est écrit (le pid ne peut alors
+  // désigner que ce processus) : c'est par elles que le faux arrête les siens.
+  const watches = {
+    brokers: new Map<number, Promise<ProcessWatch>>(),
+    hosts: new Map<number, Promise<ProcessWatch>>(),
+  };
+  const scan = (): void => {
+    for (const [file, into] of [
+      [brokerPids, watches.brokers],
+      [pids, watches.hosts],
+    ] as const) {
+      for (const pid of pidsIn(file)) if (!into.has(pid)) into.set(pid, watchProcess(pid));
+    }
+  };
+  const poll = setInterval(scan, 25);
+  poll.unref();
+  const held = async (): Promise<{ brokers: ProcessWatch[]; hosts: ProcessWatch[] }> => {
+    scan();
+    return {
+      brokers: await Promise.all(watches.brokers.values()),
+      hosts: await Promise.all(watches.hosts.values()),
+    };
+  };
   return {
     sdkFrom: join(dir, 'x.js'),
+    held,
+    stop: async () => {
+      clearInterval(poll);
+      const { brokers, hosts } = await held();
+      for (const w of [...hosts, ...brokers]) {
+        w.kill();
+        await waitForDeath(w, 5_000);
+        w.release();
+      }
+    },
     load: () => import(pathToFileURL(join(sdkDir, 'v1.mjs')).href) as Promise<never>,
     received: () =>
       existsSync(record)
@@ -123,14 +184,16 @@ export async function spawn(request) {
             .split('\n')
             .map((l) => JSON.parse(l) as Record<string, unknown>)
         : [],
-    spawned: () =>
-      existsSync(pids)
-        ? readFileSync(pids, 'utf8')
-            .trim()
-            .split('\n')
-            .map((l) => Number(l))
-        : [],
+    spawned: () => pidsIn(pids),
     cleanup: () => {
+      // Les veilles se ferment (sans rien tuer : c'est `stop`) ; le dossier part.
+      clearInterval(poll);
+      for (const w of [...watches.brokers.values(), ...watches.hosts.values()]) {
+        void w.then(
+          (x) => x.release(),
+          () => undefined,
+        );
+      }
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       } catch {

@@ -80,6 +80,10 @@ export class SandboxProbeAbandoned extends Error {
  *   - une sonde qui finit quand même après l'échéance, sans tenir compte du
  *     signal : sa fin est journalisée (`SANDBOX_PROBE_LATE`) et ne change
  *     rien. Un redémarrage de Nodal remesure.
+ *
+ * Un état INDISPONIBLE, quel qu'en soit le code, fait relâcher au backend
+ * tout ce qu'il tient (`SandboxBackend.release`) : plus rien ne sera confiné
+ * dans ce processus, et rien du bac à sable ne doit le retenir en vie.
  */
 export function createSandbox(
   backend: SandboxBackend | null,
@@ -164,6 +168,15 @@ export function createSandbox(
         }
       } else {
         log('SANDBOX_UNAVAILABLE', { code: s.code, reason: s.reason, platform });
+        // Indisponible pour la vie du processus : le backend relâche tout ce
+        // qu'il tient, sans que l'état l'attende (#1243).
+        if (backend) {
+          void backend.release(log).catch((e: unknown) => {
+            log('SANDBOX_RELEASE_FAILED', {
+              remaining: [`the release itself: ${e instanceof Error ? e.message : String(e)}`],
+            });
+          });
+        }
       }
       return s;
     })());

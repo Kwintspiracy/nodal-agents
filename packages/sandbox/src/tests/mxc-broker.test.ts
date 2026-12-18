@@ -14,6 +14,7 @@ import type { ContainerRequest } from '@microsoft/mxc-sdk/v1';
 import { MxcBroker } from '../mxc-broker';
 import { mxcBackend } from '../windows-mxc';
 import { SandboxStartError } from '../types';
+import { fakeMxcSdk, mustDie } from '@nodal-agents/test-kit';
 
 // Une sonde que personne n'abandonne (son échéance est l'affaire de createSandbox), journal muet.
 const NOT_ABANDONED = [new AbortController().signal, () => undefined] as const;
@@ -166,4 +167,68 @@ describe('MxcBroker — a broker that cannot start leaves nothing pending @cap:e
     expect(status.code).toBe('SANDBOX_BROKER_START_FAILED');
     expect(status.reason).toMatch(/^SANDBOX_BROKER_START_FAILED: ENOENT /);
   });
+});
+
+describe('MxcBroker — an opening can be cancelled, and the broker closed for good (#1243, tous systèmes) @cap:executer-une-commande/moteur', () => {
+  it('an opening cancelled before the container exists: it rejects with the reason, and the container that opens anyway is killed on the broker side', async () => {
+    const sdk = fakeMxcSdk('run', { openDelayMs: 1_000 });
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      const abort = new AbortController();
+      const opening = broker.open(
+        {
+          command: `"${process.execPath}" "-e" "setInterval(()=>{},1000)"`,
+          workingDirectory: tmpdir(),
+          environment: { PATH: process.env['PATH'] ?? '' },
+        } as unknown as ContainerRequest,
+        abort.signal,
+      );
+      abort.abort(new Error('no longer wanted'));
+      expect(await settled(opening)).toEqual({ err: new Error('no longer wanted') });
+      // The container opens one second later, on the broker side: it is killed there.
+      for (let i = 0; i < 100 && sdk.spawned().length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const { hosts } = await sdk.held();
+      expect(hosts).toHaveLength(1);
+      await mustDie(
+        hosts[0]!,
+        'the container opened after its opening was cancelled',
+        'the cancel',
+      );
+    } finally {
+      await broker.close();
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 30_000);
+
+  it('a closed broker: what waited is rejected, the broker has ended, and no broker is started again', async () => {
+    const sdk = fakeMxcSdk('silent');
+    const broker = new MxcBroker(sdk.sdkFrom, process.execPath);
+    try {
+      const waiting = broker.open(request);
+      for (let i = 0; i < 100 && (await sdk.held()).brokers.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const { brokers } = await sdk.held();
+      expect(brokers).toHaveLength(1);
+      const outcome = settled(waiting, 10_000);
+      await broker.close(200);
+      const r = await outcome;
+      expect('err' in r && r.err instanceof SandboxStartError ? r.err.backendMessage : r).toBe(
+        'SANDBOX_BROKER_CLOSED: the sandbox broker was closed',
+      );
+      // The frozen broker did not end by itself: it was stopped through its handle.
+      await mustDie(brokers[0]!, 'the frozen broker', 'close');
+      const again = await settled(broker.open(request));
+      expect(
+        'err' in again && again.err instanceof SandboxStartError ? again.err.backendMessage : again,
+      ).toBe('SANDBOX_BROKER_CLOSED: the sandbox broker was closed');
+      expect((await sdk.held()).brokers).toHaveLength(1);
+    } finally {
+      await sdk.stop();
+      sdk.cleanup();
+    }
+  }, 30_000);
 });

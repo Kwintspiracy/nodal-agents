@@ -227,6 +227,7 @@ describe('a probe that never ends does not hold a turn: the state is made at the
     const hanging = createSandbox(
       {
         probe: () => new Promise<never>(() => undefined),
+        release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: () => undefined, deadlineMs: 200 },

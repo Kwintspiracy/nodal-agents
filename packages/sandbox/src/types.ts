@@ -162,6 +162,17 @@ export interface SandboxBackend {
    */
   probe(signal: AbortSignal, log: SandboxLog): Promise<SandboxStatus>;
   /**
+   * RELÂCHE tout ce que le backend tient (#1243) : `createSandbox` l'appelle
+   * une fois l'état rendu indisponible, quel qu'en soit le code (après
+   * l'abandon de la sonde quand il y en a un), car plus rien ne sera confiné
+   * dans ce processus. Ensuite le backend ne retient plus rien : aucune
+   * demande en attente, aucun processus auxiliaire, aucun serveur à l'écoute,
+   * aucun minuteur. Borné ; ce qu'il n'a pas pu relâcher est dit dans `log`
+   * (`SANDBOX_RELEASE_FAILED`). Une fois relâché, le backend n'ouvre plus de
+   * conteneur. Ne rejette jamais.
+   */
+  release(log: SandboxLog): Promise<void>;
+  /**
    * Ouvre un conteneur dont seuls `writableRoots` (déjà résolus) sont
    * inscriptibles. `env` est l'environnement de son hôte. `readableRoots` :
    * des dossiers qu'il doit pouvoir LIRE même sous un dossier refusé (le

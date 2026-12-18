@@ -38,6 +38,7 @@ describe('createSandbox', () => {
         await new Promise((r) => setTimeout(r, 20));
         return { state: 'available', backend: 'fake' };
       },
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new Error('not used');
       },
@@ -63,6 +64,7 @@ describe('createSandbox', () => {
     ];
     const backend: SandboxBackend = {
       probe: async () => ({ state: 'available', backend: 'fake', limits }),
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new Error('not used');
       },
@@ -82,6 +84,7 @@ describe('createSandbox', () => {
         backend: 'fake',
         limits: ['SANDBOX_NETWORK_SERVER_UNVERIFIED: not measured'],
       }),
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new Error('not used');
       },
@@ -101,7 +104,11 @@ describe('createSandbox — one end-to-end deadline, set where the state is made
     let finish: (s: SandboxStatus) => void = () => undefined;
     const logged: { code: string; fields: Record<string, unknown> }[] = [];
     const sandbox = createSandbox(
-      { probe: () => new Promise<SandboxStatus>((r) => (finish = r)), openContainer: never },
+      {
+        probe: () => new Promise<SandboxStatus>((r) => (finish = r)),
+        release: () => Promise.resolve(),
+        openContainer: never,
+      },
       { log: (code, fields) => logged.push({ code, fields }), deadlineMs: 50, platform: 'win32' },
     );
     const timedOut = {
@@ -128,6 +135,7 @@ describe('createSandbox — one end-to-end deadline, set where the state is made
       {
         probe: () =>
           new Promise((r) => setTimeout(() => r({ state: 'available', backend: 'fake' }), 10)),
+        release: () => Promise.resolve(),
         openContainer: never,
       },
       { log: (code) => logged.push(code), deadlineMs: 2_000 },
@@ -145,6 +153,7 @@ describe('createSandbox — one end-to-end deadline, set where the state is made
           probes++;
           return Promise.reject(new Error('boom'));
         },
+        release: () => Promise.resolve(),
         openContainer: never,
       },
       { log: () => undefined },
@@ -171,6 +180,7 @@ describe('createSandbox — a limit code the table does not know is a weakness, 
     await createSandbox(
       {
         probe: async () => ({ state: 'available', backend: 'fake', limits }),
+        release: () => Promise.resolve(),
         openContainer: async () => {
           throw new Error('not used');
         },
@@ -201,4 +211,99 @@ describe('getSandboxStatus — le statut de CE processus', () => {
       });
     },
   );
+});
+
+describe('createSandbox — an unavailable state, whatever its code, makes the backend release what it holds (#1243) @cap:executer-une-commande/moteur', () => {
+  const never: SandboxBackend['openContainer'] = async () => {
+    throw new Error('not used');
+  };
+  const tick = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  it.each([
+    [
+      'a probe that says unavailable',
+      (): Promise<SandboxStatus> =>
+        Promise.resolve({
+          state: 'unavailable',
+          code: 'SANDBOX_PROXY_UNREACHABLE',
+          reason: 'not reachable',
+        }),
+      'SANDBOX_PROXY_UNREACHABLE',
+    ],
+    [
+      'a probe that rejects',
+      (): Promise<SandboxStatus> => Promise.reject(new Error('boom')),
+      'SANDBOX_SELF_TEST_FAILED',
+    ],
+    [
+      'a probe past its deadline',
+      (): Promise<SandboxStatus> => new Promise<SandboxStatus>(() => undefined),
+      'SANDBOX_PROBE_TIMEOUT',
+    ],
+  ] as const)(
+    '%s: released once, with the sandbox log, after the probe signal is aborted; the state does not wait for the release',
+    async (_, answer, code) => {
+      const logged: string[] = [];
+      const log = (c: string): void => void logged.push(c);
+      let probeSignal: AbortSignal | undefined;
+      const releases: { signalAborted: boolean | undefined; sameLog: boolean }[] = [];
+      const sandbox = createSandbox(
+        {
+          probe: (signal) => {
+            probeSignal = signal;
+            return answer();
+          },
+          release: (l) => {
+            releases.push({ signalAborted: probeSignal?.aborted, sameLog: l === log });
+            // A release that never ends: the state must not wait for it.
+            return new Promise<void>(() => undefined);
+          },
+          openContainer: never,
+        },
+        { log, deadlineMs: 50 },
+      );
+      expect(await sandbox.status()).toMatchObject({ state: 'unavailable', code });
+      expect(await sandbox.status()).toMatchObject({ state: 'unavailable', code });
+      await tick(20);
+      expect(releases).toEqual([
+        { signalAborted: code === 'SANDBOX_PROBE_TIMEOUT', sameLog: true },
+      ]);
+      expect(logged).toEqual(['SANDBOX_UNAVAILABLE']);
+    },
+  );
+
+  it('an available sandbox releases nothing', async () => {
+    let released = 0;
+    const status = await createSandbox(
+      {
+        probe: () => Promise.resolve({ state: 'available', backend: 'fake' }),
+        release: () => {
+          released++;
+          return Promise.resolve();
+        },
+        openContainer: never,
+      },
+      { log: () => undefined },
+    ).status();
+    expect(status).toEqual({ state: 'available', backend: 'fake' });
+    await tick(10);
+    expect(released).toBe(0);
+  });
+
+  it('a release that rejects is said, never swallowed: SANDBOX_RELEASE_FAILED', async () => {
+    const logged: { code: string; fields: Record<string, unknown> }[] = [];
+    await createSandbox(
+      {
+        probe: () => Promise.reject(new Error('boom')),
+        release: () => Promise.reject(new Error('the broker handle is gone')),
+        openContainer: never,
+      },
+      { log: (code, fields) => logged.push({ code, fields }), platform: 'win32' },
+    ).status();
+    await tick(10);
+    expect(logged.map((l) => l.code)).toEqual(['SANDBOX_UNAVAILABLE', 'SANDBOX_RELEASE_FAILED']);
+    expect(logged[1]!.fields).toEqual({
+      remaining: ['the release itself: the broker handle is gone'],
+    });
+  });
 });

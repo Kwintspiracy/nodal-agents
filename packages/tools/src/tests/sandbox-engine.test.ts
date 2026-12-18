@@ -134,6 +134,7 @@ describe('runShellCommand — bac à sable indisponible @cap:executer-une-comman
         code: 'SANDBOX_SELF_TEST_FAILED',
         reason: 'backend_unavailable: native stdio requires Node.js 26.8.0',
       }),
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new Error('never called when unavailable');
       },
@@ -162,6 +163,7 @@ describe('runShellCommand — a probe that never ends or that throws: a NAMED st
     const { codes, log } = logs();
     const backend: SandboxBackend = {
       probe: () => new Promise<never>(() => undefined),
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new Error('never called when unavailable');
       },
@@ -193,6 +195,7 @@ describe('runShellCommand — a probe that never ends or that throws: a NAMED st
         probes++;
         return Promise.reject(new Error('container close failed'));
       },
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new Error('never called when unavailable');
       },
@@ -225,6 +228,7 @@ describe('runShellCommand — bac à sable disponible qui ne démarre pas @cap:e
     const opened: (readonly string[])[] = [];
     const backend: SandboxBackend = {
       probe: async () => ({ state: 'available', backend: 'fake-backend' }),
+      release: () => Promise.resolve(),
       openContainer: async (roots) => {
         opened.push(roots);
         throw new SandboxStartError('backend_error: container creation failed (0x80070005)');
@@ -255,6 +259,7 @@ describe('runShellCommand — bac à sable disponible qui ne démarre pas @cap:e
   it('dans une séquence de preuve, le refus est une panne d’infra (infra_error), jamais un vert', async () => {
     const backend: SandboxBackend = {
       probe: async () => ({ state: 'available', backend: 'fake-backend' }),
+      release: () => Promise.resolve(),
       openContainer: async () => {
         throw new SandboxStartError('backend_error: boom');
       },
@@ -428,6 +433,7 @@ describe('runShellCommand — contrat et environnement communs aux deux régimes
         createSandbox(
           {
             probe: async () => ({ state: 'available', backend: 'fake-backend' }),
+            release: () => Promise.resolve(),
             openContainer: async () => {
               throw new Error('must not be reached: the cwd is checked first');
             },
