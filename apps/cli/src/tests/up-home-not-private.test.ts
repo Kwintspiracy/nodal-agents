@@ -139,4 +139,19 @@ describe('up refuses a Nodal folder that cannot be private, before starting or w
     expect(readFileSync(configFile(), 'utf-8')).toBe(waiting);
     expect(existsSync(`${paths.home}/pg-data`)).toBe(false);
   });
+
+  // Nothing in the folder is read before it is known to be private, the start
+  // lock included: a lock in a folder other accounts can write may have been
+  // put there by one of them, and the person would read a lock error instead
+  // of the real cause. A lock that says nothing readable is the one a
+  // start would refuse on its own (START_LOCK_UNREADABLE), so it shows which
+  // of the two is read first.
+  it('a lock already in the folder: the folder is refused, the lock is neither read nor touched', async () => {
+    writeFileSync(`${paths.home}/start.lock`, '{"pid":');
+    const err = await refusal();
+    expectTheRefusal(err);
+    expect(err.message).not.toContain('START_LOCK');
+    expect(readFileSync(`${paths.home}/start.lock`, 'utf-8')).toBe('{"pid":');
+    expect(readdirSync(paths.home)).toEqual(['start.lock']);
+  });
 });

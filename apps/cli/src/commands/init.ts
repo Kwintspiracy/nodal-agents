@@ -8,13 +8,11 @@ import {
   readConfig,
   createConfig,
   newInstallConfig,
-  CONFIG_DIR,
   CONFIG_FILE,
   type Config,
 } from '../lib/config.ts';
 import { LLM_PRESETS, fetchModels, isEndpointReachable } from '../lib/llm-presets.ts';
 import { acquireStartLock } from '../lib/start-lock.ts';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 
 /**
  * Run the interactive init wizard.
@@ -235,16 +233,15 @@ export async function runInit(
  *
  * Under the start lock (lib/start-lock.ts), like the other CLI commands that
  * write config.json: a `up` starting at the same moment either finishes its
- * writes before this one, or finds the lock taken and stops. The folder alone
- * is created before the lock; it is opened (registered, made private) under
- * it, by the writer (`ensureConfigDir`). The dashboard's own writes of
- * config.json are not ordered by this lock.
+ * writes before this one, or finds the lock taken and stops. Before the lock,
+ * the folder is created and made private, or `init` is refused; it is
+ * registered under it, by the writer (`ensureConfigDir`). The dashboard's own
+ * writes of config.json are not ordered by this lock.
  */
 async function save(
   existing: Config | null,
   choices: (current: Config | null) => Partial<Config>,
 ): Promise<Config> {
-  ensureNodalHome(CONFIG_DIR);
   const lock = await acquireStartLock('init');
   try {
     if (existing) return await updateConfig((current) => ({ ...current, ...choices(current) }));

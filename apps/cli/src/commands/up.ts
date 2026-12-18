@@ -14,7 +14,6 @@ import {
   createConfig,
   newInstallConfig,
   ensureConfigDir,
-  CONFIG_DIR,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
@@ -51,7 +50,6 @@ import {
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
 import { acquireStartLock, type StartLock } from '../lib/start-lock.ts';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 import {
   confirmRecordedPid,
   formatRefusal,
@@ -242,11 +240,13 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   // ── 1. One start at a time (lib/start-lock.ts) ────────────────────────────
   // The lock lives in this instance's folder (NODALAI_HOME), so the folder is
-  // created first if it is missing, and that is ALL that happens before the
-  // lock: no registry entry, no sub-folder, no permission change, no read of
-  // config.json. A second start stops here with START_LOCK_HELD having written
-  // nothing in the folder (review of #1251, pass 2: it used to register the
-  // instance and create pids/, logs/ and pg-data/ first).
+  // created first if it is missing and made private, or `up` is refused with
+  // the folder's own code (NodalHomeNotPrivateError), and that is ALL that
+  // happens before the lock: no registry entry, no sub-folder, no read of
+  // anything in the folder, the lock included (lib/start-lock.ts). A second
+  // start stops here with START_LOCK_HELD having written nothing in the folder
+  // (review of #1251, pass 2: it used to register the instance and create
+  // pids/, logs/ and pg-data/ first).
   //
   // Everything `up` writes there is a read-modify-write — the default config,
   // the migrated secrets, rotated ports, the database password — and two
@@ -258,7 +258,6 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // cannot recognise this start (it needs a healthy runner), and a second
   // `up` would take this start's postmaster for an orphan and stop it. Once
   // healthy, that probe is what turns a second `up` away.
-  ensureNodalHome(CONFIG_DIR);
   const startLock = await acquireStartLock('up');
   if (startLock.tookOver !== null) {
     const t = startLock.tookOver;
@@ -280,22 +279,13 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // ── 1.1 Open this instance's home ─────────────────────────────────────────
   // Every boot, before the config is read or anything else written: the home
   // is declared in the per-user registry before Postgres or the runner touch
-  // it, and made private, with the secret files already in it
-  // (packages/shared/src/nodal-instances.ts, openNodalHome). A home that
-  // cannot be private (another account's, a disk without per-user
-  // permissions) stops `up` HERE, with its code and the way out: a first run
-  // would write the config into it, an older config is completed, a database
-  // password is changed, all of them secrets. Under the lock: a start that
-  // loses it writes none of this. Before it, only the folder and the lock
-  // file exist; the lock holds no secret (who took it, and since when).
-  //
-  // A double guard, and said as one: every config write below opens the
-  // folder too (`updateConfig` / `createConfig` → `ensureConfigDir`), and so
-  // does the key's creation. Today no test can tell this opening from those,
-  // since each refuses before anything starts or a secret is written. This
-  // one fixes the order for the day a writer no longer opens the folder. The
-  // folder is read once per process (private-folder.ts): the later openings
-  // read nothing.
+  // it, and its sub-folders created (packages/shared/src/nodal-instances.ts,
+  // openNodalHome). Under the lock: a start that loses it writes none of this.
+  // Whether the home can be private was decided before the lock (step 1): a
+  // home that cannot be (another account's, a disk without per-user
+  // permissions) never reaches this line. The folder is read once per process
+  // (private-folder.ts): this opening reads nothing again, and neither do the
+  // config writes and the key's creation below, which open it too.
   ensureConfigDir();
 
   // ── 1.2 Load config (write a no-friction default if missing) ──────────────

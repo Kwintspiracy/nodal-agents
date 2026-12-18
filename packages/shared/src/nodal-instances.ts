@@ -209,6 +209,25 @@ export function openNodalHome(
   platform: NodeJS.Platform = process.platform,
 ): OpenedNodalHome {
   registerNodalInstance(env, userHome, platform);
+  return makeNodalHomePrivate(env, userHome, platform);
+}
+
+/**
+ * Le dossier de Nodal créé et rendu PRIVÉ, sans l'inscrire : la moitié
+ * d'`openNodalHome` qui n'écrit rien d'autre que des droits, et la seule chose
+ * faite avant le verrou de démarrage du CLI (apps/cli/src/lib/start-lock.ts).
+ * Rien de ce qui est DANS le dossier n'est lu tant qu'on ne le sait pas privé :
+ * un verrou trouvé dans un dossier que d'autres comptes peuvent écrire serait
+ * une donnée écrite par quelqu'un d'autre, et la personne lirait
+ * `START_LOCK_HELD` au lieu de la vraie cause (revue de #1217). Deux démarrages
+ * qui posent les mêmes droits en même temps arrivent au même résultat.
+ * Mêmes refus qu'`openNodalHome`, même lecture unique par processus.
+ */
+export function makeNodalHomePrivate(
+  env: Env = process.env,
+  userHome: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): OpenedNodalHome {
   const dir = ensureNodalHome(nodalHome(env, userHome, platform));
   const p = pathFor(platform);
   const byFolder = new Map<string, string[]>();

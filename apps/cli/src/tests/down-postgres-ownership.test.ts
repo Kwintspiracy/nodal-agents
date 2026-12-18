@@ -40,6 +40,17 @@ const stops = vi.hoisted(() => ({
 }));
 const FAKE_PG_CTL = vi.hoisted(() => "/opt/O'Brien pg/bin/pg_ctl");
 
+// `reset` and the start lock make the folder private first: the shared fake
+// answers "private" (test-kit), except in the one case that sets a refusal.
+const privacy = vi.hoisted(() => ({ refusal: null as string | null }));
+vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
+  const { privateFolderAnswering } = await import('@nodal-agents/test-kit/private-folder-fake');
+  return privateFolderAnswering(
+    await importOriginal<typeof import('@nodal-agents/shared/private-folder')>(),
+    privacy,
+  );
+});
+
 vi.mock('../lib/postgres.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../lib/postgres.ts')>();
   return {
@@ -475,6 +486,26 @@ describe('down keys on the evidence, not on whether a table was read @cap:instal
 // nothing has been deleted. After the rename the install IS reset, whatever
 // happens to the slow, fallible deletion of the old folder.
 describe('reset and a start in progress @cap:installer-et-demarrer/moteur', () => {
+  it('a folder that cannot be private: refused with its code; nothing stopped, nothing deleted, no lock read', async () => {
+    writeFileSync(join(home, 'config.json'), '{"kept":true}', 'utf-8');
+    writeFileSync(join(home, 'start.lock'), '{"pid":', 'utf-8');
+    privacy.refusal = 'its owner is another account';
+    try {
+      const run = runReset({ yes: true }, async () => {
+        writeFileSync(join(home, 'down-ran'), '');
+        return { unstopped: [] };
+      });
+      await expect(run).rejects.toThrow(/^PRIVATE_FOLDER_NOT_PRIVATE: /);
+      await expect(run).rejects.toThrow('its owner is another account');
+      expect(existsSync(join(home, 'down-ran'))).toBe(false);
+      expect(readFileSync(join(home, 'config.json'), 'utf-8')).toBe('{"kept":true}');
+      expect(readFileSync(join(home, 'start.lock'), 'utf-8')).toBe('{"pid":');
+    } finally {
+      privacy.refusal = null;
+      rmSync(join(home, 'start.lock'), { force: true });
+    }
+  });
+
   it('while a start holds the start lock: refused, naming it; nothing stopped, nothing deleted', async () => {
     writeLockfile(stranger.pid!);
     writeFileSync(join(home, 'config.json'), '{"kept":true}', 'utf-8');

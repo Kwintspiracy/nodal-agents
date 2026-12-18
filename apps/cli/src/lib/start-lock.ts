@@ -18,9 +18,16 @@
 // take this lock: the order between those writers is not this lock's, it is
 // #1217's. The loser stops at once
 // with a named error that says who holds it and which folder. It waits for
-// nothing and writes nothing in the folder: the only thing done before the
-// lock is creating the folder itself, when it is missing, since the lock lives
-// in it.
+// nothing and writes nothing in the folder.
+//
+// Before the lock, and only that: the folder is created when it is missing
+// and made private, or the start is refused (`makeNodalHomePrivate`). Nothing
+// IN the folder is read before it is known to be private: a lock found in a
+// folder other accounts can write is something someone else wrote, and the
+// person would read START_LOCK_HELD instead of the real cause (#1217, review).
+// Setting the permissions writes nothing in the folder, and two starts setting
+// the same ones at once end with the same result. The registry entry, the
+// sub-folders and every file come after, under the lock.
 //
 // The lock itself is the one every Nodal program uses when it needs to know
 // who holds a lock (packages/shared/src/owned-lock.ts): a file created
@@ -40,7 +47,7 @@ import {
   type LockHolder,
   type LockProbes,
 } from '@nodal-agents/shared/owned-lock';
-import { CONFIG_DIR } from './config.ts';
+import { makeNodalHomePrivate } from '@nodal-agents/shared/nodal-instances';
 
 /** The lock's file name, in the Nodal folder. */
 export const START_LOCK_FILE = 'start.lock';
@@ -74,7 +81,10 @@ export interface StartLock {
 }
 
 /**
- * Take the start lock of a Nodal folder, or throw `StartLockError`.
+ * Take the start lock of a Nodal folder, or throw `StartLockError`. The
+ * folder is the one `env` names (NODALAI_HOME, or the default); it is made
+ * private first, and a folder that cannot be throws `NodalHomeNotPrivateError`
+ * with no lock read or taken.
  *
  * Released by `release()`, and at process exit whatever the path to it
  * (`process.exit`, an error reaching the top, a signal handled by an exit
@@ -83,9 +93,10 @@ export interface StartLock {
  */
 export async function acquireStartLock(
   command: string,
-  opts: { dir?: string; probes?: LockProbes } = {},
+  opts: { env?: Readonly<Record<string, string | undefined>>; probes?: LockProbes } = {},
 ): Promise<StartLock> {
-  const path = join(opts.dir ?? CONFIG_DIR, START_LOCK_FILE);
+  const { dir } = makeNodalHomePrivate(opts.env ?? process.env);
+  const path = join(dir, START_LOCK_FILE);
   try {
     const lock = await takeOwnedLock(path, {
       purpose: `nodal-agents ${command}`,

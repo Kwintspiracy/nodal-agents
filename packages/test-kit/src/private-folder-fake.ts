@@ -1,6 +1,7 @@
 // private-folder-fake.ts — the one stand-in for the permission reader
 // (@nodal-agents/shared/private-folder), for tests that are NOT about
-// permissions: the dashboard's start, its config file.
+// permissions: the dashboard's start, its config file, the CLI's start lock
+// and `reset` (which make the folder private before reading the lock).
 //
 // On Windows the real reader is a PowerShell call per folder; on a loaded CI
 // Windows runner one took more than 20 s, and a test about the master key

@@ -3,8 +3,10 @@
 //   hold  stays alive until it is killed (never releases it itself),
 //   exit  leaves through process.exit without calling release().
 //
-// argv: <dir> <hold|exit>. Prints `HELD <pid>` once the lock is taken, or
-// `REFUSED <code>` when it could not take it.
+// argv: <dir> <hold|exit>. The folder is the one NODALAI_HOME names, which
+// the test sets to <dir>; the real permission reader makes it private first.
+// Prints `HELD <pid>` once the lock is taken, or `REFUSED <code>` when it
+// could not take it.
 
 import { acquireStartLock, StartLockError } from '../../lib/start-lock.ts';
 
@@ -15,7 +17,7 @@ if (dir === undefined || (mode !== 'hold' && mode !== 'exit')) {
 }
 
 try {
-  await acquireStartLock('fixture', { dir });
+  await acquireStartLock('fixture', { env: { NODALAI_HOME: dir } });
 } catch (err) {
   process.stdout.write(`REFUSED ${err instanceof StartLockError ? err.code : String(err)}\n`);
   process.exit(3);

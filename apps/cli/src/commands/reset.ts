@@ -4,7 +4,6 @@ import chalk from 'chalk';
 import prompts from 'prompts';
 import { rmSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync } from 'fs';
 import { unregisterNodalInstance } from '@nodal-agents/shared/nodal-instances';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 import { join, sep } from 'node:path';
 import { CONFIG_DIR, PG_DATA_DIR } from '../lib/config.ts';
 import { acquireStartLock } from '../lib/start-lock.ts';
@@ -138,10 +137,12 @@ export async function runReset(
   // holds it, reset stops at once with START_LOCK_HELD naming the holder,
   // having stopped nothing and deleted nothing; once it holds it, no start can
   // begin until the home is set aside. Taken like `up` takes it: the folder
-  // alone first (the lock lives in it), then the lock. `down` does NOT take
-  // it: it is how a start that hangs is stopped.
+  // created and made private first (the lock lives in it, and nothing in a
+  // folder others can write is read), then the lock. A folder that cannot be
+  // private stops reset too, before it stops or deletes anything: the way out
+  // is the folder's own advice. `down` does NOT take it: it is how a start
+  // that hangs is stopped.
   const hadHome = existsSync(CONFIG_DIR);
-  ensureNodalHome(CONFIG_DIR);
   const lock = await acquireStartLock('reset');
   try {
     await resetHoldingTheLock(hadHome, down, disk);
