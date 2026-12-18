@@ -221,3 +221,105 @@ jobs:
           name: vitest-reports-windows-${{ matrix.shard }}
           path: ${{ runner.temp }}/vitest-reports
           if-no-files-found: warn
+
+  # ── Aucune fenêtre pour ce que Nodal démarre (#1263) ──────────────────────
+  # Un service démarré pour survivre à son lanceur ne doit donner à aucun
+  # programme une console à lui (une console a une fenêtre sur le bureau). Le
+  # fichier OUVRE des fenêtres tant que le défaut est là : il ne tourne que
+  # dans ce job, qui le déclare (`NODAL_CONSOLE_PROBE=1`), jamais sur un poste.
+  console-windows:
+    runs-on: windows-2025-vs2026
+    # Installation 10 + console 1 + les mesures 90 (bornes des cas de vitest,
+    # qui ne sont que des plafonds) + 5 de mise en place.
+    timeout-minutes: 106
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      # Les expériences du premier plan ouvrent une console par `conhost.exe`
+      # et lui envoient Ctrl+C ou la ferment. Sur cette image, une console
+      # neuve est confiée au terminal par défaut (fenêtres de classe
+      # CASCADIA_HOSTING_WINDOW_CLASS), et `conhost.exe <commande>` y rendait
+      # la main sans avoir lancé la commande (run 50388179678). La délégation
+      # est donc ramenée à conhost lui-même, le temps du job.
+      - name: Consoles hosted by conhost, not handed to a terminal
+        timeout-minutes: 1
+        run: |
+          reg add 'HKCU\Console\%%Startup' /v DelegationConsole /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+          reg add 'HKCU\Console\%%Startup' /v DelegationTerminal /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+
+      - name: Consoles and windows of a detached start, and the Postgres experiments
+        timeout-minutes: 90
+        env:
+          NODAL_CONSOLE_PROBE: '1'
+          NODAL_PG_PROBE: '1'
+          NODAL_PG_PROBE_ONLY: wp
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/console-window-windows.test.ts src/tests/postgres-start-windows.test.ts src/tests/pg-ctl-experiments.test.ts
+
+  # EXPÉRIENCES de #1263 hors Windows (aucun code produit) : ce que change un
+  # démarrage de la base par `pg_ctl` sur Linux et macOS, comparé à
+  # aujourd'hui. Elles ne tournent que là où un job les déclare
+  # (`NODAL_PG_PROBE=1`).
+  pg-ctl-posix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: The Postgres experiments
+        timeout-minutes: 60
+        env:
+          NODAL_PG_PROBE: '1'
+          NODAL_PG_PROBE_ONLY: bs
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/pg-ctl-experiments.test.ts
+
+  # La même expérience, lancée en root dans un conteneur : ce que fait le
+  # paquet aujourd'hui, et `pg_ctl`, qui refuse root.
+  pg-ctl-linux-root:
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24-bookworm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: The Postgres experiments as root
+        timeout-minutes: 30
+        env:
+          NODAL_PG_PROBE: '1'
+          NODAL_PG_PROBE_ONLY: wp
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/pg-ctl-experiments.test.ts
