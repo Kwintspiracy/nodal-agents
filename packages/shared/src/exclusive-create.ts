@@ -124,12 +124,3 @@ export function createFileExclusive(
     removeQuietly(staged);
   }
 }
-
-/**
- * Le nom que le verrou partagé (owned-lock.ts) appelle : la même création, la
- * seule. `createFileExclusive` est synchrone dans cette branche, il n'y a donc
- * rien à écrire une seconde fois.
- */
-export function createFileExclusiveSync(path: string, data: string | Uint8Array): void {
-  createFileExclusive(path, data);
-}
