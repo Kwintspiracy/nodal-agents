@@ -4546,6 +4546,23 @@ describe('updateNetworkSettingsAction', () => {
     if (!r.ok) expect(r.code).toBe('cli_config_missing');
   });
 
+  it('a config held by another program past the wait is reported as busy, with the writer’s message, never as invalid', async () => {
+    const { StateFileError } = await import('@nodal-agents/shared/state-files');
+    const message =
+      "Nodal's configuration file at /h/config.json could not be changed: … Nothing was written.";
+    cliConfigMocks.written.mockReset();
+    cliConfigMocks.written.mockImplementation(() => {
+      throw new StateFileError('STATE_FILE_BUSY', '/h/config.json', message);
+    });
+    const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
+    const r = await updateNetworkSettingsAction({ bind: 'loopback' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.code).toBe('cli_config_busy');
+      expect(r.message).toBe(message);
+    }
+  });
+
   it('an UNUSABLE config is reported as unusable, with the reader’s message, never as missing', async () => {
     const { StateFileError } = await import('@nodal-agents/shared/state-files');
     const message = "Nodal's configuration file at /h/config.json exists but is not valid: …";

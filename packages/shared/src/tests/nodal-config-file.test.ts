@@ -10,12 +10,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NodalConfig } from '../nodal-config';
 import {
+  NODAL_CONFIG_FILE,
   createNodalConfigFile,
   readNodalConfigFile,
   serializeNodalConfig,
   updateNodalConfigFile,
 } from '../nodal-config-file';
-import { StateFileError, lastGoodCopyPath } from '../state-files';
+import { readLockHolder, takeOwnedLock } from '../owned-lock';
+import { StateFileError, lastGoodCopyPath, replaceStateFile } from '../state-files';
 
 const PASSWORD = 'the-only-copy-of-the-db-password';
 
@@ -195,5 +197,91 @@ describe('config.json: creating and changing @cap:installer-et-demarrer/moteur',
     ).rejects.toThrow('refused by its caller');
     expect(readFileSync(file, 'utf-8')).toBe(before);
     expect(existsSync(lastGoodCopyPath(file))).toBe(false);
+  });
+});
+
+describe('config.json: two programs changing it at once @cap:installer-et-demarrer/moteur', () => {
+  const lockOf = (f: string): string => `${f}.lock`;
+
+  it('a change waits for the program holding the file, then applies to what that program wrote', async () => {
+    createNodalConfigFile(file, aConfig());
+    // Another program (the CLI) takes the file, reads it, and is mid-change.
+    const other = await takeOwnedLock(lockOf(file), { purpose: 'a test standing for the CLI' });
+    const itsRead = readNodalConfigFile(file)!;
+    // Meanwhile this program (the dashboard) changes another field.
+    const mine = updateNodalConfigFile(file, (c) => ({ ...c, bind: 'lan' }));
+    await new Promise((r) => setTimeout(r, 50));
+    // The other program writes what it decided on ITS read, and lets go.
+    replaceStateFile(
+      file,
+      serializeNodalConfig({ ...itsRead, ports: { ...itsRead.ports, web: 3100 } }),
+      NODAL_CONFIG_FILE,
+    );
+    other.release();
+    await mine;
+    const onDisk = readNodalConfigFile(file)!;
+    expect(onDisk.ports.web).toBe(3100);
+    expect(onDisk.bind).toBe('lan');
+    expect(existsSync(lockOf(file))).toBe(false);
+  });
+
+  it('the change runs while the file is held by this program, and the hold ends with it, even when it throws', async () => {
+    createNodalConfigFile(file, aConfig());
+    let holderDuringChange: number | undefined;
+    await updateNodalConfigFile(file, (c) => {
+      holderDuringChange = readLockHolder(lockOf(file))?.pid;
+      return { ...c, bind: 'lan' };
+    });
+    expect(holderDuringChange).toBe(process.pid);
+    expect(existsSync(lockOf(file))).toBe(false);
+    await refusalOf(
+      updateNodalConfigFile(file, () => {
+        throw new StateFileError('STATE_FILE_INVALID', file, 'refused by its caller');
+      }),
+    );
+    expect(existsSync(lockOf(file))).toBe(false);
+  });
+
+  it('a program that keeps the file past the wait: refused, named, nothing written', async () => {
+    createNodalConfigFile(file, aConfig());
+    const before = readFileSync(file);
+    const other = await takeOwnedLock(lockOf(file), { purpose: 'a test standing for the CLI' });
+    try {
+      const err = await refusalOf(
+        updateNodalConfigFile(file, (c) => ({ ...c, bind: 'lan' }), { lockWaitMs: 300 }),
+      );
+      expect(err.code).toBe('STATE_FILE_BUSY');
+      expect(err.message).toContain(file);
+      expect(err.message).toContain('a test standing for the CLI');
+      expect(err.message).toContain('Nothing was written');
+      expect(readFileSync(file).equals(before)).toBe(true);
+    } finally {
+      other.release();
+    }
+  });
+
+  it('a hold left by a program that died is taken over: no file to delete by hand', async () => {
+    createNodalConfigFile(file, aConfig());
+    // A pid that runs no more: the highest Windows and Linux would not hand out here.
+    writeFileSync(
+      lockOf(file),
+      JSON.stringify({
+        pid: 2 ** 22 - 3,
+        birth: 'gone',
+        nonce: 'f'.repeat(32),
+        purpose: 'a program that died',
+        since: new Date(0).toISOString(),
+      }),
+    );
+    await updateNodalConfigFile(file, (c) => ({ ...c, bind: 'lan' }));
+    expect(readNodalConfigFile(file)?.bind).toBe('lan');
+    expect(existsSync(lockOf(file))).toBe(false);
+  });
+
+  it('a change is a plain function of the config: one that returns a promise does not compile', () => {
+    // @ts-expect-error a change cannot wait for anything while the file is held
+    const p = updateNodalConfigFile(file, async (c: NodalConfig) => c);
+    // At run time too: a promise is not a config, and nothing is written.
+    return expect(p).rejects.toThrow();
   });
 });
