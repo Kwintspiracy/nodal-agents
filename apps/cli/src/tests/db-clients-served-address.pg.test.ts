@@ -12,8 +12,9 @@
 // result: that listener accepted no connection, and the start succeeded with
 // the role moved.
 //
-// `localhost` is made to resolve to ::1 first in this process
-// (`dns.setDefaultResultOrder('ipv6first')`), the order Windows gives it: a
+// `localhost` is made to resolve to ::1 first in this process for the time
+// of the case (`dns.setDefaultResultOrder('ipv6first')`, put back after), the
+// order Windows gives it: a
 // client that used the name, not the address, would reach the listener. The
 // test checks that this holds before it starts, and fails if it does not: it
 // would then prove nothing.
@@ -41,8 +42,6 @@ import {
   resolvePgCtl,
   startEmbeddedPostgres,
 } from '../lib/postgres.ts';
-
-dns.setDefaultResultOrder('ipv6first');
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-served-'));
 const pgCtl = await resolvePgCtl();
@@ -119,41 +118,54 @@ describe.skipIf(SKIP_REASON !== '')(
   `every client of the install's database connects to 127.0.0.1${SKIP_REASON} @cap:installer-et-demarrer/moteur`,
   () => {
     it('with [::1] of the database port held from before the first start: no connection reaches it, the start succeeds and the role is moved', async () => {
-      // The precondition that makes this test mean something.
-      expect(
-        (await dns.promises.lookup('localhost')).family,
-        '`localhost` must resolve to ::1 first in this process; otherwise a client on the name would not reach the listener and this test proves nothing',
-      ).toBe(6);
-
+      const order = dns.getDefaultResultOrder();
+      dns.setDefaultResultOrder('ipv6first');
       const home = join(root, 'install');
       mkdirSync(home);
       const dataDir = join(home, 'pg-data');
       const held = await holdV6OfAFreePort();
       try {
+        // The precondition that makes this test mean something.
+        expect(
+          (await dns.promises.lookup('localhost')).family,
+          '`localhost` must resolve to ::1 first in this process; otherwise a client on the name would not reach the listener and this test proves nothing',
+        ).toBe(6);
+
         // An install created before the per-install password: the role on the
-        // shipped one.
-        await startOnce(dataDir, held.port, LEGACY_PG_PASSWORD, async () => undefined);
-        expect(livePostmasterPid(dataDir)).toBeNull();
-
-        // The start that moves the role, through every client the CLI opens.
-        const result = await startOnce(dataDir, held.port, PASSWORD, async (handle) => {
-          const { db, close } = createClient(handle.url, { max: 1 });
+        // shipped one. Then the start that moves the role, through every client
+        // the CLI opens. A start that fails is reported with what reached the
+        // listener, not instead of it.
+        const outcome = await (async () => {
           try {
-            await db.execute('SELECT 1');
-          } finally {
-            await close();
+            await startOnce(dataDir, held.port, LEGACY_PG_PASSWORD, async () => undefined);
+            return {
+              error: null,
+              ...(await startOnce(dataDir, held.port, PASSWORD, async (handle) => {
+                const { db, close } = createClient(handle.url, { max: 1 });
+                try {
+                  await db.execute('SELECT 1');
+                } finally {
+                  await close();
+                }
+                return { url: handle.url, passwordReplaced: handle.passwordReplaced };
+              })),
+            };
+          } catch (err) {
+            return { error: err instanceof Error ? err.message : String(err) };
           }
-          return { url: handle.url, passwordReplaced: handle.passwordReplaced };
-        });
-        expect(result.passwordReplaced).toBe(true);
-        expect(result.url).toBe(
-          `postgresql://nodalai:${encodeURIComponent(PASSWORD)}@127.0.0.1:${held.port}/nodalai`,
-        );
-        expect(livePostmasterPid(dataDir)).toBeNull();
+        })();
 
-        // The real result: nothing of the CLI's reached [::1] of the port.
-        expect(held.accepted).toEqual([]);
+        // The real result: nothing of the CLI's reached [::1] of the port, and
+        // the start succeeded with the role moved, on 127.0.0.1.
+        expect({ accepted: held.accepted, ...outcome }).toEqual({
+          accepted: [],
+          error: null,
+          url: `postgresql://nodalai:${encodeURIComponent(PASSWORD)}@127.0.0.1:${held.port}/nodalai`,
+          passwordReplaced: true,
+        });
+        expect(livePostmasterPid(dataDir)).toBeNull();
       } finally {
+        dns.setDefaultResultOrder(order);
         await held.close();
       }
     }, 300_000);
