@@ -23,11 +23,21 @@
 //     descent from `up`'s pid, counting only what was created at or after a
 //     witness this test starts just before `up`; on a machine that offers
 //     neither, the title says the processes are not read, and why, and the
-//     rest is asserted).
-// The processes read are stopped whatever else happens in the reading, and
-// before the case's verdict. When the table cannot place them (the witness is
-// not in it as this test's child), nothing is stopped blind: the case fails
-// and says that processes of `up` may remain, with `up`'s pid.
+//     rest is asserted: there a regression that leaves a process running,
+//     with no file and no listener, leaves it running, neither read nor
+//     stopped, and the case stays green).
+// The processes read are stopped before the case's verdict, whatever the
+// other readings do, each one only through a hold on it once its identity
+// was confirmed while held (`stopConfirmed`); those not stopped are in the
+// verdict, with why, expected none. When the table cannot place them (the
+// witness is not in it as this test's child), nothing is stopped blind: the
+// case fails and says that processes of `up` may remain, with `up`'s pid.
+//
+// What this test starts has one owner (`spawned`): the witness and `up`
+// itself are stopped through their handles after each case, on every path:
+// an `up` that cannot be launched (the case fails at once, with the error),
+// the 60 s stop, an exception in a reading, the case's own time limit (an
+// `afterEach` runs after a case that timed out).
 //
 // Not observed: what `up` does before any service starts and which is not one
 // of the traces above: the per-user registry entry, the start lock, the
@@ -39,7 +49,9 @@
 // environment, one started without this install's folder in it; where they
 // are read from the table, a program created after the witness under a
 // process that took up the number of `up` (or of one of its descendants) once
-// it ended is read, and stopped, as one of `up`'s.
+// it ended is read, and stopped, as one of `up`'s; where they are read by
+// their environment, a process that ends between its confirmation and the
+// signal, and whose number is reused, would receive the signal.
 //
 // Skipped on a measured answer only: a machine without an IPv6 loopback
 // (`ipv6LoopbackNotice`, the product's own measure, the reason in the title).
@@ -66,13 +78,19 @@ import { connect, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { installedPorts, pickFreePort, watchProcess } from '@nodal-agents/test-kit';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { answerStrangers, portConflictRefusal } from '../lib/ports.ts';
 import { processSnapshotWin } from '../lib/processes.ts';
 import { processTable } from './process-table-available.ts';
-import { chooseProcessReader, descendantsStartedAfter } from './processes-left.ts';
+import {
+  chooseProcessReader,
+  descendantsStartedAfter,
+  stopConfirmed,
+  type ReadProcess,
+  type StopResult,
+} from './processes-left.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'nodal-up-refuses-'));
@@ -87,6 +105,18 @@ const OUR_PID = WIN ? process.pid : null;
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
+});
+
+/**
+ * Every process this test starts itself (the witness, `up`): one owner, which
+ * stops each through its handle after every case, whatever path the case
+ * left by. A process already ended is left alone by `kill`.
+ */
+const spawned: ChildProcess[] = [];
+afterEach(() => {
+  for (const child of spawned.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
 });
 
 /** Null when this machine has an IPv6 loopback; otherwise the measured reason. */
@@ -145,7 +175,7 @@ interface UpRun {
   witness: ChildProcess | null;
 }
 
-/** Run `nodal-agents up` on this install until it exits. */
+/** Run `nodal-agents up` on this install until it exits. Throws when it cannot be launched. */
 async function runUp(install: Install): Promise<UpRun> {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODALAI_')) env[k] = v;
@@ -159,16 +189,24 @@ async function runUp(install: Install): Promise<UpRun> {
           stdio: 'ignore',
           windowsHide: true,
         });
+  if (witness !== null) spawned.push(witness);
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'up'], {
     cwd: cliDir,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  spawned.push(child);
   let output = '';
-  child.stdout.on('data', (b: Buffer) => (output += b.toString()));
-  child.stderr.on('data', (b: Buffer) => (output += b.toString()));
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  child.stdout?.on('data', (b: Buffer) => (output += b.toString()));
+  child.stderr?.on('data', (b: Buffer) => (output += b.toString()));
+  // A launch that fails emits `error`, and may never emit `exit`.
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once('exit', resolve);
+    child.once('error', (err) =>
+      reject(new Error(`\`up\` could not be launched: ${err.message}`, { cause: err })),
+    );
+  });
   // A refusal takes seconds. An `up` that has not exited after a minute is
   // stopped through its handle and the case fails with what it printed, well
   // inside the case's own budget and the CI step's.
@@ -222,30 +260,47 @@ function accepts(host: string, port: number): Promise<boolean | 'no answer'> {
   });
 }
 
+/** Every process whose environment carries `mark`, by number. */
+function environMarks(pids: readonly number[] | null, mark: string): Map<number, string> {
+  const found = new Map<number, string>();
+  const entries = pids === null ? readdirSync('/proc').filter((e) => /^\d+$/.test(e)) : pids;
+  for (const entry of entries) {
+    let environ: string;
+    try {
+      environ = readFileSync(`/proc/${entry}/environ`, 'utf-8');
+    } catch {
+      continue; // ended meanwhile, or not ours to read
+    }
+    found.set(Number(entry), environ.split('\0').includes(mark) ? mark : 'without the mark');
+  }
+  return found;
+}
+
+/** The Windows process table, read now: creation tick by number. Throws when it did not answer. */
+async function tableTicks(): Promise<Map<number, string>> {
+  const table = await processSnapshotWin();
+  if (!table.has(process.pid)) {
+    throw new Error('the process table read did not list this test itself');
+  }
+  return new Map([...table].map(([pid, rec]) => [pid, rec.startedAt]));
+}
+
 /**
- * The processes still alive that `up` started for this install, read with
- * this machine's reader; none is read without one. Throws when the reading
- * cannot place them: a case that cannot see them must not say there are none,
- * nor stop anything blind.
+ * The processes still alive that `up` started for this install, each with
+ * what identifies it for this machine's reader; none is read without one.
+ * Throws when the reading cannot place them: a case that cannot see them must
+ * not say there are none, nor stop anything blind.
  */
-async function processesLeft(install: Install, run: UpRun): Promise<number[]> {
+async function processesLeft(install: Install, run: UpRun): Promise<ReadProcess[]> {
   if (READER.kind === 'none') return [];
   // Every process `up` starts inherits its environment, which names this
   // install's folder (and the services get it again from env.ts).
   if (READER.kind === 'environ') {
     const mark = `NODALAI_HOME=${install.home}`;
-    const found: number[] = [];
-    for (const entry of readdirSync('/proc')) {
-      if (!/^\d+$/.test(entry)) continue;
-      let environ: string;
-      try {
-        environ = readFileSync(`/proc/${entry}/environ`, 'utf-8');
-      } catch {
-        continue; // ended meanwhile, or not ours to read
-      }
-      if (environ.split('\0').includes(mark)) found.push(Number(entry));
-    }
-    return found.sort((a, b) => a - b);
+    return [...environMarks(null, mark)]
+      .filter(([, identity]) => identity === mark)
+      .map(([pid, identity]) => ({ pid, identity }))
+      .sort((a, b) => a.pid - b.pid);
   }
   // The process table: an orphan keeps its parent's pid there, and so does a
   // stranger whose dead parent had the same number. Only what was created at
@@ -262,8 +317,18 @@ async function processesLeft(install: Install, run: UpRun): Promise<number[]> {
     );
   }
   return descendantsStartedAfter(table, run.pid, witness.startedAt)
-    .map((p) => p.pid)
-    .sort((a, b) => a - b);
+    .map((p) => ({ pid: p.pid, identity: p.startedAt }))
+    .sort((a, b) => a.pid - b.pid);
+}
+
+/** Stop what `processesLeft` read, through `stopConfirmed`, with this machine's reader. */
+function stopLeft(install: Install, read: readonly ReadProcess[]): Promise<StopResult> {
+  const mark = `NODALAI_HOME=${install.home}`;
+  return stopConfirmed(read, {
+    hold: (pid) => watchProcess(pid),
+    reread: async (pids) =>
+      READER.kind === 'environ' ? environMarks(pids, mark) : await tableTicks(),
+  });
 }
 
 /** What `up` left once it exited (see the header). */
@@ -275,6 +340,8 @@ interface UpLeft {
   listening: string[];
   /** Absent where this machine offers no reader of processes. */
   processes?: number[];
+  /** The processes read and not stopped, with why. Absent with `processes`. */
+  notStopped?: StopResult['notStopped'];
 }
 
 /**
@@ -284,13 +351,10 @@ interface UpLeft {
  * stopped process would free them) and whatever the other readings do.
  */
 async function whatUpLeft(install: Install, run: UpRun): Promise<UpLeft> {
-  let processes: number[] = [];
+  let read: ReadProcess[] = [];
+  let stopTried = false;
   try {
-    try {
-      processes = await processesLeft(install, run);
-    } finally {
-      run.witness?.kill('SIGKILL');
-    }
+    read = await processesLeft(install, run);
     const listening: string[] = [];
     for (const [name, port] of Object.entries(install.ports)) {
       for (const host of ['127.0.0.1', '::1']) {
@@ -299,25 +363,24 @@ async function whatUpLeft(install: Install, run: UpRun): Promise<UpLeft> {
           listening.push(`${name} ${host}${answer === true ? '' : ` (${answer})`}`);
       }
     }
-    return {
+    const files = {
       pgData: filesUnder(join(install.home, 'pg-data')),
       logs: filesUnder(join(install.home, 'logs')),
       pids: filesUnder(join(install.home, 'pids')),
       config: JSON.parse(readFileSync(install.configFile, 'utf-8')) as unknown,
+    };
+    stopTried = true;
+    const stop = await stopLeft(install, read);
+    return {
+      ...files,
       listening,
-      ...(READER.kind === 'none' ? {} : { processes }),
+      ...(READER.kind === 'none'
+        ? {}
+        : { processes: read.map((p) => p.pid), notStopped: stop.notStopped }),
     };
   } finally {
-    // Stopped through a watch opened on each pid just read (#841: never by
-    // the bare number), so a case leaves nothing behind, whatever `up` did.
-    for (const pid of processes) {
-      const watch = await watchProcess(pid);
-      try {
-        watch.kill('SIGKILL');
-      } finally {
-        watch.release();
-      }
-    }
+    // Whatever a reading above threw: what was read is still stopped.
+    if (!stopTried && read.length > 0) await stopLeft(install, read);
   }
 }
 
@@ -329,7 +392,7 @@ function nothingLeft(install: Install): UpLeft {
     pids: [],
     config: install.config,
     listening: [],
-    ...(READER.kind === 'none' ? {} : { processes: [] }),
+    ...(READER.kind === 'none' ? {} : { processes: [], notStopped: [] }),
   };
 }
 

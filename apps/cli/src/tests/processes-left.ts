@@ -27,6 +27,23 @@
 // What remains: a program created after the floor, under a process that took
 // up the number of the test's child (or of one of its descendants) after it
 // ended, is still read as a descendant.
+//
+// ## Stopping what was read (`stopConfirmed`)
+//
+// A process read is stopped only through a hold on it (`watchProcess`), once
+// its identity was confirmed while it is held: the hold is opened, then the
+// same reader reads it again (table: the row of that number carries the same
+// creation tick; environment: it still carries the mark), then it is stopped
+// through the hold. A number that now names another process, a reading that
+// fails, a hold that cannot be opened: not stopped, with the reason. Each
+// process on its own: one failure leaves the others tried. A process already
+// gone is nothing to stop.
+//
+// What the hold guarantees differs by system. On Windows a held number cannot
+// be handed to another process, so the confirmation read with the hold open
+// names the process the stop reaches. On Unix the hold holds nothing: between
+// the confirmation and the signal, a process that ends and whose number is
+// reused (after the whole pid range has gone round) would receive it.
 
 import { walkDescendants, type ProcessRecord } from '../lib/processes.ts';
 
@@ -67,4 +84,94 @@ export function descendantsStartedAfter(
   const recent = new Map<number, ProcessRecord>();
   for (const [pid, rec] of table) if (BigInt(rec.startedAt) >= floor) recent.set(pid, rec);
   return walkDescendants(recent, root);
+}
+
+/** A process read, with what identifies it for the reader that read it. */
+export interface ReadProcess {
+  pid: number;
+  /** Table: its creation tick. Environment: the mark it carries. */
+  identity: string;
+}
+
+/** The part of a hold on a process the stop uses (`watchProcess`). */
+export interface ProcessHold {
+  alive(): boolean;
+  kill(signal?: NodeJS.Signals): boolean;
+  release(): void;
+}
+
+/** What `stopConfirmed` acts on, passed in. */
+export interface StopDeps {
+  hold: (pid: number) => Promise<ProcessHold>;
+  /**
+   * The same reader, again, on these numbers: each one's identity now, absent
+   * when it names nothing. Called once, only when something is held.
+   */
+  reread: (pids: number[]) => Promise<Map<number, string>>;
+}
+
+/** What became of the processes read. */
+export interface StopResult {
+  stopped: number[];
+  notStopped: Array<{ pid: number; why: string }>;
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Stop each process read, through a hold, once its identity is confirmed (see the header). */
+export async function stopConfirmed(
+  read: readonly ReadProcess[],
+  deps: StopDeps,
+): Promise<StopResult> {
+  const result: StopResult = { stopped: [], notStopped: [] };
+  const held: Array<{ proc: ReadProcess; hold: ProcessHold }> = [];
+  for (const proc of read) {
+    try {
+      held.push({ proc, hold: await deps.hold(proc.pid) });
+    } catch (err) {
+      result.notStopped.push({ pid: proc.pid, why: `no hold on it: ${messageOf(err)}` });
+    }
+  }
+  try {
+    let now: Map<number, string>;
+    try {
+      now = held.length === 0 ? new Map() : await deps.reread(held.map((h) => h.proc.pid));
+    } catch (err) {
+      for (const { proc } of held)
+        result.notStopped.push({ pid: proc.pid, why: `not read again: ${messageOf(err)}` });
+      return result;
+    }
+    for (const { proc, hold } of held) {
+      try {
+        if (!hold.alive()) continue; // gone on its own: nothing to stop
+        const identity = now.get(proc.pid);
+        if (identity !== proc.identity) {
+          result.notStopped.push({
+            pid: proc.pid,
+            why:
+              identity === undefined
+                ? 'not found when read again'
+                : `it now names another process (${identity}, read as ${proc.identity})`,
+          });
+          continue;
+        }
+        hold.kill('SIGKILL');
+        result.stopped.push(proc.pid);
+      } catch (err) {
+        result.notStopped.push({ pid: proc.pid, why: messageOf(err) });
+      }
+    }
+    return result;
+  } finally {
+    for (const { hold } of held) {
+      try {
+        hold.release();
+      } catch {
+        // A release that fails leaves a handle open until this process ends;
+        // it stops nothing and names nothing, so it does not change the result.
+      }
+    }
+  }
 }
