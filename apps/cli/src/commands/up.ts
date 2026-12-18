@@ -1,6 +1,7 @@
 // up.ts — start everything: postgres, migrations, seed, runner, web, then open browser
 
 import chalk from 'chalk';
+import { stopForeground } from '../lib/foreground-stop.ts';
 import ora from 'ora';
 import open from 'open';
 import { randomBytes } from 'crypto';
@@ -73,7 +74,6 @@ import {
   isPidAlive,
   waitForPidDead,
   type SpawnResult,
-  type ProcessRecord,
 } from '../lib/processes.ts';
 import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
 import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
@@ -831,41 +831,21 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // itself killed must still have said why it started (issue #111, point 3).
     logLauncherEvent('shutdown', `cause=${cause}`);
     console.log('\n' + chalk.yellow('  Stopping Nodal-Agents…'));
-    // Read the tree BEFORE killing: clearPids() wipes it at the end, and on
-    // Ctrl+C the live parent/child links are already collapsing (see
-    // recordServiceTree for the full account).
-    // An unreadable record must not stop the teardown halfway (the database
-    // would stay up): it is said, and what this process holds is still stopped.
-    let recorded: ProcessRecord[] = [];
-    try {
-      recorded = readPids()?.children ?? [];
-    } catch (err) {
-      console.error(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
-    }
-    await Promise.allSettled(
-      [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
+    process.exit(
+      await stopForeground({
+        readRecorded: () => readPids()?.children ?? [],
+        stopHeld: async () => {
+          await Promise.allSettled(
+            [running.runner, running.web]
+              .filter((c): c is SpawnResult => c !== null)
+              .map(killSilent),
+          );
+        },
+        sweep: (recorded) => sweepRecordedChildren(recorded),
+        stopDatabase: () => pg.stop(),
+        clearRecord: clearPids,
+      }),
     );
-    // Whatever the tree walk could no longer reach — in dev that is the Next
-    // server behind the `next dev` launcher, which outlives its own parent.
-    const swept = await sweepRecordedChildren(recorded);
-    if (swept.length > 0) {
-      console.log(chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`));
-    }
-    // Graceful, always: pg.stop() runs `pg_ctl stop -m fast`, which releases the
-    // Win32 shared-memory section. A hard kill here would leak it.
-    await pg.stop();
-    // The record is derived (kind `derived`): an unusable one is replaced here.
-    // A record that cannot be written is said, and the exit code says it too:
-    // everything is stopped, but the next `up` or `down` will read the old one.
-    try {
-      clearPids();
-    } catch (err) {
-      console.error(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
-      console.log(chalk.yellow('  Stopped, but the record of the processes was not cleared.'));
-      process.exit(1);
-    }
-    console.log(chalk.green('  Stopped. Goodbye!'));
-    process.exit(0);
   };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
