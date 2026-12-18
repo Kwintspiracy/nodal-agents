@@ -185,6 +185,12 @@ describe('scanForFsWritesOutsideGuard (file tools write only through the .git gu
       'write-stream.ts': "import { createWriteStream } from 'node:fs';\n",
       'reexport-star.ts': "export * from 'node:fs/promises';\n",
       'reexport-named.ts': "export { writeFile as save } from 'fs/promises';\n",
+      // The whole module under another name, without an import (Codex, #1252
+      // pass 2): a default re-export, and the built-in obtained at runtime.
+      'reexport-default.ts': "export { default as fs } from 'node:fs';\n",
+      'builtin-module.ts':
+        "const fs = process.getBuiltinModule('fs');\nawait fs.promises.writeFile(p, d);\n",
+      'builtin-module-computed.ts': 'const m = process.getBuiltinModule(name);\n',
       // What reads only: never reported.
       'reader.ts':
         "import { readFile, readlink, realpath, stat, lstat, opendir } from 'node:fs/promises';\n" +
@@ -209,6 +215,8 @@ describe('scanForFsWritesOutsideGuard (file tools write only through the .git gu
     const v = scanForFsWritesOutsideGuard({ srcDir: tree, skipFiles: ['guarded-fs.ts'] });
     expect(names(v)).toEqual([
       'aliased.ts',
+      'builtin-module-computed.ts',
+      'builtin-module.ts',
       'default.ts',
       'dynamic.ts',
       'multiline.ts',
@@ -218,6 +226,7 @@ describe('scanForFsWritesOutsideGuard (file tools write only through the .git gu
       'open-read-flag.ts',
       'open-sync.ts',
       'promises-member.ts',
+      'reexport-default.ts',
       'reexport-named.ts',
       'reexport-star.ts',
       'required.ts',

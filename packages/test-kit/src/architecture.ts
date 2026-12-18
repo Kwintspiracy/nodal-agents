@@ -502,12 +502,18 @@ export const GIT_SPAWN_RULES: ReadonlyArray<{ readonly rule: string; readonly pa
  *     a `require('fs')` or an `import('fs')`: through them any writer is
  *     reachable without being named in the import;
  *   - a RE-EXPORT of `fs` (`export * from 'fs'`, `export { writeFile } from
- *     'fs'`): the writer would then be imported from a module of the package,
- *     out of this rule's sight.
+ *     'fs'`, `export { default as fs } from 'fs'`): the writer would then be
+ *     imported from a module of the package, out of this rule's sight;
+ *   - any use of `getBuiltinModule` (`process.getBuiltinModule('fs')` hands
+ *     over the whole module without an import), whatever its argument.
  *
- * What it CANNOT see, said here so no one reads more into a green test: a
- * third-party library that writes a path it is handed (the writer then never
- * imports `fs` itself), a native addon, a child process. In `packages/tools`
+ * What it CANNOT see, said as a category so no one reads more into a green
+ * test: the scanner reads the TEXT of the package's import, `require`,
+ * `import()` and re-export statements, and `getBuiltinModule`. Anything that
+ * obtains `fs`, or a write, some other way at run time is out of its sight.
+ * Known examples: a `require` obtained under another name (`createRequire`),
+ * a module name computed at run time, a third-party library that writes a
+ * path it is handed, a native addon, a child process. In `packages/tools`
  * none of the writers hands a path to write to anything else today (the PDF,
  * the speech and the Office files are rendered to bytes, then written through
  * the guarded module), and the resolution layer (`resolveWritePath`) judges
@@ -562,9 +568,13 @@ export const FS_WRITE_RULES: ReadonlyArray<{ readonly rule: string; readonly pat
   {
     rule: 'fs-reexport-outside-guard',
     pattern: new RegExp(
-      String.raw`export\s+(?!type\b)(?:\*(?:\s+as\s+\w+)?|\{[^}]*\b(?:${FS_WRITERS.join('|')})(?:Sync)?\b[^}]*\})\s*from\s*${FS_MODULE}`,
+      String.raw`export\s+(?!type\b)(?:\*(?:\s+as\s+\w+)?|\{[^}]*\b(?:default|${FS_WRITERS.join('|')})(?:Sync)?\b[^}]*\})\s*from\s*${FS_MODULE}`,
       'g',
     ),
+  },
+  {
+    rule: 'fs-builtin-module-outside-guard',
+    pattern: /\bgetBuiltinModule\b/g,
   },
 ];
 
