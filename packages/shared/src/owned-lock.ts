@@ -126,14 +126,14 @@ function validPid(pid: number): boolean {
  * cannot give it now (another platform, no permission, a process that ended).
  * Null is never a match nor a mismatch for the caller.
  */
-export function birthMarkSync(pid: number, timeoutMs: number = PROBE_TIMEOUT_MS): string | null {
+export function birthMarkSync(pid: number): string | null {
   if (!validPid(pid)) return null;
   try {
     if (process.platform === 'linux') return linuxBirthMark(pid, readFileSync);
     if (process.platform === 'win32') {
       const out = execFileSync('powershell', windowsBirthArgs(pid), {
         encoding: 'utf8',
-        timeout: timeoutMs,
+        timeout: PROBE_TIMEOUT_MS,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
@@ -142,7 +142,7 @@ export function birthMarkSync(pid: number, timeoutMs: number = PROBE_TIMEOUT_MS)
     if (process.platform === 'darwin') {
       const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
         encoding: 'utf8',
-        timeout: timeoutMs,
+        timeout: PROBE_TIMEOUT_MS,
         env: DARWIN_ENV(),
         stdio: ['ignore', 'pipe', 'ignore'],
       });
@@ -155,10 +155,7 @@ export function birthMarkSync(pid: number, timeoutMs: number = PROBE_TIMEOUT_MS)
 }
 
 /** The birth mark of `pid`, read without blocking; same values as `birthMarkSync`. */
-export function birthMark(
-  pid: number,
-  timeoutMs: number = PROBE_TIMEOUT_MS,
-): Promise<string | null> {
+export function birthMark(pid: number): Promise<string | null> {
   if (!validPid(pid)) return Promise.resolve(null);
   if (process.platform === 'linux') return Promise.resolve(linuxBirthMark(pid, readFileSync));
   const run = (file: string, args: string[], env?: NodeJS.ProcessEnv) =>
@@ -166,7 +163,7 @@ export function birthMark(
       execFile(
         file,
         args,
-        { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env },
+        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, windowsHide: true, env },
         (err, stdout) => resolve(err ? null : stdout),
       );
     });
@@ -323,8 +320,8 @@ export function readLockHolder(path: string): LockHolder | null {
 export interface SyncLockProbes {
   /** False only when the OS says no process has this pid. */
   isRunning(pid: number): boolean;
-  /** Another process's mark, or null; the reading gives up after `timeoutMs`. */
-  birthMark(pid: number, timeoutMs: number): string | null;
+  /** Another process's mark, or null (a reading gives up after PROBE_TIMEOUT_MS). */
+  birthMark(pid: number): string | null;
   /** This process's mark (kept once read), or null. */
   ownBirth(): string | null;
 }
@@ -332,7 +329,7 @@ export interface SyncLockProbes {
 /** The same questions, asynchronous form. */
 export interface LockProbes {
   isRunning(pid: number): boolean;
-  birthMark(pid: number, timeoutMs: number): Promise<string | null>;
+  birthMark(pid: number): Promise<string | null>;
   ownBirth(): Promise<string | null>;
 }
 
@@ -365,20 +362,17 @@ export interface OwnedLockOptions {
    * fails at once. Never applies to an unconfirmed or unreadable lock.
    *
    * THE BOUND OF A TAKE, written here and nowhere else. A take lasts at most:
-   *   1. the reading of this process's own mark, before the wait's clock
-   *      starts: at most PROBE_TIMEOUT_MS, once per process (it is kept);
-   *   2. in its first attempt, one reading per lock file it meets held by a
-   *      running process: the lock's holder, then, when a taker ended while
-   *      holding it, the holder of a takeover lock, and so on; each at most
-   *      PROBE_TIMEOUT_MS. A holder already read in this take is not read
-   *      again;
-   *   3. then `waitMs`: no try starts after it, and a reading during a later
-   *      try is given only what remains (a reading it cuts is LOCK_HELD,
-   *      "not confirmed before the wait ended").
-   * So with no wait and one live holder met: up to PROBE_TIMEOUT_MS for its
-   * mark, plus PROBE_TIMEOUT_MS for this process's own the first time. The
-   * first attempt gives each reading its whole bound, else a take with no
-   * wait could never confirm nor take over a holder.
+   *   1. the reading of this process's own mark (once per process: it is
+   *      kept);
+   *   2. one reading per holder it meets: a lock file held by a running
+   *      process, the lock's own or, when a taker ended while holding it, a
+   *      takeover lock's. A holder whose mark was read in this take is not
+   *      read again (the marks read are kept by the lock's nonce);
+   *   3. `waitMs`, while a live holder has the lock, then one last try, which
+   *      may start as the wait ends.
+   * Each reading is bounded by PROBE_TIMEOUT_MS. So with no wait and one live
+   * holder met: up to PROBE_TIMEOUT_MS for its mark, plus PROBE_TIMEOUT_MS for
+   * this process's own the first time.
    */
   waitMs?: number;
   /** Interval between two tries while waiting, in ms (default 20). */
@@ -403,9 +397,7 @@ export interface OwnedLock {
 
 type Need = { kind: 'birth'; pid: number } | { kind: 'takeoverHeld'; holder: LockHolder };
 
-/** A mark reading the take's wait cut short: not an answer about the holder. */
-const CUT: unique symbol = Symbol('cut');
-type Answer = string | null | undefined | typeof CUT;
+type Answer = string | null | undefined;
 
 /**
  * The marks read during ONE take (across the tries of its wait), by the
@@ -450,18 +442,7 @@ function* attempt(
       if (known !== undefined) {
         birth = known;
       } else {
-        const answer = yield { kind: 'birth', pid: holder.pid };
-        if (answer === CUT) {
-          throw new OwnedLockError(
-            'LOCK_HELD',
-            path,
-            `${path} is held by ${holder.purpose} (pid ${holder.pid}, since ${holder.since}), ` +
-              'which was running when its creation was asked for; that reading did not ' +
-              'finish before the wait ended.',
-            holder,
-          );
-        }
-        birth = answer ?? null;
+        birth = (yield { kind: 'birth', pid: holder.pid }) ?? null;
         if (birth !== null) marks.set(holder.nonce, birth);
       }
       // The verdict is given on what is true AFTER the reading, which takes
@@ -559,15 +540,9 @@ export function takeOwnedLockSync(
   const me = newHolder(opts.purpose, probes.ownBirth());
   const deadline = Date.now() + (opts.waitMs ?? 0);
   const marks: MarksRead = new Map();
-  for (let first = true; ; first = false) {
-    const readMs = readBudget(first, deadline);
+  for (;;) {
     try {
-      const tookOver = runSync(
-        attempt(path, me, probes.isRunning, marks),
-        probes,
-        opts.hooks,
-        readMs,
-      );
+      const tookOver = runSync(attempt(path, me, probes.isRunning, marks), probes, opts.hooks);
       return held(path, me, tookOver);
     } catch (err) {
       if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
@@ -585,14 +560,12 @@ export async function takeOwnedLock(
   const me = newHolder(opts.purpose, await probes.ownBirth());
   const deadline = Date.now() + (opts.waitMs ?? 0);
   const marks: MarksRead = new Map();
-  for (let first = true; ; first = false) {
-    const readMs = readBudget(first, deadline);
+  for (;;) {
     try {
       const tookOver = await runAsync(
         attempt(path, me, probes.isRunning, marks),
         probes,
         opts.hooks,
-        readMs,
       );
       return held(path, me, tookOver);
     } catch (err) {
@@ -604,32 +577,18 @@ export async function takeOwnedLock(
   }
 }
 
-/** How long the next mark reading of a try may take (see `waitMs`, THE BOUND OF A TAKE). */
-function readBudget(first: boolean, deadline: number): () => number {
-  return () => (first ? PROBE_TIMEOUT_MS : Math.min(PROBE_TIMEOUT_MS, deadline - Date.now()));
-}
-
-/** A reading given `ms` that answered nothing in that time was cut by the wait. */
-function cutOrMark(mark: string | null, ms: number, startedAt: number): Answer {
-  return mark === null && ms < PROBE_TIMEOUT_MS && Date.now() - startedAt >= ms ? CUT : mark;
-}
-
 function runSync(
   steps: Generator<Need, LockHolder | null, Answer>,
   probes: SyncLockProbes,
   hooks: LockHooks<void> | undefined,
-  readMs: () => number,
 ): LockHolder | null {
   let next = steps.next();
   while (!next.done) {
     const need = next.value;
     let answer: Answer;
     try {
-      if (need.kind === 'birth') {
-        const ms = readMs();
-        const startedAt = Date.now();
-        answer = ms <= 0 ? CUT : cutOrMark(probes.birthMark(need.pid, ms), ms, startedAt);
-      } else hooks?.takeoverHeld?.(need.holder);
+      if (need.kind === 'birth') answer = probes.birthMark(need.pid);
+      else hooks?.takeoverHeld?.(need.holder);
     } catch (err) {
       next = steps.throw(err);
       continue;
@@ -643,18 +602,14 @@ async function runAsync(
   steps: Generator<Need, LockHolder | null, Answer>,
   probes: LockProbes,
   hooks: LockHooks<void | Promise<void>> | undefined,
-  readMs: () => number,
 ): Promise<LockHolder | null> {
   let next = steps.next();
   while (!next.done) {
     const need = next.value;
     let answer: Answer;
     try {
-      if (need.kind === 'birth') {
-        const ms = readMs();
-        const startedAt = Date.now();
-        answer = ms <= 0 ? CUT : cutOrMark(await probes.birthMark(need.pid, ms), ms, startedAt);
-      } else await hooks?.takeoverHeld?.(need.holder);
+      if (need.kind === 'birth') answer = await probes.birthMark(need.pid);
+      else await hooks?.takeoverHeld?.(need.holder);
     } catch (err) {
       next = steps.throw(err);
       continue;

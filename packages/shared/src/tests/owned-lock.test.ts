@@ -72,14 +72,14 @@ interface Form {
     opts?: Partial<OwnedLockOptions> & {
       onTakeover?: (dead: LockHolder) => void | Promise<void>;
       /** Reads a mark in place of `others`, given the time the take allows it. */
-      readMark?: (pid: number, timeoutMs: number | undefined) => string | null;
+      readMark?: (pid: number) => string | null;
     },
   ): Promise<OwnedLock>;
 }
 
 const isRunning = (others: Others) => (pid: number) =>
   pid === process.pid ? true : (others[pid]?.running ?? false);
-const markOf = (others: Others) => (pid: number, _ms?: number) =>
+const markOf = (others: Others) => (pid: number) =>
   pid === process.pid ? MY_BIRTH : (others[pid]?.birth ?? null);
 
 const forms: Form[] = [
@@ -91,7 +91,7 @@ const forms: Form[] = [
         ...opts,
         probes: {
           isRunning: isRunning(others),
-          birthMark: (pid, ms) => (opts.readMark ?? markOf(others))(pid, ms),
+          birthMark: (pid) => (opts.readMark ?? markOf(others))(pid),
           ownBirth: () => MY_BIRTH,
         },
         hooks: { takeoverHeld: (dead) => void opts.onTakeover?.(dead) },
@@ -105,7 +105,7 @@ const forms: Form[] = [
         ...opts,
         probes: {
           isRunning: isRunning(others),
-          birthMark: async (pid, ms) => (opts.readMark ?? markOf(others))(pid, ms),
+          birthMark: async (pid) => (opts.readMark ?? markOf(others))(pid),
           ownBirth: async () => MY_BIRTH,
         },
         hooks: { takeoverHeld: (dead) => opts.onTakeover?.(dead) },
@@ -431,36 +431,61 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
 
   // `waitMs` bounds the take: a mark read during the wait is given what
   // remains of it, and a reading that time cuts is not an unknown holder.
-  it('a mark read while waiting gets only what remains of the wait: cut, it is LOCK_HELD, never LOCK_UNCONFIRMED', async () => {
+  // Every reading of a mark gets its whole bound, during the wait as before
+  // it: what it answers is the answer, never read from the clock.
+  it('a new holder met late in the wait, whose mark cannot be read: LOCK_UNCONFIRMED, with what to do', async () => {
     const first = holder();
     const second = holder({ pid: 434343, birth: 'test:second', nonce: 'd'.repeat(32) });
     const path = plant(newDir(), first);
     let asked = 0;
     const others: Others = {
       get [first.pid]() {
-        // Asked once before its mark is read, once after: then the first
-        // holder releases and a second one takes the lock.
-        if (++asked === 2) writeFileSync(path, JSON.stringify(second));
+        // Three questions in the first attempt (is it running, its mark, is it
+        // still running): at the last one, the first holder releases and a
+        // second one takes the lock, met by the next try, in the wait.
+        if (++asked === 3) writeFileSync(path, JSON.stringify(second));
         return { running: true, birth: first.birth };
       },
-      [second.pid]: { running: true, birth: second.birth },
+      [second.pid]: { running: true, birth: null },
     };
-    // The second holder's mark takes 300 ms to read (a slow PowerShell),
-    // unless the take gives the reading less, which then answers nothing.
-    const readMark = (pid: number, ms: number | undefined): string | null => {
-      if (pid === first.pid) return first.birth; // read without asking `others`
-      const takes = 300;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(takes, ms ?? takes));
-      return null; // whether cut or not, the slow reading answers nothing
+    // The second holder's mark takes 150 ms to answer that it cannot be read
+    // (a slow PowerShell), longer than the whole wait: a late answer is still
+    // the answer.
+    const readMark = (pid: number): string | null => {
+      if (pid === second.pid) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+      return markOf(others)(pid);
     };
-    const err = await refusal(form.take(path, others, { waitMs: 150, readMark }));
-    expect(err.code).toBe('LOCK_HELD');
-    expect(err.message).toContain(
-      `held by a test holder (pid ${second.pid}, since ${second.since}), which was running ` +
-        'when its creation was asked for; that reading did not finish before the wait ended.',
-    );
-    expect(err.message).toContain('It was still held after 150 ms.');
+    const err = await refusal(form.take(path, others, { waitMs: 100, readMark }));
+    expect(err.code).toBe('LOCK_UNCONFIRMED');
+    expect(asked).toBe(3);
+    expect(err.message).toContain(`${path} is held by a test holder (since ${second.since}):`);
+    expect(err.message).toContain('If no such process is running, delete that file.');
     expect(readLockHolder(path)?.nonce).toBe(second.nonce);
+  });
+
+  // After the wait, one last try: a lock released during the last pause is
+  // taken. The pause is longer than the wait, so that try starts as the wait
+  // ends. The one timing this test assumes: one attempt with these probes
+  // takes less than the 1 s wait.
+  it('the last try, as the wait ends, takes a lock released during the wait', async () => {
+    const h = holder();
+    const path = plant(newDir(), h);
+    let asked = 0;
+    const others: Others = {
+      get [h.pid]() {
+        // Its last question in the first attempt (is it still running, after
+        // its mark is read and the file read again): the holder releases.
+        if (++asked === 3) rmSync(path);
+        return { running: true, birth: h.birth };
+      },
+    };
+    const started = Date.now();
+    const lock = await form.take(path, others, { waitMs: 1_000, pollMs: 60_000 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+    expect(lock.tookOver).toBeNull();
+    expect(readLockHolder(path)?.nonce).toBe(lock.holder.nonce);
+    expect(asked).toBe(3);
+    lock.release();
   });
 
   it('a holder’s mark is read once per take: a mark that changes during the wait makes it wait, never take over', async () => {
