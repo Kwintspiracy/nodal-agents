@@ -16,7 +16,9 @@ import {
   type PidFile,
   type ProcessRecord,
 } from '../lib/processes.ts';
-import { PG_DATA_DIR } from '../lib/config.ts';
+import { PG_DATA_DIR, readConfig } from '../lib/config.ts';
+import { isPortBindable, pidListeningOnPort } from '../lib/ports.ts';
+import { StateFileError } from '@nodal-agents/shared/state-files';
 import type { ClaimVerdict } from '../lib/orphans.ts';
 import {
   readPostmasterPid,
@@ -208,8 +210,23 @@ export async function stopWithinBudget(
  */
 export type PostgresOutcome = 'stopped' | 'none' | 'alive' | 'foreign' | 'unconfirmed' | 'no-pid';
 
-/** Why a service is still there after `down`: one vocabulary for the summary and for `reset`. */
-export type UnstoppedReason = 'running' | 'unidentified' | 'foreign' | 'unconfirmed' | 'no-pid';
+/**
+ * Why a service is still there after `down`: one vocabulary for the summary,
+ * for `reset` and for `update`.
+ *
+ * `unrecorded`: the record of the processes could not be read, so nothing
+ * identifies the service's pid, and its port is held (or, when the config
+ * cannot be read either, nothing says which port to look at). It may be this
+ * install's runner or web, still running: it is named, never counted as
+ * stopped.
+ */
+export type UnstoppedReason =
+  | 'running'
+  | 'unidentified'
+  | 'foreign'
+  | 'unconfirmed'
+  | 'no-pid'
+  | 'unrecorded';
 
 export interface UnstoppedService {
   service: 'runner' | 'web' | 'postgres';
@@ -231,6 +248,8 @@ export function describeUnstopped(u: UnstoppedService): string {
       return `${who}: could not be confirmed as this install's postmaster; not signalled`;
     case 'no-pid':
       return `${who}: postmaster.pid names no readable pid (or another data dir); nothing to signal`;
+    case 'unrecorded':
+      return `${who}: the record of the processes is unusable and its port is held (or unknown); nothing identifies it, so it was not signalled`;
   }
 }
 
@@ -452,6 +471,32 @@ export async function stopPostgresGracefully(ctx: KillContext): Promise<Postgres
 }
 
 /**
+ * Runner and web, when the record that identifies them could not be read: each
+ * one whose configured port is held is named (`unrecorded`), with the pid
+ * listening there when the platform can say it. Nothing is signalled: a port
+ * holder is not proven to be ours. When the config cannot be read either,
+ * nothing says which ports to look at, and both are named.
+ */
+async function unrecordedServices(): Promise<UnstoppedService[]> {
+  let ports: { runner: number; web: number } | null = null;
+  try {
+    ports = readConfig()?.ports ?? null;
+  } catch (err) {
+    console.log(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
+  }
+  const out: UnstoppedService[] = [];
+  for (const service of ['runner', 'web'] as const) {
+    if (ports === null) {
+      out.push({ service, pid: null, reason: 'unrecorded' });
+      continue;
+    }
+    if (await isPortBindable(ports[service])) continue;
+    out.push({ service, pid: await pidListeningOnPort(ports[service]), reason: 'unrecorded' });
+  }
+  return out;
+}
+
+/**
  * What `runDown` leaves behind: the services that are still there because they
  * were refused or would not die, each with its REASON. Empty means everything
  * is stopped.
@@ -470,7 +515,27 @@ export interface DownResult {
  * stopped, and the caller gets it back so the process can exit non-zero.
  */
 export async function runDown(): Promise<DownResult> {
-  const pids = readPids();
+  // The record is what identifies runner and web; it is not what makes the
+  // stop possible. An unusable record is SAID (its reader's error names the
+  // file and what is wrong), and the stop goes on with what the probes below
+  // prove: the process table, the ownership of this folder's database, and
+  // which ports are held. Its end replaces the record, a derived file
+  // (`PROCESSES_FILE_SPEC`, kind `derived`).
+  let pids: PidFile | null = null;
+  let recordUnusable = false;
+  try {
+    pids = readPids();
+  } catch (err) {
+    if (!(err instanceof StateFileError)) throw err;
+    recordUnusable = true;
+    console.log(chalk.red(`  ${err.message.replace(/\n/g, '\n  ')}`));
+    console.log(
+      chalk.yellow(
+        '  Going on without it: the database of this folder is identified without the record; ' +
+          'a runner or web still holding its port is named below, not signalled.',
+      ),
+    );
+  }
 
   // ONE reading of the process table and ONE of postgres ownership, shared by
   // every decision below — the kills included (#1046). Two readings would let a
@@ -509,6 +574,7 @@ export async function runDown(): Promise<DownResult> {
       });
     }
   }
+  if (recordUnusable) unstopped.push(...(await unrecordedServices()));
 
   // The tree recorded at startup, when every parent/child link still existed.
   // `down` usually reaches everything through killPidTree, but not always: a
@@ -539,7 +605,8 @@ export async function runDown(): Promise<DownResult> {
       chalk.red(
         `\n  NOT everything was stopped:\n` +
           unstopped.map((u) => `    - ${describeUnstopped(u)}`).join('\n') +
-          '\n  See above for what to do. The pids of runner and web stay on record.',
+          '\n  See above for what to do.' +
+          (recordUnusable ? '' : ' The pids of runner and web stay on record.'),
       ),
     );
     return { unstopped };

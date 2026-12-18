@@ -44,11 +44,14 @@ const COUNTER: StateFileSpec<{ n: number }> = {
     }
     return v as { n: number };
   },
-  keepsLastGood: true,
+  kind: 'keeps-last-good',
   recovery: 'Recover it the test way.',
 };
 
-const NO_COPY: StateFileSpec<{ n: number }> = { ...COUNTER, keepsLastGood: false };
+const NO_COPY: StateFileSpec<{ n: number }> = { ...COUNTER, kind: 'single-copy' };
+
+/** A record of what can be found again by looking (`kind: 'derived'`). */
+const DERIVED: StateFileSpec<{ n: number }> = { ...COUNTER, kind: 'derived' };
 
 let root: string;
 let dir: string;
@@ -159,6 +162,28 @@ describe('replaceStateFile @cap:installer-et-demarrer/moteur', () => {
     expect(err.code).toBe('STATE_FILE_INVALID');
     expect(readFileSync(file).equals(broken)).toBe(true);
     expect(existsSync(lastGoodCopyPath(file))).toBe(false);
+  });
+
+  it('a DERIVED file that is unusable is still refused by its reader, and replaced by a writer, with no copy', () => {
+    const file = join(dir, 'state.json');
+    const broken = Buffer.from('{"n": 1,,}');
+    writeFileSync(file, broken);
+    expect(catchError(() => readStateFile(file, DERIVED)).code).toBe('STATE_FILE_INVALID');
+    replaceStateFile(file, '{"n":2}', DERIVED);
+    expect(readFileSync(file, 'utf-8')).toBe('{"n":2}');
+    expect(existsSync(lastGoodCopyPath(file))).toBe(false);
+  });
+
+  it('the files that are not derived keep refusing to write over an unusable file', () => {
+    for (const spec of [COUNTER, NO_COPY]) {
+      const file = join(dir, `${spec.kind}.json`);
+      const broken = Buffer.from('{"n": 1,,}');
+      writeFileSync(file, broken);
+      expect(catchError(() => replaceStateFile(file, '{"n":2}', spec)).code).toBe(
+        'STATE_FILE_INVALID',
+      );
+      expect(readFileSync(file).equals(broken)).toBe(true);
+    }
   });
 
   it('leaves no temporary file behind', () => {

@@ -113,12 +113,23 @@ export interface StateFileSpec<T> {
    */
   readonly parse: (text: string) => T;
   /**
-   * Keep the previous version as `<file>.last-good` on every replace. False
-   * only for a file whose content describes the PRESENT (which processes run
-   * now): an old copy of it names processes that no longer exist, and putting
-   * it back would be worse than having none.
+   * What the file is to the install, which decides two things: whether the
+   * previous version is kept, and whether an UNUSABLE file may be written over.
+   *
+   *   - `keeps-last-good`: the only copy of settings a person chose or that
+   *     open the data (`config.json`). The previous version is kept as
+   *     `<file>.last-good` on every replace; an unusable file is never
+   *     written over.
+   *   - `single-copy`: created once and never replaced (`secrets.key`). No
+   *     last good copy; an unusable file is never written over.
+   *   - `derived`: a record of what can be found again by looking
+   *     (`pids/processes.json`: which processes run NOW). No last good copy,
+   *     since an old one names processes that are gone; and an unusable file
+   *     MAY be replaced, by a writer that has looked: what it lost is found
+   *     again by the probes, and keeping it would only block the next writer.
+   *     The reader still refuses it: whoever reads it is told, and decides.
    */
-  readonly keepsLastGood: boolean;
+  readonly kind: 'keeps-last-good' | 'single-copy' | 'derived';
   /** What to do when the file is unusable and no last good copy exists. */
   readonly recovery: string;
 }
@@ -168,7 +179,7 @@ function fileExists(path: string): boolean {
 
 /** How to get back to a working file, for the messages below. */
 function recoveryAdvice(path: string, spec: StateFileSpec<unknown>): string {
-  if (spec.keepsLastGood && fileExists(lastGoodCopyPath(path))) {
+  if (spec.kind === 'keeps-last-good' && fileExists(lastGoodCopyPath(path))) {
     return (
       `The version before the last change is kept at ${lastGoodCopyPath(path)}. ` +
       `Check it, then copy it over ${path} and run the command again.`
@@ -522,7 +533,7 @@ function lastGoodStale(path: string, err: unknown): StateFileError {
  * `text` is parsed with the file's own reader first: a value its reader would
  * refuse is never written. When the file already exists it must itself be
  * readable and valid; an unusable file is NEVER written over, the error says
- * so.
+ * so, unless the spec declares the file `derived` (see `StateFileSpec.kind`).
  *
  * THE ORDER, when the spec keeps a last good copy: the target first, then the
  * copy. A failure on the target therefore changes nothing, the copy included,
@@ -551,13 +562,20 @@ export function replaceStateFile<T>(
         `Nothing was changed: the file on disk is the one that was there before.`,
     );
   }
-  const current = readBytes(path, spec);
-  if (current !== null) {
-    try {
-      spec.parse(current);
-    } catch (err) {
-      throw unusableError('STATE_FILE_INVALID', path, spec, reasonOf(err));
+  let current: string | null;
+  try {
+    current = readBytes(path, spec);
+    if (current !== null) {
+      try {
+        spec.parse(current);
+      } catch (err) {
+        throw unusableError('STATE_FILE_INVALID', path, spec, reasonOf(err));
+      }
     }
+  } catch (err) {
+    // Only a DERIVED file may be written over when unusable (see `kind`).
+    if (spec.kind !== 'derived' || !(err instanceof StateFileError)) throw err;
+    current = null;
   }
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -567,7 +585,7 @@ export function replaceStateFile<T>(
     throw writeFailed(path, err);
   }
   let copyFailure: { readonly err: unknown } | null = null;
-  if (current !== null && spec.keepsLastGood) {
+  if (current !== null && spec.kind === 'keeps-last-good') {
     try {
       seams.beforeLastGood?.();
       replaceAtomically(lastGoodCopyPath(path), current, {});

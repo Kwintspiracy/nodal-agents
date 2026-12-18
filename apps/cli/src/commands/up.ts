@@ -858,7 +858,16 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // Graceful, always: pg.stop() runs `pg_ctl stop -m fast`, which releases the
     // Win32 shared-memory section. A hard kill here would leak it.
     await pg.stop();
-    clearPids();
+    // The record is derived (kind `derived`): an unusable one is replaced here.
+    // A record that cannot be written is said, and the exit code says it too:
+    // everything is stopped, but the next `up` or `down` will read the old one.
+    try {
+      clearPids();
+    } catch (err) {
+      console.error(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
+      console.log(chalk.yellow('  Stopped, but the record of the processes was not cleared.'));
+      process.exit(1);
+    }
     console.log(chalk.green('  Stopped. Goodbye!'));
     process.exit(0);
   };

@@ -3,8 +3,9 @@
 // Sequence:
 //  1. Read installed version + fetch latest from npm.
 //  2. If already on latest → print notice, return.
-//  3. Otherwise: runDown() (best-effort), npm install -g nodal-agents@latest,
-//     then optionally restart with a detached `nodal-agents up`.
+//  3. Otherwise: runDown(); if it did not stop everything, stop here, before
+//     installing; else npm install -g nodal-agents@latest, then optionally
+//     restart with a detached `nodal-agents up`.
 //
 // FAIL LOUD invariant: permission errors and npm-not-found are reported with
 // actionable messages and the process exits non-zero. No silent fallbacks.
@@ -12,7 +13,7 @@
 import chalk from 'chalk';
 import { execa } from 'execa';
 import { getInstalledVersion, getLatestVersion } from '../lib/version.ts';
-import { runDown } from './down.ts';
+import { runDown, describeUnstopped, type UnstoppedService } from './down.ts';
 
 export interface UpdateOptions {
   /**
@@ -59,11 +60,32 @@ export async function runUpdate(opts: UpdateOptions = {}): Promise<void> {
   // ── 4. Stop services (best-effort — important on Windows to release handles
   //       before npm rewrites the global package, see plan 4.1 note on EPERM) ─
 
+  // The install goes ONLY over a stopped stack. Whatever `down` could not stop
+  // (it says what, and why, above) still holds the files npm is about to
+  // rewrite: the update stops here, before anything is installed.
   console.log(chalk.gray('  Stopping services…'));
+  let unstopped: UnstoppedService[];
   try {
-    await runDown();
-  } catch {
-    // best-effort — keep going even if some process refused to stop
+    ({ unstopped } = await runDown());
+  } catch (err) {
+    console.error(
+      chalk.red(
+        `\n  ✗ The services could not be stopped: ${err instanceof Error ? err.message : String(err)}\n` +
+          '  Nothing was installed. Stop them, then run `nodal-agents update` again.',
+      ),
+    );
+    process.exit(1);
+  }
+  if (unstopped.length > 0) {
+    console.error(
+      chalk.red(
+        `\n  ✗ Not everything was stopped:\n` +
+          unstopped.map((u) => `    - ${describeUnstopped(u)}`).join('\n') +
+          '\n  Nothing was installed. Deal with them as `down` said above, then run ' +
+          '`nodal-agents update` again.',
+      ),
+    );
+    process.exit(1);
   }
 
   // ── 5. Install ─────────────────────────────────────────────────────────────

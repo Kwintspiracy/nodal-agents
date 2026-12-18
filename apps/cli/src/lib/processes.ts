@@ -1299,9 +1299,11 @@ const PidFileSchema = z
   .loose();
 
 /**
- * `pids/processes.json`, as `state-files.ts` reads and writes it. No last good
- * copy: the file describes what runs NOW, and an older version of it names
- * processes that are gone (a recycled pid could then be stopped for nothing).
+ * `pids/processes.json`, as `state-files.ts` reads and writes it. A DERIVED
+ * file (`kind: 'derived'`): it describes what runs NOW, so it keeps no last
+ * good copy (an older version names processes that are gone, and a recycled
+ * pid could then be stopped for nothing), and when it is unusable the end of
+ * a `down`, which has looked for itself, replaces it.
  */
 const PROCESSES_FILE_SPEC: StateFileSpec<PidFile> = {
   label: 'The record of the processes Nodal-Agents started',
@@ -1318,10 +1320,11 @@ const PROCESSES_FILE_SPEC: StateFileSpec<PidFile> = {
     }
     return parsed.data as PidFile;
   },
-  keepsLastGood: false,
+  kind: 'derived',
   recovery:
-    'If no Nodal-Agents process is running, delete this file and run the command again. ' +
-    'If some are, stop them yourself first: this file was the record of which ones they are.',
+    'Run `nodal-agents down`: it stops what it can identify without this record (the ' +
+    'database of this folder) and replaces the record. A runner or web it cannot identify ' +
+    'without it is named, so you can stop it yourself.',
 };
 
 function writePids(pids: PidFile): void {

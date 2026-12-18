@@ -268,18 +268,84 @@ describe('a missing config in a home that holds an install @cap:installer-et-dem
 });
 
 describe('the record of started processes @cap:installer-et-demarrer/moteur', () => {
-  it('an unreadable record is an error that says what to do, never "nothing runs"', async () => {
+  /** A home whose config names ports nothing on this machine holds. */
+  async function homeOnFreePorts(): Promise<{ runner: number; web: number }> {
     await initialisedHome();
+    const { findFreePort } = await import('../lib/ports.ts');
+    const runner = await findFreePort(41_000);
+    const web = await findFreePort(runner + 1);
+    const postgres = await findFreePort(web + 1);
+    const config = onDisk();
+    writeFileSync(configFile, JSON.stringify({ ...config, ports: { runner, web, postgres } }));
+    return { runner, web };
+  }
+
+  function unusableRecord(): string {
     mkdirSync(join(home, 'pids'), { recursive: true });
     const file = join(home, 'pids', 'processes.json');
     writeFileSync(file, '{"runner": 12');
+    return file;
+  }
+
+  async function quietly<T>(fn: () => Promise<T>): Promise<{ value: T; said: string }> {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+      lines.push(a.map(String).join(' '));
+    });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(((c: string) => {
+      lines.push(String(c));
+      return true;
+    }) as never);
+    try {
+      return { value: await fn(), said: lines.join('\n') };
+    } finally {
+      log.mockRestore();
+      err.mockRestore();
+    }
+  }
+
+  it('an unreadable record is an error that says what to do, never "nothing runs"; the writer that clears it replaces it', async () => {
+    await initialisedHome();
+    const file = unusableRecord();
     const { readPids, clearPids } = await import('../lib/processes.ts');
     const err = caught(() => readPids());
     expect(err.code).toBe('STATE_FILE_INVALID');
-    expect(err.message).toContain('delete this file');
-    expect(() => clearPids()).toThrow();
-    expect(readFileSync(file, 'utf-8')).toBe('{"runner": 12');
+    expect(err.message).toContain('nodal-agents down');
+    // A derived file: the end of a stop replaces it, and no copy of it is kept.
+    clearPids();
+    expect(JSON.parse(readFileSync(file, 'utf-8'))).toEqual({});
+    expect(existsSync(`${file}.last-good`)).toBe(false);
   });
+
+  it('`down` on an unusable record SAYS it, goes on, and replaces it; nothing running, nothing left', async () => {
+    await homeOnFreePorts();
+    const file = unusableRecord();
+    const { runDown } = await import('../commands/down.ts');
+    const { value, said } = await quietly(() => runDown());
+    expect(said).toContain(file);
+    expect(said).toContain('is not valid');
+    expect(value.unstopped).toEqual([]);
+    expect(JSON.parse(readFileSync(file, 'utf-8'))).toEqual({});
+  }, 120_000);
+
+  it('`down` on an unusable record names a runner port still held, and signals nothing', async () => {
+    const ports = await homeOnFreePorts();
+    unusableRecord();
+    const { createServer } = await import('node:net');
+    const holder = createServer();
+    await new Promise<void>((resolve) => holder.listen(ports.runner, '127.0.0.1', resolve));
+    try {
+      const { runDown } = await import('../commands/down.ts');
+      const { value, said } = await quietly(() => runDown());
+      expect(value.unstopped.map((u) => [u.service, u.reason])).toEqual([['runner', 'unrecorded']]);
+      if (process.platform === 'win32') expect(value.unstopped[0]?.pid).toBe(process.pid);
+      expect(said).toContain('NOT everything was stopped');
+      // Still listening: nothing was signalled.
+      expect(holder.listening).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => resolve()));
+    }
+  }, 120_000);
 });
 
 describe('the real CLI on an unusable config @cap:installer-et-demarrer/moteur', () => {

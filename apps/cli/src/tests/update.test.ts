@@ -17,7 +17,9 @@ vi.mock('execa', () => ({
   execa: vi.fn(),
 }));
 
-vi.mock('../commands/down.ts', () => ({
+vi.mock('../commands/down.ts', async (importOriginal) => ({
+  // The real describeUnstopped: what update prints is what down would say.
+  ...(await importOriginal<typeof import('../commands/down.ts')>()),
   runDown: vi.fn(),
 }));
 
@@ -74,7 +76,7 @@ beforeEach(() => {
     // Minimal ResultPromise shape for the detached spawn (unref is called on it).
     unref: vi.fn(),
   } as unknown as ReturnType<typeof execa>);
-  mockRunDown.mockResolvedValue(undefined);
+  mockRunDown.mockResolvedValue({ unstopped: [] });
 });
 
 afterEach(() => {
@@ -123,6 +125,7 @@ describe('runUpdate — update path', () => {
 
     mockRunDown.mockImplementation(async () => {
       sequence.push('down');
+      return { unstopped: [] };
     });
 
     mockExeca.mockImplementation((cmd: string, args?: readonly string[], _opts?: object) => {
@@ -214,6 +217,62 @@ describe('runUpdate — EACCES from npm install', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+
+describe('runUpdate — installs only over a stopped stack @cap:installer-et-demarrer/moteur', () => {
+  async function runExpectingExit(): Promise<{ output: string; exitCodes: number[] }> {
+    const { lines, restore } = captureConsole();
+    const exitCodes: number[] = [];
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      exitCodes.push(typeof code === 'number' ? code : 0);
+      throw new Error(`process.exit(${code})`);
+    });
+    try {
+      await expect(runUpdate({})).rejects.toThrow(/process\.exit\(1\)/);
+    } finally {
+      exitSpy.mockRestore();
+      restore();
+    }
+    return { output: lines.join('\n'), exitCodes };
+  }
+
+  const installCalls = (): unknown[] =>
+    mockExeca.mock.calls.filter(
+      (c) => c[0] === 'npm' && Array.isArray(c[1]) && (c[1] as string[]).includes('install'),
+    );
+
+  beforeEach(() => {
+    mockGetInstalled.mockReturnValue('0.2.0');
+    mockGetLatest.mockResolvedValue('0.3.0');
+  });
+
+  it('a service down could not stop: nothing is installed, it is named, exit 1', async () => {
+    mockRunDown.mockResolvedValue({
+      unstopped: [{ service: 'runner', pid: 4242, reason: 'unrecorded' }],
+    });
+    const { output, exitCodes } = await runExpectingExit();
+    expect(installCalls()).toEqual([]);
+    expect(exitCodes).toEqual([1]);
+    expect(output).toContain('runner (pid 4242)');
+    expect(output).toContain('Nothing was installed');
+  });
+
+  it('a postgres still running after the stop: nothing is installed', async () => {
+    mockRunDown.mockResolvedValue({
+      unstopped: [{ service: 'postgres', pid: 77, reason: 'running' }],
+    });
+    const { exitCodes } = await runExpectingExit();
+    expect(installCalls()).toEqual([]);
+    expect(exitCodes).toEqual([1]);
+  });
+
+  it('down failing outright: nothing is installed, its reason is printed', async () => {
+    mockRunDown.mockRejectedValue(new Error('pg_ctl not found'));
+    const { output, exitCodes } = await runExpectingExit();
+    expect(installCalls()).toEqual([]);
+    expect(exitCodes).toEqual([1]);
+    expect(output).toContain('pg_ctl not found');
+  });
+});
 
 describe('runUpdate — --no-restart flag', () => {
   it('does NOT spawn `nodal-agents up` when noRestart is true', async () => {
