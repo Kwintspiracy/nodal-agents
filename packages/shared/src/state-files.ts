@@ -323,7 +323,9 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
     return new StateFileError(
       'STATE_FILE_TOOL_TIMEOUT',
       target,
-      `Could not check that the folder of ${target} is private: ${err.reason}.\n` +
+      (err.phase === 'setting'
+        ? `Could not finish making the folder of ${target} private: ${err.reason}.\n`
+        : `Could not check that the folder of ${target} is private: ${err.reason}.\n`) +
         'Nothing secret was written, and the file on disk is the one that was there before. ' +
         'Try again; if the machine is busy, once it is not.',
     );

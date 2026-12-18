@@ -33,6 +33,7 @@ import {
 } from '../state-files';
 import {
   _forgetPrivateFoldersForTests,
+  _interruptSettingForTests,
   _setSystemToolTimeoutForTests,
   makeFolderPrivate,
   PrivateFolderError,
@@ -517,6 +518,29 @@ describe('a file that carries a secret is written only into a private folder @ca
         _setSystemToolTimeoutForTests(null);
       }
       expect(readdirSync(home)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a new folder whose permissions are cut at the bound while being set says so, and nothing is written',
+    () => {
+      const parent = join(dir, 'open parent');
+      mkdirSync(parent);
+      openToOthers(parent);
+      const target = join(parent, 'new', 'config.json');
+      _interruptSettingForTests('hang');
+      let err: StateFileError;
+      try {
+        err = catchError(() => replaceStateFile(target, '{"n":1}', SECRET));
+      } finally {
+        _interruptSettingForTests(null);
+      }
+      expect(err.code).toBe('STATE_FILE_TOOL_TIMEOUT');
+      expect(err.message).toContain(`Could not finish making the folder of ${target} private`);
+      expect(err.message).toContain('while setting the permissions');
+      expect(err.message).toContain('Nodal was setting the permissions of');
+      expect(err.message).toContain('Nothing secret was written');
+      expect(existsSync(target)).toBe(false);
     },
   );
 

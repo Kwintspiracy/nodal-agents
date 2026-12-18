@@ -31,9 +31,11 @@
 //
 // ÉCRIRE LES DROITS, seulement quand il le faut, et jamais sur ce qui n'est pas
 // à ce compte : on lit d'abord (propriétaire et listes), on refuse un dossier ou
-// un fichier d'un autre compte sans rien y changer, puis on écrit en UN appel la
-// liste voulue (Windows : la liste exacte posée d'un coup, pas retirée puis
-// remise ; POSIX : un chmod). Ce qui a changé est rendu, avec ce qu'il y avait.
+// un fichier d'un autre compte sans rien y changer, puis on écrit les listes
+// voulues (Windows : un appel, la liste exacte du dossier posée d'un coup, pas
+// retirée puis remise, puis celle de chaque fichier secret ; POSIX : un chmod
+// par chemin). Ce qui a changé est rendu, avec ce qu'il y avait ; un refus venu
+// après le début de l'écriture dit ce qui était en train de changer.
 //
 // Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
 // 0,8 s froid ; une écriture, un second PowerShell, plus une passe sur tout ce
@@ -70,7 +72,24 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
   toolTimeoutMs = ms ?? SYSTEM_TOOL_TIMEOUT_MS;
 }
 
+/** Test-only: what a write of permissions meets after its first path (see `writeAndRead`). */
+type SettingInterruption = null | 'fail' | 'hang' | 'skip';
+let interruptSetting: SettingInterruption = null;
+
+/**
+ * Test-only: interrupt the next writes of permissions after their first path,
+ * the folder: `fail` (the tool stops with an error), `hang` (the tool does not
+ * answer and is cut at a 3 s bound; Windows only, POSIX runs no tool), `skip`
+ * (the other paths are left as they were, and the reading after finds them).
+ */
+export function _interruptSettingForTests(how: SettingInterruption): void {
+  interruptSetting = how;
+}
+
 export type PrivateFolderErrorCode = 'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_TOOL_TIMEOUT';
+
+/** Whether a tool past its bound was reading the permissions, or setting them. */
+export type PrivateFolderPhase = 'checking' | 'setting';
 
 /** A folder that is not, or could not be made, private to the account running Nodal. */
 export class PrivateFolderError extends Error {
@@ -78,16 +97,25 @@ export class PrivateFolderError extends Error {
   readonly folder: string;
   /** What is wrong, in a clause: "its owner is S-1-…, another account, …". */
   readonly reason: string;
-  constructor(code: PrivateFolderErrorCode, folder: string, reason: string) {
+  readonly phase: PrivateFolderPhase;
+  constructor(
+    code: PrivateFolderErrorCode,
+    folder: string,
+    reason: string,
+    phase: PrivateFolderPhase = 'checking',
+  ) {
     super(
-      code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-        ? `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`
-        : `The folder ${folder} is not private to the account running Nodal: ${reason}.`,
+      code !== 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+        ? `The folder ${folder} is not private to the account running Nodal: ${reason}.`
+        : phase === 'setting'
+          ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
+          : `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`,
     );
     this.name = 'PrivateFolderError';
     this.code = code;
     this.folder = folder;
     this.reason = reason;
+    this.phase = phase;
   }
 }
 
@@ -128,13 +156,14 @@ function runTool(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   doing: string,
+  bound: number = toolTimeoutMs,
 ): string {
   try {
     return execFileSync(file, args, {
       encoding: 'utf-8',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: toolTimeoutMs,
+      timeout: bound,
       env,
     });
   } catch (err) {
@@ -142,7 +171,7 @@ function runTool(
       throw new PrivateFolderError(
         'PRIVATE_FOLDER_TOOL_TIMEOUT',
         folder,
-        `${win32.basename(file)} did not answer within ${toolTimeoutMs >= 1000 ? `${toolTimeoutMs / 1000} s` : `${toolTimeoutMs} ms`} while ${doing}`,
+        `${win32.basename(file)} did not answer within ${bound >= 1000 ? `${bound / 1000} s` : `${bound} ms`} while ${doing}`,
       );
     }
     throw err;
@@ -326,6 +355,7 @@ function powershell(
   lines: readonly string[],
   env: Record<string, string>,
   doing: string,
+  bound?: number,
 ): string[] {
   const out = runTool(
     folder,
@@ -338,6 +368,7 @@ function powershell(
     ],
     { ...process.env, ...env },
     doing,
+    bound,
   );
   return out.trim().split(/\r?\n/);
 }
@@ -460,13 +491,23 @@ function faultOf(dir: string, reading: Reading): string | null {
 }
 
 /**
- * Write the permissions of `change` (paths of `reading`) in one call, then read
- * them again. Windows: the folder's exact list set in one go (`SetAccessControl`
- * with the whole descriptor, nothing removed then added back), and each file
- * set back to what it inherits from the folder. Windows writes the folder's own
- * list AFTER what it holds (measured: an interrupted pass leaves the folder's
- * list as it was), so a pass cut short is seen as not private, and done again,
- * at the next opening.
+ * Write the permissions of `change` (paths of `reading`), then read them again.
+ *
+ * Windows, in one PowerShell call: the folder's exact list set in one go
+ * (`SetAccessControl` with the whole descriptor, nothing removed then added
+ * back), then each secret file set back to what it inherits from the folder.
+ * Inside the folder's own `SetAccessControl`, Windows passes the new list on to
+ * what the folder holds first and sets the folder's own list last (measured on
+ * 20,000 files: a call cut short leaves the folder's own list as it was), so a
+ * pass cut short is seen as not private, and done again, at the next opening.
+ *
+ * POSIX: one `chmod` per path, the folder first.
+ *
+ * Several writes, then: a write that fails, or a call cut at its bound, may
+ * leave some paths changed and others not. Nothing is undone (every write
+ * narrows, none widens, and the next opening does what is missing); the
+ * refusal says which paths were being changed and what they were
+ * (`unfinishedChange`).
  */
 function writeAndRead(
   dir: string,
@@ -477,10 +518,16 @@ function writeAndRead(
   if (HOST_IS_WINDOWS) {
     const sid = String(reading.me);
     const resetFiles = change.filter((p) => p !== dir);
+    const interruption = {
+      fail: ['throw "stopped by a test after the first path"'],
+      hang: ['Start-Sleep -Seconds 60'],
+      skip: ['$env:NODAL_PRIVATE_RESET = ""'],
+    };
     const lines = powershell(
       dir,
       [
         'if ($env:NODAL_PRIVATE_ACL) { $a = [System.Security.AccessControl.DirectorySecurity]::new(); $a.SetSecurityDescriptorSddlForm($env:NODAL_PRIVATE_ACL, "Access"); [System.IO.DirectoryInfo]::new($env:NODAL_PRIVATE_FOLDER).SetAccessControl($a) }',
+        ...(interruptSetting === null ? [] : interruption[interruptSetting]),
         'foreach ($f in ($env:NODAL_PRIVATE_RESET -split "`n")) { if ($f) { $s = [System.Security.AccessControl.FileSecurity]::new(); $s.SetSecurityDescriptorSddlForm("D:AI", "Access"); [System.IO.FileInfo]::new($f).SetAccessControl($s) } }',
         ...READ_LINES,
       ],
@@ -491,10 +538,17 @@ function writeAndRead(
         NODAL_PRIVATE_PATHS: [dir, ...files].join('\n'),
       },
       'setting the permissions',
+      interruptSetting === 'hang' ? 3_000 : undefined,
     );
     return windowsReading(files, lines);
   }
-  for (const p of change) chmodSync(p, p === dir ? 0o700 : 0o600);
+  change.forEach((p, i) => {
+    if (i > 0 && interruptSetting === 'fail') {
+      throw new Error('stopped by a test after the first path');
+    }
+    if (i > 0 && interruptSetting === 'skip') return;
+    chmodSync(p, p === dir ? 0o700 : 0o600);
+  });
   return readPosix(dir, files);
 }
 
@@ -605,15 +659,21 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     rememberPrivate(key, named);
     return [];
   }
+  // From here on, a refusal may come after some paths were changed: each one
+  // says which paths were being changed, and what they were.
+  const unfinished = unfinishedChange(key, before, plan.change);
   let after: Reading;
   try {
     after = writeAndRead(key, named, before, plan.change);
   } catch (err) {
-    if (err instanceof PrivateFolderError) throw err;
+    if (err instanceof PrivateFolderError) {
+      throw new PrivateFolderError(err.code, dir, `${err.reason}. ${unfinished}`, 'setting');
+    }
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_NOT_PRIVATE',
       dir,
-      `${plan.why} (making it private failed: ${toolOutput(err)})`,
+      `${plan.why}; setting its permissions failed (${toolOutput(err)}). ${unfinished}`,
+      'setting',
     );
   }
   const fault = faultOf(key, after);
@@ -621,7 +681,8 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_NOT_PRIVATE',
       dir,
-      `${fault} (after Nodal set its permissions)`,
+      `${fault}, read again after Nodal set the permissions. ${unfinished}`,
+      'setting',
     );
   }
   rememberPrivate(key, named);
@@ -630,6 +691,23 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     const now = path === key ? after.folder : after.files.get(path);
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
+}
+
+/**
+ * The one sentence a refusal that came after the writing began carries: the
+ * paths Nodal was setting, what their permissions were, and that some may
+ * already be the new ones. Nothing is undone: every write narrows, and the
+ * next opening does what is missing.
+ */
+function unfinishedChange(dir: string, before: Reading, change: readonly string[]): string {
+  const list = change.map((path) => {
+    const was = path === dir ? before.folder : before.files.get(path);
+    return `${path} (they were: ${was ? shown(was) : 'not read'})`;
+  });
+  return (
+    `Nodal was setting the permissions of ${list.join(', ')}; some of them may already be ` +
+    'the new ones, and the next start sets what is missing'
+  );
 }
 
 /** What a failed tool wrote, in one line. */

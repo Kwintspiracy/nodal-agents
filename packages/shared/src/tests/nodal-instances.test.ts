@@ -16,6 +16,7 @@ import {
 import { execFileSync } from 'node:child_process';
 import {
   _forgetPrivateFoldersForTests,
+  _interruptSettingForTests,
   _setSystemToolTimeoutForTests,
   privateFolderFault,
 } from '../private-folder';
@@ -404,6 +405,87 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
       // the account, SYSTEM and Administrators).
       openNodalHome({ NODALAI_HOME: dir }, user);
       expect(privateFolderFault(folderSddl(dir), currentSid())).toBeNull();
+    },
+  );
+});
+
+// The permissions are written by several writes (the folder, then each secret
+// file; a chmod per path on POSIX). A refusal that comes after the writing
+// began says which paths were being set, what they were, and that some may
+// already be the new ones; nothing is undone, the next opening does the rest.
+describe('a change of permissions that does not finish says what it was changing @cap:installer-et-demarrer/moteur', () => {
+  /** A Nodal folder and its config, both open to other accounts. */
+  function wideHome(): { dir: string; config: string } {
+    const dir = join(user, 'wide home');
+    mkdirSync(dir);
+    const config = join(dir, 'config.json');
+    writeFileSync(config, '{}');
+    widen(dir, 0o755);
+    widen(config, 0o644);
+    _forgetPrivateFoldersForTests();
+    return { dir, config };
+  }
+
+  function refusalWith(how: 'fail' | 'hang' | 'skip', dir: string): NodalHomeNotPrivateError {
+    _interruptSettingForTests(how);
+    let err: unknown = null;
+    try {
+      openNodalHome({ NODALAI_HOME: dir }, user);
+    } catch (e) {
+      err = e;
+    } finally {
+      _interruptSettingForTests(null);
+    }
+    expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+    return err as NodalHomeNotPrivateError;
+  }
+
+  function expectTheUnfinishedChange(message: string, dir: string, config: string): void {
+    expect(message).toContain(`Nodal was setting the permissions of ${dir} (they were: `);
+    expect(message).toContain(`${config} (they were: `);
+    expect(message).toContain('some of them may already be the new ones');
+    expect(message).not.toContain('Could not check');
+  }
+
+  it('a write that fails after the folder: the paths, what they were, and the folder already changed', () => {
+    const { dir, config } = wideHome();
+    const err = refusalWith('fail', dir);
+    expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+    expect(err.message).toContain('setting its permissions failed (');
+    expectTheUnfinishedChange(err.message, dir, config);
+    // Really half done: the folder is private, the config is not yet.
+    if (process.platform === 'win32') {
+      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+    } else {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(config).mode & 0o777).toBe(0o644);
+    }
+    // The next opening sets what is missing.
+    openNodalHome({ NODALAI_HOME: dir }, user);
+    if (process.platform !== 'win32') expect(statSync(config).mode & 0o777).toBe(0o600);
+  });
+
+  it('a write that leaves a path as it was: the reading after names it, with what was being changed', () => {
+    const { dir, config } = wideHome();
+    const err = refusalWith('skip', dir);
+    expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+    expect(err.message).toContain('read again after Nodal set the permissions');
+    expect(err.message).toContain(config);
+    expectTheUnfinishedChange(err.message, dir, config);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'a write cut at its bound: it says it could not finish setting, never that it could not check',
+    () => {
+      const { dir, config } = wideHome();
+      const err = refusalWith('hang', dir);
+      expect(err.code).toBe('PRIVATE_FOLDER_TOOL_TIMEOUT');
+      expect(err.message).toContain(`Could not finish making the folder ${dir} private`);
+      expect(err.message).toContain('did not answer within 3 s while setting the permissions');
+      expect(err.message).toContain(
+        'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.',
+      );
+      expectTheUnfinishedChange(err.message, dir, config);
     },
   );
 });

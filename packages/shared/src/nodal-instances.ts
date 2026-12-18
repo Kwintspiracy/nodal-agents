@@ -267,7 +267,9 @@ export class NodalHomeNotPrivateError extends Error {
     super(
       `${cause.code}: ${cause.message}\n` +
         (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-          ? 'Nodal did not start: it does not run from a folder it could not check.\n' +
+          ? (cause.phase === 'setting'
+              ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
+              : 'Nodal did not start: it does not run from a folder it could not check.\n') +
             'Try again once the machine is less busy. If every start stops here, check that ' +
             'the tool named above starts and answers in a terminal: Nodal reads the ' +
             "folder's permissions with it."
