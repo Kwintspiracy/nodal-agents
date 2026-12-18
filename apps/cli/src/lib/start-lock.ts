@@ -55,7 +55,7 @@ import {
 } from '@nodal-agents/shared/owned-lock';
 import chalk from 'chalk';
 import { makeNodalHomePrivate } from '@nodal-agents/shared/nodal-instances';
-import { nodalHome } from '@nodal-agents/shared/nodal-home';
+import { ensureNodalHome, nodalHome } from '@nodal-agents/shared/nodal-home';
 
 /** The lock's file name, in the Nodal folder. */
 export const START_LOCK_FILE = 'start.lock';
@@ -107,13 +107,14 @@ export async function acquireStartLock(
   process.stdout.write(
     chalk.gray(`  Checking that the Nodal folder ${nodalHome(env)} is private…\n`),
   );
-  const { dir } = makeNodalHomePrivate(env);
+  const dir = ensureNodalHome(nodalHome(env));
   const path = join(dir, START_LOCK_FILE);
   try {
     const lock = await takeOwnedLock(path, {
       purpose: `nodal-agents ${command}`,
       ...(opts.probes ? { probes: opts.probes } : {}),
     });
+    makeNodalHomePrivate(env);
     return { path, tookOver: lock.tookOver, release: lock.release };
   } catch (err) {
     if (!(err instanceof OwnedLockError)) throw err;
