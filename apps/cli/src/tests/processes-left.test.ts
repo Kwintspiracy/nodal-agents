@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProcessRecord } from '../lib/processes.ts';
-import { descendantsStartedAfter } from './descendants-started-after.ts';
+import { chooseProcessReader, descendantsStartedAfter } from './processes-left.ts';
 
 function table(...rows: Array<[pid: number, ppid: number, startedAt: string]>) {
   return new Map<number, ProcessRecord>(
@@ -33,6 +33,31 @@ describe('the processes a test child left, read from the process table after it 
     expect(descendantsStartedAfter(t, 4000, '639010123456789014')).toEqual([]);
     expect(descendantsStartedAfter(t, 4000, '639010123456789012').map((p) => p.pid)).toEqual([
       5000, 5001,
+    ]);
+  });
+});
+
+describe('the reader of the processes a test child left, chosen by what the machine offers @cap:installer-et-demarrer/moteur', () => {
+  const answered = (available: boolean) => ({
+    available,
+    reason: available ? '' : 'Get-CimInstance timed out after 6000 ms',
+  });
+
+  it('every combination: the environment first, then the table, else none with the measured reason', () => {
+    expect([
+      chooseProcessReader({ procEnviron: true, processTable: answered(true) }),
+      chooseProcessReader({ procEnviron: true, processTable: answered(false) }),
+      chooseProcessReader({ procEnviron: false, processTable: answered(true) }),
+      chooseProcessReader({ procEnviron: false, processTable: answered(false) }),
+    ]).toEqual([
+      { kind: 'environ' },
+      { kind: 'environ' },
+      { kind: 'table' },
+      {
+        kind: 'none',
+        reason:
+          'this machine offers no /proc environment to read, and no process table: Get-CimInstance timed out after 6000 ms',
+      },
     ]);
   });
 });

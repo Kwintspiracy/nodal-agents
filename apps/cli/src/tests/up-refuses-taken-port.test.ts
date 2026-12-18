@@ -9,31 +9,37 @@
 // install's ports before `up` starts. Each case ends at `up`'s refusal, which
 // comes before any service is started. What is asserted is read from the
 // outside, after `up` has exited, in one value (`whatUpLeft`): the exit code
-// and output, and every trace `up` leaves when it starts a service —
-//   - in the install folder: the database's data folder (initdb's files, the
-//     postmaster's lock file), the log folder (runner.log and web.log, which
-//     each start opens with its header, the database's log folder, the
-//     launcher's diary), the pid folder (the record of started services), and
-//     config.json read back (a rotated port, a minted database password);
+// and output, and the traces a SERVICE START leaves —
+//   - files in the install folder: every file and folder under the data
+//     folder (initdb's files, the postmaster's lock file), under the log
+//     folder (runner.log and web.log, which each start opens with its header,
+//     the database's log folder, the launcher's diary) and under the pid
+//     folder (the record of started services), and config.json read back (a
+//     rotated port, a minted database password);
 //   - on the machine: 127.0.0.1 and [::1] of the three ports, which must
 //     accept no connection, and the processes `up` started, which must all be
-//     gone (read where this machine lets a test read them: the environment
-//     of every process, which carries this install's folder; or, where that
-//     cannot be read, the process table, by descent from `up`'s pid, counting
-//     only processes created at or after a witness this test starts just
-//     before `up`, on the table's own clock: Windows keeps a dead parent's
-//     number in its children's rows and reuses numbers, so descent by number
-//     alone would take, and stop, an older program of the machine; on a
-//     machine that offers neither, or whose table does not list the witness,
-//     the case fails and says so).
-// Not observed: the per-user registry entry and the start lock, which open the
-// install and are not a service start; and a process that started and ended
-// before `up` exited without writing in the install folder (each service
-// start writes there first today), or, where processes are read by their
+//     gone (`processes-left.ts`: by the environment of every process, which
+//     carries this install's folder; or by the Windows process table, by
+//     descent from `up`'s pid, counting only what was created at or after a
+//     witness this test starts just before `up`; on a machine that offers
+//     neither, the title says the processes are not read, and why, and the
+//     rest is asserted).
+// The processes read are stopped whatever else happens in the reading, and
+// before the case's verdict. When the table cannot place them (the witness is
+// not in it as this test's child), nothing is stopped blind: the case fails
+// and says that processes of `up` may remain, with `up`'s pid.
+//
+// Not observed: what `up` does before any service starts and which is not one
+// of the traces above: the per-user registry entry, the start lock, the
+// folders it creates empty in the install (an empty data, log or pid folder
+// created early is not seen), what it places outside the install folder on
+// Windows, and the stopping of its own orphans. Nor a process that started
+// and ended before `up` exited without writing in the install folder (each
+// service start writes there first today); where processes are read by their
 // environment, one started without this install's folder in it; where they
 // are read from the table, a program created after the witness under a
-// process that took up the number of `up` (or of one of its descendants)
-// once it ended is read, and stopped, as one of `up`'s.
+// process that took up the number of `up` (or of one of its descendants) once
+// it ended is read, and stopped, as one of `up`'s.
 //
 // Skipped on a measured answer only: a machine without an IPv6 loopback
 // (`ipv6LoopbackNotice`, the product's own measure, the reason in the title).
@@ -65,13 +71,17 @@ import { installedPorts, pickFreePort, watchProcess } from '@nodal-agents/test-k
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { answerStrangers, portConflictRefusal } from '../lib/ports.ts';
 import { processSnapshotWin } from '../lib/processes.ts';
-import { descendantsStartedAfter } from './descendants-started-after.ts';
+import { processTable } from './process-table-available.ts';
+import { chooseProcessReader, descendantsStartedAfter } from './processes-left.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'nodal-up-refuses-'));
 const WIN = process.platform === 'win32';
-/** Where the processes `up` may leave are read: every process's environment, or the table. */
-const BY_ENVIRON = existsSync('/proc/self/environ');
+/** How the processes `up` may leave are read on this machine (`processes-left.ts`). */
+const READER = chooseProcessReader({
+  procEnviron: existsSync('/proc/self/environ'),
+  processTable,
+});
 /** The pid `up` can name for this test's listeners: netstat gives it on Windows only. */
 const OUR_PID = WIN ? process.pid : null;
 
@@ -130,7 +140,7 @@ interface UpRun {
   /**
    * Where processes are read from the table: a process this test started
    * just before `up`, alive until that reading, whose creation in the same
-   * table is the floor. Null where processes are read by their environment.
+   * table is the floor. Null with any other reader.
    */
   witness: ChildProcess | null;
 }
@@ -142,12 +152,13 @@ async function runUp(install: Install): Promise<UpRun> {
   env['NODALAI_HOME'] = install.home;
   env['USERPROFILE'] = join(install.home, 'user');
   env['HOME'] = join(install.home, 'user');
-  const witness = BY_ENVIRON
-    ? null
-    : spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+  const witness =
+    READER.kind !== 'table'
+      ? null
+      : spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'up'], {
     cwd: cliDir,
     env,
@@ -212,14 +223,16 @@ function accepts(host: string, port: number): Promise<boolean | 'no answer'> {
 }
 
 /**
- * The processes still alive that `up` (pid `upPid`) started for this install,
- * read where this machine lets a test read them. Throws when it offers no way:
- * a case that cannot see them must not say there are none.
+ * The processes still alive that `up` started for this install, read with
+ * this machine's reader; none is read without one. Throws when the reading
+ * cannot place them: a case that cannot see them must not say there are none,
+ * nor stop anything blind.
  */
 async function processesLeft(install: Install, run: UpRun): Promise<number[]> {
+  if (READER.kind === 'none') return [];
   // Every process `up` starts inherits its environment, which names this
   // install's folder (and the services get it again from env.ts).
-  if (BY_ENVIRON) {
+  if (READER.kind === 'environ') {
     const mark = `NODALAI_HOME=${install.home}`;
     const found: number[] = [];
     for (const entry of readdirSync('/proc')) {
@@ -234,21 +247,18 @@ async function processesLeft(install: Install, run: UpRun): Promise<number[]> {
     }
     return found.sort((a, b) => a - b);
   }
-  // Otherwise the process table: an orphan keeps its parent's pid there, and
-  // so does a stranger whose dead parent had the same number. Only what was
-  // created at or after the witness counts.
+  // The process table: an orphan keeps its parent's pid there, and so does a
+  // stranger whose dead parent had the same number. Only what was created at
+  // or after the witness counts.
   const table = await processSnapshotWin();
-  if (!table.has(process.pid)) {
-    throw new Error(
-      'this machine gives this test no way to see the processes `up` may have left: ' +
-        'no /proc environment to read, and no process table that lists this test itself',
-    );
-  }
   const witness = run.witness?.pid === undefined ? undefined : table.get(run.witness.pid);
-  if (witness === undefined || witness.ppid !== process.pid) {
+  if (!table.has(process.pid) || witness === undefined || witness.ppid !== process.pid) {
     throw new Error(
-      'the witness this test started before `up` is not in the process table as its child: ' +
-        'no floor to tell the processes `up` started from older ones',
+      `the processes \`up\` (pid ${run.pid}) started cannot be told from others: ` +
+        (table.has(process.pid)
+          ? 'the witness this test started just before it is not in the process table as its child'
+          : 'the process table read after it exited does not list this test itself') +
+        '. Nothing was stopped: processes of `up` may remain.',
     );
   }
   return descendantsStartedAfter(table, run.pid, witness.startedAt)
@@ -256,58 +266,71 @@ async function processesLeft(install: Install, run: UpRun): Promise<number[]> {
     .sort((a, b) => a - b);
 }
 
-/**
- * What `up` left once it exited: every trace it leaves when it starts a
- * service (see the header). A refusal before any start leaves none of them.
- */
-async function whatUpLeft(
-  install: Install,
-  run: UpRun,
-): Promise<{
+/** What `up` left once it exited (see the header). */
+interface UpLeft {
   pgData: string[];
   logs: string[];
   pids: string[];
   config: unknown;
   listening: string[];
-  processes: number[];
-}> {
-  const listening: string[] = [];
-  for (const [name, port] of Object.entries(install.ports)) {
-    for (const host of ['127.0.0.1', '::1']) {
-      const answer = await accepts(host, port);
-      if (answer !== false)
-        listening.push(`${name} ${host}${answer === true ? '' : ` (${answer})`}`);
-    }
-  }
-  let processes: number[];
+  /** Absent where this machine offers no reader of processes. */
+  processes?: number[];
+}
+
+/**
+ * What `up` left once it exited: the traces a service start leaves (see the
+ * header). A refusal before any start leaves none of them. The processes are
+ * read first and stopped in the `finally`, after the listeners were read (a
+ * stopped process would free them) and whatever the other readings do.
+ */
+async function whatUpLeft(install: Install, run: UpRun): Promise<UpLeft> {
+  let processes: number[] = [];
   try {
-    processes = await processesLeft(install, run);
-  } finally {
-    run.witness?.kill('SIGKILL');
-  }
-  // Stopped through a watch opened on each pid just read (#841: never by the
-  // bare number), so a case leaves nothing behind, whatever `up` did.
-  for (const pid of processes) {
-    const watch = await watchProcess(pid);
     try {
-      watch.kill('SIGKILL');
+      processes = await processesLeft(install, run);
     } finally {
-      watch.release();
+      run.witness?.kill('SIGKILL');
+    }
+    const listening: string[] = [];
+    for (const [name, port] of Object.entries(install.ports)) {
+      for (const host of ['127.0.0.1', '::1']) {
+        const answer = await accepts(host, port);
+        if (answer !== false)
+          listening.push(`${name} ${host}${answer === true ? '' : ` (${answer})`}`);
+      }
+    }
+    return {
+      pgData: filesUnder(join(install.home, 'pg-data')),
+      logs: filesUnder(join(install.home, 'logs')),
+      pids: filesUnder(join(install.home, 'pids')),
+      config: JSON.parse(readFileSync(install.configFile, 'utf-8')) as unknown,
+      listening,
+      ...(READER.kind === 'none' ? {} : { processes }),
+    };
+  } finally {
+    // Stopped through a watch opened on each pid just read (#841: never by
+    // the bare number), so a case leaves nothing behind, whatever `up` did.
+    for (const pid of processes) {
+      const watch = await watchProcess(pid);
+      try {
+        watch.kill('SIGKILL');
+      } finally {
+        watch.release();
+      }
     }
   }
-  return {
-    pgData: filesUnder(join(install.home, 'pg-data')),
-    logs: filesUnder(join(install.home, 'logs')),
-    pids: filesUnder(join(install.home, 'pids')),
-    config: JSON.parse(readFileSync(install.configFile, 'utf-8')) as unknown,
-    listening,
-    processes,
-  };
 }
 
 /** A refusal before any start: nothing of a service anywhere. */
-function nothingLeft(install: Install): Awaited<ReturnType<typeof whatUpLeft>> {
-  return { pgData: [], logs: [], pids: [], config: install.config, listening: [], processes: [] };
+function nothingLeft(install: Install): UpLeft {
+  return {
+    pgData: [],
+    logs: [],
+    pids: [],
+    config: install.config,
+    listening: [],
+    ...(READER.kind === 'none' ? {} : { processes: [] }),
+  };
 }
 
 function count(text: string, part: string): number {
@@ -315,7 +338,9 @@ function count(text: string, part: string): number {
 }
 
 describe.skipIf(V6_ABSENT !== null)(
-  `the real \`up\`, until its refusal${V6_ABSENT === null ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
+  `the real \`up\`, until its refusal${V6_ABSENT === null ? '' : ` [SKIPPED: ${V6_ABSENT}]`}${
+    READER.kind === 'none' ? ` [processes not read: ${READER.reason}]` : ''
+  } @cap:installer-et-demarrer/moteur`,
   () => {
     it('[::1] of the web port held by another program: `up` refuses it by name, exits 1, and starts nothing', async () => {
       const install = await newInstall('web-held');
@@ -326,6 +351,7 @@ describe.skipIf(V6_ABSENT !== null)(
       } finally {
         await release();
       }
+      const left = await whatUpLeft(install, run);
       const refusal = portConflictRefusal(
         [{ port: install.ports.web, address: '[::1]', pid: OUR_PID }],
         install.configFile,
@@ -334,7 +360,7 @@ describe.skipIf(V6_ABSENT !== null)(
         {
           exitCode: run.exitCode,
           refused: count(run.output, `Error: ${refusal}`),
-          ...(await whatUpLeft(install, run)),
+          ...left,
         },
         run.output,
       ).toEqual({ exitCode: 1, refused: 1, ...nothingLeft(install) });
@@ -351,6 +377,7 @@ describe.skipIf(V6_ABSENT !== null)(
         await releaseWeb();
         await releaseDb();
       }
+      const left = await whatUpLeft(install, run);
       // The refusal names the web port only: the database's [::1] is not an
       // address that port must be free on.
       const refusal = `Error: ${portConflictRefusal(
@@ -374,7 +401,7 @@ describe.skipIf(V6_ABSENT !== null)(
           saidBeforeRefused:
             run.output.indexOf(notice) > -1 &&
             run.output.indexOf(notice) < run.output.indexOf(refusal),
-          ...(await whatUpLeft(install, run)),
+          ...left,
         },
         run.output,
       ).toEqual({
