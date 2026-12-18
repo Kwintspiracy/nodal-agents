@@ -35,13 +35,30 @@ if (
 
 const say = (line: string): void => writeFileSync(statusFile, `${line}\n`, { flag: 'a' });
 
+// Whatever stops this launcher before READY is written where the test reads:
+// in its own console, nobody reads its stderr.
+say(`STARTED ${process.pid}`);
+process.on('uncaughtException', (err) => {
+  say(`ERROR ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  process.exit(1);
+});
+process.on('unhandledRejection', (err) => {
+  say(`ERROR ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  process.exit(1);
+});
+
 if (mode === 'today') {
+  // A top-level await that rejects ends the module without the handlers
+  // above: the failure is written here.
   const pg = await startEmbeddedPostgres(
     dataDir,
     Number(port),
     'probe-password-0123456789',
     logDir,
-  );
+  ).catch((err: unknown) => {
+    say(`ERROR ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
   // `up`'s handler, as it is: SIGINT and SIGTERM stop the database.
   let stopping = false;
   const stop = (cause: string): void => {

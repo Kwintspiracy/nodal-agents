@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process';
 import {
   appendFileSync,
   chmodSync,
+  chownSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -130,6 +131,12 @@ function logFolder(dir: string, n = 1500): string {
     .join(' | ');
 }
 
+/** The same folder, whichever separators and case Postgres reports it with. */
+function samePath(reported: string, expected: string): boolean {
+  const norm = (p: string) => (WIN ? p.replace(/\\/g, '/').toLowerCase() : p);
+  return norm(reported) === norm(expected);
+}
+
 async function connectAndRead(data: string, port: number, password: string): Promise<string> {
   const EmbeddedPostgres = await importEmbeddedPostgres();
   const client = new EmbeddedPostgres({
@@ -143,7 +150,7 @@ async function connectAndRead(data: string, port: number, password: string): Pro
   }).getPgClient('postgres', '127.0.0.1');
   try {
     await client.connect();
-    const r = await client.query<{ d: string }>('show data_directory');
+    const r = await client.query<{ d: string }>("select current_setting('data_directory') as d");
     return String(r.rows[0]?.d);
   } catch (err) {
     return `failed: ${(err as Error).message}`;
@@ -156,7 +163,11 @@ async function connectAndRead(data: string, port: number, password: string): Pro
 
 const FOLDERS: Array<[string, string]> = WIN
   ? [
-      ['space, &, parentheses, non-ASCII', 'a b&c(d) é字'],
+      ['space', 'a b'],
+      ['ampersand', 'a&b'],
+      ['parentheses', 'a(b)'],
+      ['non-ASCII inside the ANSI code page', 'aéb'],
+      ['non-ASCII outside the ANSI code page', 'a字b'],
       ['a defined %NAME%', 'a%PATH%b'],
       ['an undefined %NAME%', 'a%NODAL_PROBE_UNDEFINED%b'],
       ['exclamation', 'a!PATH!b'],
@@ -218,7 +229,7 @@ describe.runIf(PG_PROBE && !ROOT)(
           );
           const line =
             `a, ${name}, ${placement}: start ${String(start.exitCode)}, stop ${String(stop.exitCode)}, ` +
-            `carried ${String(read === data)}, data_directory ${JSON.stringify(read)}, ` +
+            `carried ${String(samePath(read, data))}, data_directory ${JSON.stringify(read)}, ` +
             `expected ${JSON.stringify(data)}; log ${JSON.stringify(tail(log, 600))}`;
           results.push(line);
           say(line);
@@ -297,32 +308,45 @@ describe.runIf(PG_PROBE && ROOT)(
       say(
         `b: account postgres: uid ${String(uid.stdout)} (exit ${String(uid.exitCode)}), gid ${String(gid.stdout)}`,
       );
-      if (uid.exitCode !== 0 || !existsSync(join(openData, 'PG_VERSION'))) {
-        say(
-          'b: no postgres account or no cluster in the open folder: pg_ctl under that account not measured',
-        );
+      if (uid.exitCode !== 0) {
+        say('b: no postgres account: pg_ctl under that account not measured');
         expect.soft(uid.exitCode, 'the package created a postgres account').toBe(0);
         return;
       }
       const ids = { uid: Number(uid.stdout), gid: Number(gid.stdout) };
-      clusters.push({ pgCtl: b.pgCtl, data: openData, ...ids });
-      const log = join(openData, 'pg_ctl.log');
+      // A cluster of its own, in a folder that account owns, made by initdb
+      // under that account, with its log there too: what pg_ctl does under the
+      // account, apart from where today's start puts its logs.
+      const own = join(open, 'own');
+      mkdirSync(own, { recursive: true });
+      chownSync(own, ids.uid, ids.gid);
+      const ownData = join(own, 'data');
+      const init = await execa(
+        b.initdb,
+        ['-D', ownData, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--locale=C'],
+        { reject: false, timeout: 180_000, ...ids },
+      );
+      say(
+        `b: initdb under the postgres account: exit ${String(init.exitCode)} ${String(init.stderr).slice(-300)}`,
+      );
+      clusters.push({ pgCtl: b.pgCtl, data: ownData, ...ids });
+      const log = join(own, 'pg_ctl.log');
       const port = await pickFreePort();
       const start = await execa(
         b.pgCtl,
-        ['start', '-D', openData, '-o', `-p ${port}`, '-l', log, '-w', '-t', '60'],
+        ['start', '-D', ownData, '-o', `-p ${port}`, '-l', log, '-w', '-t', '60'],
         { reject: false, ...ids, stdio: 'ignore' },
       );
-      const read = start.exitCode === 0 ? await connectAndRead(openData, port, PASSWORD) : 'no';
-      const stopAsRoot = await execa(b.pgCtl, ['stop', '-D', openData, '-m', 'fast', '-w'], {
+      const read = start.exitCode === 0 ? await connectAndRead(ownData, port, 'trust') : 'no';
+      const stopAsRoot = await execa(b.pgCtl, ['stop', '-D', ownData, '-m', 'fast', '-w'], {
         reject: false,
       });
-      const stop = await execa(b.pgCtl, ['stop', '-D', openData, '-m', 'fast', '-w', '-t', '30'], {
+      const stop = await execa(b.pgCtl, ['stop', '-D', ownData, '-m', 'fast', '-w', '-t', '30'], {
         reject: false,
         ...ids,
       });
       say(
-        `b: pg_ctl under the postgres account: start ${String(start.exitCode)}, connection ${JSON.stringify(read)}, ` +
+        `b: pg_ctl under the postgres account: start ${String(start.exitCode)}, connection reads ${JSON.stringify(read)}, ` +
           `stop as root ${String(stopAsRoot.exitCode)} ${JSON.stringify(String(stopAsRoot.stderr).slice(0, 200))}, ` +
           `stop under the account ${String(stop.exitCode)}; log ${JSON.stringify(tail(log, 800))}`,
       );
@@ -426,17 +450,19 @@ async function foreground(form: Form, event: Event, b: Bins): Promise<string> {
   const child = WIN
     ? spawn('conhost.exe', [process.execPath, ...args], { cwd: cliDir, stdio: 'ignore' })
     : spawn(process.execPath, args, { cwd: cliDir, stdio: 'ignore', detached: true });
-  child.on('error', () => {});
+  let exited: string | null = null;
+  child.on('error', (err) => (exited = `spawn error: ${err.message}`));
+  child.on('exit', (code, signal) => (exited = `exit ${String(code)} ${String(signal)}`));
   const deadline = Date.now() + 180_000;
   let ready: RegExpExecArray | null = null;
   while (Date.now() < deadline) {
     const said = readFileSync(status, 'utf8');
     ready = /READY (\d+) (\d+)/.exec(said);
-    if (ready !== null || /FAILED/.test(said)) break;
+    if (ready !== null || /FAILED|ERROR/.test(said) || exited !== null) break;
     await sleep(250);
   }
   if (ready === null) {
-    return `${form.name} / ${event}: launcher never ready: ${readFileSync(status, 'utf8')} ${logFolder(logDir)}`;
+    return `${form.name} / ${event}: launcher never ready (${WIN ? 'conhost' : 'launcher'}: ${String(exited)}); it said ${JSON.stringify(readFileSync(status, 'utf8').slice(0, 1500))}; ${logFolder(logDir)}`;
   }
   const launcherPid = Number(ready[1]);
   const pmPid = Number(ready[2]);
@@ -551,9 +577,18 @@ async function earlyFailure(failure: Failure, form: 'today' | 'pg_ctl', b: Bins)
   try {
     if (form === 'today') {
       try {
-        const h = await startEmbeddedPostgres(data, port, PASSWORD, logDir);
-        await h.stop();
-        line = `started anyway in ${Date.now() - t0} ms`;
+        const started = startEmbeddedPostgres(data, port, PASSWORD, logDir);
+        const outcome = await Promise.race([
+          started.then((h) => h),
+          sleep(60_000).then(() => null),
+        ]);
+        if (outcome === null) {
+          line = 'had not returned after 60 s (left running in the background of this test)';
+          started.then((h) => h.stop()).catch(() => {});
+        } else {
+          await outcome.stop();
+          line = `started anyway in ${Date.now() - t0} ms`;
+        }
       } catch (err) {
         line = `failed in ${Date.now() - t0} ms; the person reads: ${JSON.stringify((err as Error).message.slice(0, 2500))}`;
       }

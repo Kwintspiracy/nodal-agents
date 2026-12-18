@@ -388,10 +388,13 @@ describe.runIf(PROBE && ON_WINDOWS)(
       const base = scratch();
       const script = join(base, 'echo.cjs');
       writeFileSync(script, ECHO);
+      // Around the bound measured on 2026-12-18 (an expanded line of 8118
+      // characters carried, 8218 not), one character at a time near 8191.
+      const LENGTHS = [
+        7900, 7950, 7960, 7965, 7970, 7971, 7972, 7973, 7974, 7975, 7980, 8000, 8200,
+      ];
       const outcomes: string[] = [];
-      for (const n of [
-        7900, 8000, 8050, 8100, 8120, 8140, 8160, 8180, 8191, 8200, 9000, 16000, 32000,
-      ]) {
+      for (const n of LENGTHS) {
         const log = join(base, `out-${n}.log`);
         const sent = ['x'.repeat(n), 'last'];
         // The line cmd.exe reads once the variables are substituted.
@@ -409,7 +412,7 @@ describe.runIf(PROBE && ON_WINDOWS)(
         );
       }
       // A measurement: the bound is where `carried` turns false, in the log above.
-      expect(outcomes).toHaveLength(13);
+      expect(outcomes).toHaveLength(LENGTHS.length);
     }, 300_000);
   },
 );
