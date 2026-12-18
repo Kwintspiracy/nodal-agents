@@ -1,7 +1,7 @@
 // nodal-instances.test.ts — le registre des instances : un fichier par dossier,
 // relu tel quel, retiré par son instance, et jamais ignoré en silence.
 
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import {
   chmodSync,
   existsSync,
@@ -250,6 +250,22 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
     expect(openNodalHome({ NODALAI_HOME: dir }, user).madePrivate.map((c) => c.path)).toEqual([
       dir,
     ]);
+  });
+
+  it('opened once per process, not once per copy of the module: a second copy reads nothing', async () => {
+    // A bundler loads these modules more than once in one process (the
+    // dashboard's start hook and its server actions are built apart). What
+    // one copy read is the process's.
+    const dir = join(user, 'home');
+    openNodalHome({ NODALAI_HOME: dir }, user);
+    widen(dir, 0o755);
+    vi.resetModules();
+    const other = await import('../nodal-instances.ts');
+    expect(other.openNodalHome).not.toBe(openNodalHome); // a second copy indeed
+    // Not read again, so the widening is not seen, and nothing is changed.
+    expect(other.openNodalHome({ NODALAI_HOME: dir }, user).madePrivate).toEqual([]);
+    if (process.platform === 'win32') expect(folderSddl(dir)).not.toMatch(PRIVATE_FOLDER_SDDL);
+    else expect(statSync(dir).mode & 0o777).toBe(0o755);
   });
 
   it('a folder removed and created again under the same path is read again, in the same process', () => {

@@ -507,12 +507,23 @@ function writeAndRead(
  * widened on the same folder after the check are not seen until the next
  * start (the limit is named in the head of this file and in #1217's
  * description).
+ *
+ * Kept on `globalThis`, not in this module, like the checked master keys
+ * (packages/secrets/src/index.ts): a bundler loads this module more than once
+ * in one process (the dashboard's start hook and its server actions are built
+ * apart; a reload during development evaluates it again), and what was read
+ * belongs to the process. A module-level map read the folder again in each
+ * copy (a dashboard config save, measured on #1217).
  */
 interface KnownPrivate {
   readonly identity: string;
   readonly files: ReadonlySet<string>;
 }
-const knownPrivate = new Map<string, KnownPrivate>();
+const knownPrivate: Map<string, KnownPrivate> = ((): Map<string, KnownPrivate> => {
+  const slot = Symbol.for('nodal-agents.shared.known-private-folders');
+  const g = globalThis as unknown as Record<symbol, Map<string, KnownPrivate> | undefined>;
+  return (g[slot] ??= new Map<string, KnownPrivate>());
+})();
 
 /**
  * The folder's identity on disk, or null when nothing is there: its device,
