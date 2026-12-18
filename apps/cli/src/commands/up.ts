@@ -45,6 +45,7 @@ import {
   pidListeningOnPort,
   listenersOnInstallPorts,
   strangersOnInstallPorts,
+  answerStrangers,
   portConflictRefusal,
   formatPortRotation,
 } from '../lib/ports.ts';
@@ -419,11 +420,11 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     // server holds its port on both loopback addresses.
     if (isOurs(listener) && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
   }
-  const strangers = strangersOnInstallPorts(listeners, isOurs);
-
-  if (strangers.length > 0) {
-    throw new Error(portConflictRefusal(strangers, CONFIG_FILE));
-  }
+  // Every stranger is refused or said, never passed over: a start next to a
+  // program on an address `localhost` can lead to is not silent.
+  answerStrangers(strangersOnInstallPorts(listeners, isOurs), CONFIG_FILE, (text) =>
+    console.log(chalk.yellow(text)),
+  );
 
   // Postgres gets a SECOND probe, by DATA DIR. A port scan only sees a process
   // holding a socket, and the orphan that actually hurts holds none: a

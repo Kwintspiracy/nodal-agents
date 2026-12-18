@@ -78,19 +78,25 @@ export function portConflictRefusal(
   foreign: readonly ForeignListener[],
   configFile: string,
 ): string {
-  const lines = foreign
-    .map((s) =>
-      s.pid === null
-        ? `  - ${s.address}:${s.port} is held by a program Nodal-Agents did not start` +
-          ` (this system does not say which pid)`
-        : `  - ${s.address}:${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`,
-    )
-    .join('\n');
+  const lines = foreign.map((s) => heldByLine([`${s.address}:${s.port}`], s.pid)).join('\n');
   return (
     `Port conflict with a process that is not ours:\n${lines}\n\n` +
     `  Nodal-Agents will not kill a process it did not start — it could be your own\n` +
     `  work. Stop it yourself, or change the port in ${configFile}.`
   );
+}
+
+/**
+ * How the launcher names a program on the install's ports, refused or not:
+ * the places it holds (`address:port`), and its pid where the system gives one.
+ * One spelling, so the refusal and the notice of `strangersNotice` name a
+ * program in the same words.
+ */
+function heldByLine(places: readonly string[], pid: number | null): string {
+  const held = `  - ${places.join(', ')} ${places.length > 1 ? 'are' : 'is'} held by`;
+  return pid === null
+    ? `${held} a program Nodal-Agents did not start (this system does not say which pid)`
+    : `${held} pid ${pid}, which Nodal-Agents did not start`;
 }
 
 /** `[::1]` / `127.0.0.1`, the way netstat writes a local address. */
@@ -155,19 +161,82 @@ export async function listenersOnInstallPorts(
   return listeners;
 }
 
+/** What the pre-flight makes of the listeners that are not ours. */
+export interface InstallPortStrangers {
+  /**
+   * On an address the table says that port must be free on
+   * (`installAddressesTakenBy`): they keep `up` from starting, as the refusal
+   * names them.
+   */
+  readonly refused: ForeignListener[];
+  /**
+   * Seen on the port, on an address the table does not require (`[::1]` of
+   * the database port, a network address): `up` starts, and says them
+   * (`strangersNotice`).
+   */
+  readonly seen: InstallPortListener[];
+}
+
 /**
- * The listeners that keep `up` from starting, as the refusal names them: not
- * ours, and on an address the table says that port must be free on
- * (`installAddressesTakenBy`). A program on `[::1]` of the database port, or
- * on a network address, is not one: the server does not need it.
+ * Every listener on the install's ports that is not ours, sorted by ONE rule
+ * (`installAddressesTakenBy`): refused, or seen and said. None is passed over
+ * in silence.
  */
 export function strangersOnInstallPorts(
   listeners: readonly InstallPortListener[],
   isOurs: (listener: InstallPortListener) => boolean,
-): ForeignListener[] {
-  return listeners
-    .filter((l) => !isOurs(l) && installAddressesTakenBy(l.name, l.address).length > 0)
-    .map(({ port, address, pid }) => ({ port, address, pid }));
+): InstallPortStrangers {
+  const refused: ForeignListener[] = [];
+  const seen: InstallPortListener[] = [];
+  for (const l of listeners) {
+    if (isOurs(l)) continue;
+    if (installAddressesTakenBy(l.name, l.address).length > 0)
+      refused.push({ port: l.port, address: l.address, pid: l.pid });
+    else seen.push(l);
+  }
+  return { refused, seen };
+}
+
+/**
+ * What `up`'s pre-flight does with the strangers on its ports, all of them:
+ * the ones it does not refuse it says (`say`), then it throws THE refusal if
+ * any is refused. Said first, so a refusal never hides them.
+ */
+export function answerStrangers(
+  strangers: InstallPortStrangers,
+  configFile: string,
+  say: (text: string) => void,
+): void {
+  const notice = strangersNotice(strangers.seen);
+  if (notice !== '') say(notice);
+  if (strangers.refused.length > 0)
+    throw new Error(portConflictRefusal(strangers.refused, configFile));
+}
+
+/**
+ * What `up` says of the programs it saw on its ports and does not refuse
+ * (`InstallPortStrangers.seen`): one line per program, named as the refusal
+ * names it, then what that changes and what to do. Empty when there are none.
+ */
+function strangersNotice(seen: readonly InstallPortListener[]): string {
+  if (seen.length === 0) return '';
+  const byPid = new Map<number, string[]>();
+  for (const l of seen) {
+    const places = byPid.get(l.pid) ?? [];
+    const place = `${l.address}:${l.port}`;
+    if (!places.includes(place)) places.push(place);
+    byPid.set(l.pid, places);
+  }
+  const served = [...new Set(seen.map((l) => INSTALL_PORT_ADDRESSES[l.name].served))].join(' or ');
+  const lines = [...byPid].map(([pid, places]) => heldByLine(places, pid)).join('\n');
+  return (
+    `On this install's ports, programs Nodal-Agents did not start, on addresses it does not need:\n` +
+    `${lines}\n\n` +
+    `  Nodal-Agents connects to these ports on ${served} only and never reaches them.\n` +
+    `  A tool that reaches one of these ports by the address above, or by a name such\n` +
+    `  as localhost that can lead there, may reach that program instead. Point such a\n` +
+    `  tool at ${served}, or stop that program.`
+  );
 }
 
 /** One configured port, read on every address the table says it must be free on. */
