@@ -6,7 +6,7 @@ import { rmSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync
 import { unregisterNodalInstance } from '@nodal-agents/shared/nodal-instances';
 import { join, sep } from 'node:path';
 import { CONFIG_DIR, PG_DATA_DIR } from '../lib/config.ts';
-import { acquireStartLock } from '../lib/start-lock.ts';
+import { acquireStartLock, checkNodalFolder } from '../lib/start-lock.ts';
 import {
   describeUnstopped,
   inspectPidCommand,
@@ -116,6 +116,13 @@ export async function runReset(
   down: () => Promise<DownResult> = runDown,
   disk: ResetDisk = realDisk,
 ): Promise<void> {
+  // Whether there was a home at all, before the check creates it: the path
+  // alone, nothing in it is read. Said at the end ("was already empty").
+  const hadHome = existsSync(CONFIG_DIR);
+  // The folder next, as in `up` and `init` (lib/start-lock.ts): made private or
+  // refused, said as a step, before the question is asked and before anything
+  // in it is read, stopped or deleted.
+  checkNodalFolder(process.env);
   if (!options.yes) {
     const { confirm } = await prompts({
       type: 'confirm',
@@ -136,13 +143,12 @@ export async function runReset(
   // protects, the folder a start reads and writes. While a start or an `init`
   // holds it, reset stops at once with START_LOCK_HELD naming the holder,
   // having stopped nothing and deleted nothing; once it holds it, no start can
-  // begin until the home is set aside. Taken like `up` takes it: the folder
-  // created and made private first (the lock lives in it, and nothing in a
-  // folder others can write is read), then the lock. A folder that cannot be
-  // private stops reset too, before it stops or deletes anything: the way out
-  // is the folder's own advice. `down` does NOT take it: it is how a start
-  // that hangs is stopped.
-  const hadHome = existsSync(CONFIG_DIR);
+  // begin until the home is set aside. The folder was checked above, before
+  // the question; the lock checks it again, which reads nothing again in this
+  // process. A folder that cannot be private stopped reset there, before it
+  // asked, stopped or deleted anything: the way out is the folder's own
+  // advice. `down` does NOT take the lock: it is how a start that hangs is
+  // stopped.
   const lock = await acquireStartLock('reset');
   try {
     await resetHoldingTheLock(hadHome, down, disk);
