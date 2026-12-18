@@ -6,8 +6,10 @@
 // @nodal-agents/test-kit — one scanner, every package, no local copies to drift.
 
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import {
   scanForAgentSlugs,
   scanForHardcodedUuids,
@@ -22,6 +24,7 @@ import {
   scanForPattern,
   scanForOwnServerByName,
   scanForGitSpawnOutsideLauncher,
+  listSourceFiles,
 } from '@nodal-agents/test-kit';
 
 const srcDir = join(fileURLToPath(import.meta.url), '..', '..');
@@ -78,7 +81,7 @@ describe('architecture invariants', () => {
     assertNoViolations('chemin ~/.nodalai recopié', violations);
   });
 
-  it('hosts the ONE reader and writer of the state files — in apps/, packages/ and scripts/ @cap:installer-et-demarrer/moteur', () => {
+  it('the state files are read and written only through state-files.ts; the other lines that name one are listed (three developer scripts read config.json), and so are the files that know their path @cap:installer-et-demarrer/moteur', () => {
     // Repo-wide, like the two rules above: the config had two writers (CLI and
     // dashboard), both truncating it in place, and the bench wrote a third.
     //
@@ -228,16 +231,8 @@ describe('architecture invariants', () => {
       'config.json écrit hors de nodal-config-file.ts',
       scan(/\bNODAL_CONFIG_FILE\b|\bserializeNodalConfig\(/, 'config-written-elsewhere'),
     );
-    // A change that ignores the config it is given writes back a copy from
-    // earlier: `update…(() => saved)`. Its form is refused wherever it is
-    // called (the CLI's `updateConfig`, the dashboard's `updateNodalaiConfig`).
-    assertNoViolations(
-      'changement de config.json qui ignore la config à jour',
-      scan(
-        /\bupdate(?:Config|NodalaiConfig|NodalConfigFile)\(\s*(?:[\w.]+,\s*)?\(\s*(?:_\w*)?\s*\)\s*=>/,
-        'config-change-ignores-current',
-      ),
-    );
+    // A change that ignores the config it is given: see the describe at the end
+    // of this file, which reads the code rather than the shape of a parenthesis.
   });
 
   it('hosts the ONE launcher of git — no git started for Nodal itself anywhere else in apps/ or packages/', () => {
@@ -322,5 +317,149 @@ describe('architecture invariants', () => {
       'copie de projectKey',
       scanForProjectKeyCopies({ srcDir, skipFiles: ['project-key.ts'] }),
     );
+  });
+});
+
+// ─── A change of config.json that ignores the config it is given ────────────
+//
+// `updateConfig`, `updateNodalaiConfig` and `updateNodalConfigFile` hand their
+// change the config AS IT IS at the write. A change that does not read it
+// writes back a copy from earlier: `update…((current) => saved)` erased what
+// another program changed meanwhile, whatever its parameter is called. The
+// check reads the code (TypeScript's parser): a change written inline must
+// USE its parameter; a change passed by name is allowed only in the two
+// functions that forward their own caller's change, listed below.
+
+/** Each changer, and the position of its change among its arguments. */
+const CONFIG_CHANGERS = new Map([
+  ['updateConfig', 0],
+  ['updateNodalaiConfig', 0],
+  ['updateNodalConfigFile', 1],
+]);
+
+/** The functions that hand on their caller's change as it is, and why. */
+const CHANGE_FORWARDERS: readonly { file: string; why: string }[] = [
+  { file: 'apps/cli/src/lib/config.ts', why: "the CLI's updateConfig: its own caller's change" },
+  { file: 'apps/web/src/lib/cli-config.ts', why: "the dashboard's updateNodalaiConfig: same" },
+];
+
+/** The names a parameter binds: `current`, or every name a pattern unpacks. */
+function boundNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : boundNames(e.name)));
+}
+
+/** True when `body` reads one of `names` (a declaration of the name is not a read). */
+function reads(body: ts.Node, names: readonly string[]): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isIdentifier(n) && names.includes(n.text)) {
+      const p = n.parent;
+      const declares =
+        (ts.isPropertyAssignment(p) && p.name === n) ||
+        (ts.isPropertyAccessExpression(p) && p.name === n) ||
+        (ts.isBindingElement(p) && p.propertyName === n);
+      if (!declares) found = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(body);
+  return found;
+}
+
+/** Each call of a config changer in `source` whose change ignores its parameter. */
+function changesIgnoringCurrent(file: string, source: string): string[] {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      CONFIG_CHANGERS.has(n.expression.text)
+    ) {
+      const change = n.arguments[CONFIG_CHANGERS.get(n.expression.text)!];
+      const at = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}`;
+      if (change && (ts.isArrowFunction(change) || ts.isFunctionExpression(change))) {
+        const first = change.parameters[0];
+        if (!first || !reads(change.body, boundNames(first.name))) {
+          out.push(`${at}: the change does not read the config it is given`);
+        }
+      } else if (!CHANGE_FORWARDERS.some((f) => file.endsWith(f.file))) {
+        out.push(`${at}: a change passed by name, outside the two forwarders`);
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+describe('a change of config.json uses the config it is given @cap:installer-et-demarrer/moteur', () => {
+  it('a change that ignores its parameter is refused, whatever the parameter is called', () => {
+    for (const src of [
+      'await updateConfig(() => saved);',
+      'await updateConfig((current) => saved);',
+      'await updateNodalaiConfig((c) => ({ ...saved, ports: c0 }));',
+      'await updateNodalConfigFile(path, function (cfg) { return saved; });',
+      'await updateConfig(({ ports }) => saved);',
+      'await updateConfig((current) => saved, configFile);',
+    ]) {
+      expect(changesIgnoringCurrent('x.ts', src), src).toHaveLength(1);
+    }
+  });
+
+  it('a change that reads its parameter passes, in every form it is written', () => {
+    for (const src of [
+      'await updateConfig((current) => ({ ...current, ports }));',
+      'await updateConfig((c) => { const n = { ...c }; return n; });',
+      'await updateNodalConfigFile(path, (cfg) => ({ ...cfg, a: 1 }));',
+      'await updateConfig((c) => ({ ...c, a: 1 }), configFile);',
+      'await updateConfig(({ ports, ...rest }) => ({ ...rest, ports: { ...ports, web: 1 } }));',
+    ]) {
+      expect(changesIgnoringCurrent('x.ts', src), src).toEqual([]);
+    }
+  });
+
+  it('a change passed by name is refused outside the two forwarders', () => {
+    expect(
+      changesIgnoringCurrent('apps/cli/src/commands/up.ts', 'updateConfig(keepSaved);'),
+    ).toHaveLength(1);
+    expect(
+      changesIgnoringCurrent(
+        'apps/cli/src/lib/config.ts',
+        'return updateNodalConfigFile(configFile, change);',
+      ),
+    ).toEqual([]);
+  });
+
+  it('no change in apps/, packages/ or scripts/ ignores the config it is given', () => {
+    const repo = join(srcDir, '..', '..', '..');
+    const norm = (f: string): string => f.split('\\').join('/');
+    const found: string[] = [];
+    let calls = 0;
+    for (const root of ['apps', 'packages', 'scripts']) {
+      for (const f of listSourceFiles(join(repo, root), {
+        skipDirs: ['tests', '__tests__'],
+        extensions: ['.ts', '.tsx', '.mjs'],
+      })) {
+        const text = readFileSync(f, 'utf8');
+        if (![...CONFIG_CHANGERS.keys()].some((n) => text.includes(`${n}(`))) continue;
+        calls++;
+        found.push(...changesIgnoringCurrent(norm(f).slice(norm(repo).length + 1), text));
+      }
+    }
+    expect(found).toEqual([]);
+    // Each listed forwarder still hands on a change by name: a stale entry
+    // would cover a new one.
+    for (const f of CHANGE_FORWARDERS) {
+      const own = changesIgnoringCurrent(
+        'not-a-forwarder.ts',
+        readFileSync(join(repo, f.file), 'utf8'),
+      );
+      expect(own, `${f.file} no longer forwards a change: remove it from the list`).toHaveLength(1);
+    }
+    // The scan reads the files that call a changer: if it read none, it proves nothing.
+    expect(calls).toBeGreaterThanOrEqual(4);
   });
 });
