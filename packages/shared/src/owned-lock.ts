@@ -388,9 +388,11 @@ export interface OwnedLock {
   /**
    * Remove the file if it still holds our nonce. Synchronous; never throws
    * (it also runs at process exit). Done once the file is no longer ours: a
-   * removal that fails is written to stderr as LOCK_NOT_RELEASED and the lock
-   * stays held, tried again at the next call and at exit; the next taker
-   * finds the holder gone once this process has ended.
+   * file that says nothing readable is not ours and is left as it is (the
+   * next take says LOCK_UNREADABLE, with what to do). A reading or a removal
+   * that fails is written to stderr as LOCK_NOT_RELEASED and the lock stays
+   * held, tried again at the next call and at exit; the next taker finds the
+   * holder gone once this process has ended.
    */
   release(): void;
 }

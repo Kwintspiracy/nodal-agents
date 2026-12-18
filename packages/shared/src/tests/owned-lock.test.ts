@@ -355,6 +355,21 @@ describe.each(forms)('$name @cap:installer-et-demarrer/moteur', (form) => {
     expect(process.listeners('exit')).not.toContain(lock.release);
   });
 
+  it('a file that says nothing readable at release: left as it is, the lock released, the next take says LOCK_UNREADABLE', async () => {
+    const path = join(newDir(), 'x.lock');
+    const lock = await form.take(path);
+    writeFileSync(path, 'not a holder');
+    lock.release();
+    expect(readFileSync(path, 'utf-8')).toBe('not a holder');
+    expect(process.listeners('exit')).not.toContain(lock.release);
+    const err = await refusal(form.take(path));
+    expect(err.code).toBe('LOCK_UNREADABLE');
+    expect(err.message).toContain(
+      `${path} does not say who holds it. If no process holds it, delete that file.`,
+    );
+    expect(readFileSync(path, 'utf-8')).toBe('not a holder');
+  });
+
   it.skipIf(process.platform !== 'win32')(
     'Windows: another program holding the lock file a moment delays the release, never fails it',
     async () => {
