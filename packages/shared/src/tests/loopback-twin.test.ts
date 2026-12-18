@@ -560,15 +560,17 @@ function acceptWebSockets(server: Server): void {
 
 // Out of descriptors, for real: a child process whose limit is lowered (`ulimit
 // -n`, POSIX shells only) runs a server and its twin; connections through the
-// twin are opened until the process has no descriptor left. What libuv then
-// does at accept() is the system's business (it may drop the connection
-// itself, or hand Node an EMFILE that Node emits on the server); either way the
-// twin is not LOST: the process does not exit, and once the connections are
-// gone the twin serves again. What the child wrote is printed, so the CI log
-// shows which of the two happened.
-const posix = process.platform !== 'win32';
+// twin are opened until the process has no descriptor left (its highest count
+// is read from /proc/self/fd, Linux). What libuv then does at accept() is the
+// system's business: on Linux its "EMFILE trick" closes the pending connections
+// itself and Node sees nothing; when the trick fails, Node's `onconnection`
+// (lib/net.js) emits 'error' with syscall 'accept' and the handle keeps
+// listening. Either way the twin is not LOST: the process does not exit, and
+// once the connections are gone the twin serves again. What the child wrote is
+// printed, so the CI log shows which of the two happened.
+const posix = process.platform === 'linux';
 describe.skipIf(!V6 || !posix)(
-  `out of descriptors in the server's process${V6 && posix ? '' : ' [SKIPPED: needs an IPv6 loopback and a POSIX shell for ulimit]'} @cap:installer-et-demarrer/moteur`,
+  `out of descriptors in the server's process${V6 && posix ? '' : ' [SKIPPED: needs an IPv6 loopback, and Linux for ulimit and /proc]'} @cap:installer-et-demarrer/moteur`,
   () => {
     it('the twin is not lost: the process stays up and the twin serves again once descriptors are back', async () => {
       const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
@@ -597,7 +599,12 @@ describe.skipIf(!V6 || !posix)(
           `  log: { warn: (m) => console.log(m), error: (m) => console.log(m) },\n` +
           `});\n` +
           `console.log('READY ' + port);\n` +
-          `setInterval(() => {}, 1000);\n`,
+          // How many descriptors the process holds, at its highest: the proof
+          // that it did run out.
+          `const { readdirSync } = await import('node:fs');\n` +
+          `let most = 0;\n` +
+          `setInterval(() => { most = Math.max(most, readdirSync('/proc/self/fd').length); }, 20);\n` +
+          `setInterval(() => console.log('FDS ' + most), 500);\n`,
       );
       const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href;
       const child = spawn(
@@ -638,7 +645,12 @@ describe.skipIf(!V6 || !posix)(
       for (const s of held) s.destroy();
       await new Promise((r) => setTimeout(r, 1500));
 
-      console.warn(`[emfile child] ${lines.join(' | ')}`);
+      console.warn(`[emfile child] ${lines.filter((l) => !l.startsWith('FDS ')).join(' | ')}`);
+      const most = Math.max(
+        ...lines.filter((l) => l.startsWith('FDS ')).map((l) => Number(l.slice(4))),
+      );
+      console.warn(`[emfile child] highest descriptor count ${most} of 256`);
+      expect(most).toBeGreaterThanOrEqual(250);
       expect(child.exitCode).toBeNull();
       expect(lines.filter((l) => l.startsWith('EXIT '))).toEqual([]);
       expect(lines.some((l) => l.includes('LOOPBACK_TWIN_LOST'))).toBe(false);

@@ -32,7 +32,9 @@
 // an error while accepting one connection (EMFILE, out of descriptors) leaves
 // the listener listening (Node's `onconnection` in lib/net.js emits 'error'
 // with syscall 'accept' and returns, the handle untouched), so it is reported
-// to `onAcceptError` with its code and the twin goes on.
+// to `onAcceptError` with its code and the twin goes on. (On Linux, out of
+// descriptors, libuv usually absorbs the failed accepts itself and Node sees
+// nothing: measured in the tests.)
 //
 // BOUNDED: a twin carries at most LOOPBACK_TWIN_MAX_CONNECTIONS connections at
 // once (Node's `maxConnections`; beyond it a connection is closed at once and
