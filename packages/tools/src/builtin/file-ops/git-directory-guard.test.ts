@@ -998,7 +998,7 @@ describe('a folder git reads as its own is git data, whatever its name @cap:trav
     await expect(resolveWritePath(ctx(), 'almost/HEAD')).rejects.toMatchObject({
       code: GIT,
       message: expect.stringContaining(
-        `writing HEAD would make ${join(WS, 'almost')} a folder git reads as a repository: it already holds objects and refs`,
+        `${join(WS, 'almost')} holds objects and refs: file tools do not create or replace an entry named HEAD in such a folder, whatever it would contain`,
       ),
     });
     await mkdir(join(WS, 'wt2'));
@@ -1028,16 +1028,67 @@ describe('a folder git reads as its own is git data, whatever its name @cap:trav
     await expectRefused(() => fileWrite('wtmeta/index'), GIT);
   });
 
-  it('a write that COMPLETES a git directory: HEAD into objects/ + refs/, objects/ into HEAD + refs/', async () => {
+  it('a VALID HEAD that would complete a git directory (objects/ + refs/ present): refused', async () => {
     await mkdir(join(WS, 'half', 'objects'), { recursive: true });
     await mkdir(join(WS, 'half', 'refs'), { recursive: true });
-    await expectRefused(() => fileWrite('half/HEAD'), GIT);
+    const before = await tree(WS);
+    const out = (await fileWriteTool.execute(
+      { path: 'half/HEAD', content: 'ref: refs/heads/main\n', create_dirs: false },
+      ctx(),
+    )) as { ok: boolean; code?: string; reason?: string };
+    expect(out).toMatchObject({ ok: false, code: GIT });
+    expect(out.reason).toContain(
+      `${join(WS, 'half')} holds objects and refs: file tools do not create or replace an entry named HEAD`,
+    );
+    expect(await tree(WS)).toEqual(before);
     // The name as Windows or macOS would create it is judged the same way.
     await expectRefused(() => fileWrite('half/head.'), GIT);
+  });
+
+  it('the NAME rule: any content written as HEAD next to objects/ + refs/ is refused, git would not read it', async () => {
+    // git would not take "meeting notes" for a HEAD; the guard does not read
+    // what is about to be written: the name decides, before approval.
+    await mkdir(join(WS, 'assets', 'objects'), { recursive: true });
+    await mkdir(join(WS, 'assets', 'refs'), { recursive: true });
+    const out = (await fileWriteTool.execute(
+      { path: 'assets/HEAD', content: 'meeting notes\n', create_dirs: false },
+      ctx(),
+    )) as { ok: boolean; code?: string; reason?: string };
+    expect(out).toMatchObject({ ok: false, code: GIT });
+    expect(out.reason).toContain('whatever it would contain');
+    expect(await readdir(join(WS, 'assets'))).toEqual(['objects', 'refs']);
+    // Symmetric, next to a valid HEAD: objects/ when refs/ is there, and a commondir.
     await mkdir(join(WS, 'half2', 'refs'), { recursive: true });
     await writeFile(join(WS, 'half2', 'HEAD'), 'ref: refs/heads/main\n');
     await expectRefused(() => fileWrite('half2/objects/pack/x'), GIT);
     await expectRefused(() => fileWrite('half2/commondir'), GIT);
+  });
+
+  it('objects and refs as FILES next to a valid HEAD: a git directory, as Git for Windows reads it', async () => {
+    // git tests them with access(X_OK), which Git for Windows reduces to
+    // existence (compat/mingw.c, mingw_access): one rule takes that reading.
+    await mkdir(join(WS, 'flat'));
+    await writeFile(join(WS, 'flat', 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(join(WS, 'flat', 'objects'), '');
+    await writeFile(join(WS, 'flat', 'refs'), '');
+    await expect(resolveWritePath(ctx(), 'flat/notes.md')).rejects.toMatchObject({
+      code: GIT,
+      message: expect.stringContaining(
+        `${join(WS, 'flat')} is a folder git reads as a repository: it holds a valid HEAD, objects and refs`,
+      ),
+    });
+  });
+
+  it('a valid HEAD next to a commondir that points nowhere: git data, a closed choice (commondir is not followed)', async () => {
+    // git itself would follow it and find no objects/refs; the guard does not
+    // read outside its scope, and treats the worktree mark as git's.
+    await mkdir(join(WS, 'orphan'));
+    await writeFile(join(WS, 'orphan', 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(join(WS, 'orphan', 'commondir'), '../does-not-exist\n');
+    await expect(resolveWritePath(ctx(), 'orphan/index')).rejects.toMatchObject({
+      code: GIT,
+      message: expect.stringContaining('it holds a valid HEAD and a commondir'),
+    });
   });
 
   it('every guarded write refuses a path in a bare repository', async () => {

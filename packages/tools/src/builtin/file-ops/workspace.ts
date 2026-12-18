@@ -810,28 +810,57 @@ async function isHeadRef(path: string, requestedPath: string): Promise<boolean> 
   return /^ref:\s*refs\//.test(text) || /^[0-9a-f]{40}/i.test(text);
 }
 
+/** git's names for the entries that make a git directory, as the agent reads them. */
+const GIT_DIR_ENTRIES: Readonly<Record<string, string>> = {
+  head: 'HEAD',
+  objects: 'objects',
+  refs: 'refs',
+  commondir: 'commondir',
+};
+
 /**
- * Whether `dir` is a git directory once the write has added `next` to it, by
- * git's own test (`is_git_directory`, setup.c): a valid `HEAD`, and `objects`
- * and `refs`, or a `commondir` (a worktree's git directory; where it points is
- * not followed: present is enough). `next` is the entry the write creates or
- * goes through in `dir`, counted as present: writing `HEAD` into a folder that
- * has `objects` and `refs` makes it git's. A folder the write creates holds
- * one entry, so it never is one. No git process is run.
+ * Whether the folder `dir` is git's data for a write that goes through it to
+ * `next`, and why. Two readings, said as they are:
  *
- * Null when it is not one; otherwise the sentence that says why, naming the
- * folder and what git recognises in it, for the agent to read.
+ *   - What is ALREADY on disk is read the way git reads it
+ *     (`is_git_directory`, setup.c): a valid `HEAD` (`validate_headref`: a
+ *     link to `refs/…`, a file starting with `ref: refs/…` or an object id),
+ *     and `objects` and `refs`, or a `commondir`.
+ *   - What the write is about to create or replace is judged by its NAME
+ *     only. In a folder that holds `objects` and `refs`, a file tool does not
+ *     create or replace an entry named `HEAD`, whatever it would contain;
+ *     next to a valid `HEAD`, it does not create or replace `objects` or
+ *     `refs` when that completes the pair, nor a `commondir`. The content to
+ *     come is not known when the path is judged, before approval, and a
+ *     refusal must not depend on the tool that writes.
+ *
+ * `objects`, `refs` and `commondir` count by existence, of any type. git
+ * tests `objects` and `refs` with `access(…, X_OK)`, and Git for Windows'
+ * `access` drops `X_OK` (compat/mingw.c, `mingw_access`: "X_OK is not
+ * supported by the MSVCRT version"), so a FILE with that name is enough
+ * there; one rule on every system takes that broader reading.
+ *
+ * A `commondir` is not followed: git reads it and looks for `objects` and
+ * `refs` where it points (`get_common_dir_noenv`); here a valid `HEAD` next to
+ * a `commondir` is git's data whatever it points to. A closed choice: it is
+ * the mark of a linked worktree's git directory, and following it would read
+ * outside the scope.
+ *
+ * Null when the folder is not git's data; otherwise the sentence that says
+ * why, naming the folder, for the agent to read. No git process is run.
  */
 async function gitDirectoryReason(
   dir: string,
   next: string | undefined,
   requestedPath: string,
 ): Promise<string | null> {
-  const added = next === undefined ? null : gitEntryName(next);
-  if (added !== 'head' && !(await isHeadRef(joinPath(dir, 'HEAD'), requestedPath))) return null;
-  const has = async (entry: string) =>
-    added === entry ||
-    (await stat(joinPath(dir, entry)).then(
+  const name = next === undefined ? null : gitEntryName(next);
+  const adds = name !== null && name in GIT_DIR_ENTRIES ? name : null;
+  // HEAD first, as git does: without one, nothing else is read.
+  const head = await isHeadRef(joinPath(dir, 'HEAD'), requestedPath);
+  if (!head && adds !== 'head') return null;
+  const exists = (entry: string) =>
+    stat(joinPath(dir, entry)).then(
       () => true,
       (err: NodeJS.ErrnoException) => {
         if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
@@ -840,19 +869,38 @@ async function gitDirectoryReason(
           `Failed to read "${joinPath(dir, entry)}" while resolving "${requestedPath}": ${err.message}`,
         );
       },
-    ));
-  let parts: string[];
-  if (await has('commondir')) parts = ['head', 'commondir'];
-  else if ((await has('objects')) && (await has('refs'))) parts = ['head', 'objects', 'refs'];
-  else return null;
-  const label = (p: string) =>
-    p === 'head' ? 'a valid HEAD' : p === 'commondir' ? 'a commondir' : p;
-  const held = parts.filter((p) => p !== added).map(label);
+    );
+  const commondir = await exists('commondir');
+  const objects = await exists('objects');
+  const refs = await exists('refs');
   const list = (xs: string[]) =>
     xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
-  return added !== null && parts.includes(added)
-    ? `writing ${next} would make ${dir} a folder git reads as a repository: it already holds ${list(held)}`
-    : `${dir} is a folder git reads as a repository: it holds ${list(held)}`;
+
+  if (head && (commondir || (objects && refs))) {
+    const held = commondir ? ['a valid HEAD', 'a commondir'] : ['a valid HEAD', 'objects', 'refs'];
+    return `${dir} is a folder git reads as a repository: it holds ${list(held)}`;
+  }
+  if (adds === null) return null;
+  const after = {
+    head: head || adds === 'head',
+    commondir: commondir || adds === 'commondir',
+    objects: objects || adds === 'objects',
+    refs: refs || adds === 'refs',
+  };
+  if (!(after.head && (after.commondir || (after.objects && after.refs)))) return null;
+  const held = [
+    ...(head ? ['a valid HEAD'] : []),
+    ...(after.commondir
+      ? commondir
+        ? ['a commondir']
+        : []
+      : [...(objects ? ['objects'] : []), ...(refs ? ['refs'] : [])]),
+  ];
+  const entry = GIT_DIR_ENTRIES[adds];
+  return (
+    `${dir} holds ${list(held)}: file tools do not create or replace an entry named ` +
+    `${entry} in such a folder, whatever it would contain`
+  );
 }
 
 /**
@@ -864,9 +912,10 @@ async function gitDirectoryReason(
  *     target, or a `.git` that is a link itself; `realpath` would have
  *     collapsed the last two;
  *   - the FOLDER: each existing directory the path goes through, the root
- *     included, is a git directory once the write adds the next name to it
- *     (`gitDirectoryReason`): a bare repository, the target of a `gitdir:`
- *     file, a folder that `HEAD` would complete.
+ *     included, is git's data (`gitDirectoryReason`): a bare repository, the
+ *     target of a `gitdir:` file, or a folder where the entry the path
+ *     creates is named `HEAD`, `objects`, `refs` or `commondir` and would
+ *     complete one.
  * A path, or a link on the way, that leaves every root of `scope` is refused
  * there (`path_traversal_blocked`): it is never judged by another rule. The
  * part that does not exist yet is read as written. Null when the path stays
@@ -926,8 +975,9 @@ async function gitDataOnTheWay(
  * write was resolved in. Throws `WorkspaceError`:
  *   - `git_directory_write_refused` when `path` is, or is inside, git's own
  *     data: a `.git` directory or `.git` file, a folder git reads as a git
- *     directory (a bare repository, a separate git directory), or one the
- *     write would make into one;
+ *     directory (a bare repository, a separate git directory), or an entry
+ *     named `HEAD`, `objects`, `refs` or `commondir` that would complete one
+ *     (judged by its name, `gitDirectoryReason`);
  *   - `path_traversal_blocked` when `path`, a link on its way, or its real
  *     landing place lies under no root of `scope`.
  *
