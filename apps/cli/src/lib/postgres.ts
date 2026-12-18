@@ -567,21 +567,13 @@ export const PG_USER = 'nodalai';
 export const PG_DATABASE = 'nodalai';
 
 /**
- * Connection URL for the embedded cluster.
- *
- * The password is percent-encoded: a minted one is base64url and safe today, but
- * a hand-edited config.json could contain `@` or `:` and silently produce a URL
- * pointing at the wrong host.
- */
-/**
- * A client of the install's database, on the address the database listens on
- * (INSTALL_PORT_ADDRESSES), the same as `buildPgUrl`. Never the embedded-postgres
- * package's default host, `localhost`: it may resolve to `::1` first, an
- * address Nodal does not hold for the database, and whatever listens there
- * would be handed the role's password. Every client the CLI opens on its
- * database goes through here (the package's `createDatabase` included, which
- * would connect to `localhost`); test-kit's `scanForOwnServerByName` refuses a
- * client built without an address.
+ * A client of the install's database, on the address the database is served
+ * on (INSTALL_PORT_ADDRESSES), the same as `buildPgUrl`. Never the
+ * embedded-postgres package's default host, `localhost`, which can resolve to
+ * `::1` first, an address Nodal does not hold for the database. Every client
+ * the CLI opens on its database goes through here (the package's
+ * `createDatabase` included, which would connect to `localhost`); test-kit's
+ * `scanForOwnServerByName` refuses a client built without an address.
  */
 export function installDbClient<C>(
   pg: { getPgClient: (database?: string, host?: string) => C },
@@ -590,6 +582,13 @@ export function installDbClient<C>(
   return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.served);
 }
 
+/**
+ * Connection URL for the embedded cluster.
+ *
+ * The password is percent-encoded: a minted one is base64url and safe today, but
+ * a hand-edited config.json could contain `@` or `:` and silently produce a URL
+ * pointing at the wrong host.
+ */
 export function buildPgUrl(port: number, password: string): string {
   return `postgresql://${PG_USER}:${encodeURIComponent(password)}@127.0.0.1:${port}/${PG_DATABASE}`;
 }
