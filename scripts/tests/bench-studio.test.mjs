@@ -383,11 +383,10 @@ describe('Bench Studio never touches the running stack', () => {
     const { launchLedger } = await import('../../apps/web/src/lib/launch-ledger.ts');
     const home = join(mkdtempSync(join(tmpdir(), 'studio-claims-')), '.nodalai');
     const env = studioEnv({ PATH: 'p', NODALAI_HOME: home }, 4320, GATE, CSRF, 'k'.repeat(64));
-    const exp = Date.now() + 600_000;
-    expect(await launchLedger(env).claim('studio-nonce', exp, Date.now())).toBe(true);
+    expect(await launchLedger(env).claim('studio-nonce')).toBe(true);
     expect(readdirSync(join(home, 'launch-claims'))).toHaveLength(1);
     // A restarted studio process: a new ledger, nothing kept in memory.
-    expect(await launchLedger({ ...env }).claim('studio-nonce', exp, Date.now())).toBe(false);
+    expect(await launchLedger({ ...env }).claim('studio-nonce')).toBe(false);
   });
 
   it('outside studio mode the config is the ordinary one: studio files are no route, even on a LAN dev stack', async () => {

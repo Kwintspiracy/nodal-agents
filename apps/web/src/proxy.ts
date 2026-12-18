@@ -217,8 +217,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     let first: boolean;
     try {
       // Under the Nodal folder, shared by every dashboard process and kept
-      // across restarts (lib/launch-ledger.ts).
-      first = await launchLedger(process.env).claim(verdict.nonce, verdict.expiresAt, now);
+      // for good (lib/launch-ledger.ts). Recorded only now, after the
+      // signature and the expiry were verified.
+      first = await launchLedger(process.env).claim(verdict.nonce);
     } catch (err) {
       // Invariant 4: a link whose use cannot be recorded is refused, never
       // accepted unrecorded (it would be accepted again).
