@@ -16,10 +16,13 @@
 //     when it proves who sends it by a credential a page cannot have by itself
 //     (the install's worker secret, its API token, a paired device's key: an
 //     explicit header, never a cookie the browser attaches on its own), or
-//     when it comes from a page this very server serves (its Origin is the
-//     request's own Host: the dashboard's own pages). Where a page lives never counts: a private
-//     address, another port of this machine, the dashboard's origin calling the
-//     runner are all refused without a credential. The runner serves no page,
+//     when it comes from a page this very server serves: its Origin is exactly
+//     the origin the request was addressed to, scheme, host and port (the
+//     request's own Host, with the scheme APP_URL declares for that address,
+//     plain http otherwise: see `addressedOrigin`). Where a page lives never
+//     counts: a private address, another port of this machine, the http
+//     spelling of an https address, the dashboard's origin calling the runner
+//     are all refused without a credential. The runner serves no page,
 //     so every request with an `Origin` and no credential is refused there.
 //     A request with NO `Origin` is not sent on behalf of a page, and this rule
 //     does not apply to it.
@@ -93,22 +96,41 @@ export function isAllowedHost(host: string | null | undefined, appUrl?: string):
 }
 
 /**
- * True when `origin` is the origin of a page served under `host`: same
- * hostname and same port, the port defaulting by the Origin's scheme on both
- * sides (the Host is read with the Origin's scheme, so `localhost` and
- * `localhost:80` compare equal for an `http:` page).
+ * The origin this request was addressed to, computed from what the server
+ * knows and never from the `Origin` header. The authority is the request's
+ * `Host` (the Host rule has already accepted it). The scheme is APP_URL's when
+ * the Host is APP_URL's authority (same hostname and port, ports defaulted by
+ * APP_URL's scheme), plain `http` otherwise: the dashboard's own server only
+ * speaks http, and TLS lives in front of it, at the address APP_URL declares.
  */
-function isSameOrigin(origin: string, host: string | null | undefined): boolean {
+function addressedOrigin(host: string, appUrl: string | undefined): string {
+  const declared = appUrl && URL.canParse(appUrl) ? new URL(appUrl) : null;
+  const scheme =
+    declared !== null &&
+    (declared.protocol === 'http:' || declared.protocol === 'https:') &&
+    new URL(`${declared.protocol}//${host}`).host === declared.host
+      ? declared.protocol
+      : 'http:';
+  return new URL(`${scheme}//${host}`).origin;
+}
+
+/**
+ * True when `origin` is exactly the origin this request was addressed to:
+ * scheme, host and port all count. `null`, unparseable and non-http(s)
+ * origins never match.
+ */
+function isOwnOrigin(
+  origin: string,
+  host: string | null | undefined,
+  appUrl: string | undefined,
+): boolean {
   if (!host) return false;
-  let page: URL;
   try {
-    page = new URL(origin);
-  } catch {
-    return false;
-  }
-  if (page.protocol !== 'http:' && page.protocol !== 'https:') return false;
-  try {
-    return new URL(`${page.protocol}//${host.trim()}`).host === page.host;
+    const page = new URL(origin);
+    return (
+      (page.protocol === 'http:' || page.protocol === 'https:') &&
+      page.origin === addressedOrigin(host.trim(), appUrl)
+    );
   } catch {
     return false;
   }
@@ -185,7 +207,7 @@ export function admitRequest(facts: RequestFacts): AdmissionRefusal | null {
     // The literal "null" (sandboxed iframe, data: document, file://) is an
     // Origin like any other: sent on behalf of a page, and never this
     // server's own.
-    const ownPage = facts.servesPages && isSameOrigin(facts.origin, facts.host);
+    const ownPage = facts.servesPages && isOwnOrigin(facts.origin, facts.host, facts.appUrl);
     if (facts.proof === null && !ownPage) {
       return { status: 403, reason: 'origin_not_allowed' };
     }

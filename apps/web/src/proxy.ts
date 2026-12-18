@@ -9,8 +9,10 @@
  *  1. Admission, in every auth mode: the one decision both servers share
  *     (`admitRequest`, packages/auth/src/lib/request-origin.ts). The Host
  *     names this machine; a request sent on behalf of a page (it carries an
- *     `Origin`) comes from a page this dashboard serves itself; a body has the
- *     media type its route takes.
+ *     `Origin`) comes from a page this dashboard serves itself, which means
+ *     its Origin is exactly the origin the request was addressed to (the
+ *     `Host`, with the scheme NEXT_PUBLIC_APP_URL declares for that address,
+ *     plain http otherwise); a body has the media type its route takes.
  *  2. In local-trust mode (AUTH_MODE=local-trust, default): nothing more.
  *  3. In local-auth / bearer-token modes: send a page request with no session
  *     cookie to /login. This is a convenience, not a guard: the dashboard

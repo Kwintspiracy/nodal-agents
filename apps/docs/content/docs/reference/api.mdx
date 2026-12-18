@@ -24,10 +24,15 @@ request, in every `AUTH_MODE`:
 - **Origin.** A request a browser sends on behalf of a page carries an
   `Origin` header. It is served only with a credential in the request: the
   `WORKER_SECRET` bearer, the `BEARER_TOKEN` in `bearer-token` mode, or a paired
-  device's key on the device routes. The dashboard also serves its own pages
-  (an `Origin` equal to the request's `Host`). The runner serves no page, so
-  any other request carrying an `Origin` gets `403 origin_not_allowed`. A
-  script, `curl` or a server-side call sends no `Origin` and is not affected.
+  device's key on the device routes. The dashboard also serves its own pages:
+  an `Origin` exactly equal to the origin the request was addressed to, scheme
+  included (the request's `Host`, with the scheme of `APP_URL` when the `Host`
+  is `APP_URL`'s address, plain `http` otherwise). A proxy in front of the
+  dashboard must therefore pass the `Host` through, and its public address must
+  be the one `APP_URL` declares; otherwise the requests of its pages are
+  refused (`403`). The runner serves no page, so any other request carrying
+  an `Origin` gets `403 origin_not_allowed`. A script, `curl` or a server-side
+  call sends no `Origin` and is not affected.
 - **Body type.** A request with a body declares a type its route takes:
   `Content-Type: application/json`, except the audio chunks of a voice turn
   (`application/octet-stream`) and, on the dashboard, the OAuth start form
