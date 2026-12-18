@@ -901,6 +901,11 @@ async function createCluster(
   try {
     // A scanner or an indexer holding the new folder for a moment (Windows)
     // is waited out, within a bound; past it, the error is said below.
+    // Limit: no test makes THIS move fail. The waiting is proven by
+    // renameWithRetry's own tests (an injected refusal, and a real file held
+    // by another process on Windows); none of four real holds of a folder
+    // tried on Windows made its rename fail. The error below is not proven
+    // by a test (backlog of #1251).
     renameWithRetry(staging, dataDir);
   } catch (err) {
     throw new Error(
