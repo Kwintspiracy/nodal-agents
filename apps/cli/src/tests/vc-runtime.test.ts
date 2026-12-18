@@ -15,6 +15,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -149,6 +150,27 @@ describe('the VC++ runtime next to postgres.exe @cap:installer-et-demarrer/moteu
     expect(readFileVersion(readFileSync(join(binDir, 'vcruntime140_1.dll')))).toEqual([
       14, 99, 0, 0,
     ]);
+  });
+
+  it('a copy cut short leaves the DLL next to postgres.exe whole: the old one, never half a new one', () => {
+    const { binDir, systemDir } = fixture();
+    cpSync(shippedDir, binDir, { recursive: true });
+    const old = fileWithVersion([14, 24, 28127, 4]);
+    writeFileSync(join(binDir, 'msvcp140.dll'), old);
+    writeFileSync(join(systemDir, 'msvcp140.dll'), fileWithVersion([14, 50, 35719, 0]));
+    // Writes half the file where it was asked to, then dies (a disk full, a
+    // second start, an antivirus).
+    const cutShort = (from: string, to: string) => {
+      const whole = readFileSync(from);
+      writeFileSync(to, whole.subarray(0, whole.length >> 1));
+      throw new Error('ENOSPC: no space left on device, copyfile');
+    };
+
+    const out = ensureVcRuntime({ binDir, shippedDir, systemDir, copyFile: cutShort });
+
+    expect(out).toMatchObject({ kind: 'system' });
+    expect(readFileSync(join(binDir, 'msvcp140.dll')).equals(old)).toBe(true);
+    expect(readdirSync(binDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 
   it('when no copy can be made, refuses with a coded error if System32 is too old', () => {

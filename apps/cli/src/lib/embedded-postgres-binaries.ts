@@ -44,7 +44,7 @@
 // (la porte, avec certitude), et des binaires absents (installation
 // incomplète, cause à vérifier). Les deux nomment le paquet et la commande.
 
-import { existsSync, readFileSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
 
@@ -335,6 +335,8 @@ export class EmbeddedPostgresUnavailableError extends Error {
 export interface HydrationOps {
   readonly exists: (path: string) => boolean;
   readonly symlink: (target: string, path: string) => void;
+  /** Where the link at `path` points, or null when there is no link there. */
+  readonly readlink: (path: string) => string | null;
 }
 
 /** Ce que l'hydratation a fait, et ce qu'elle n'a pas pu faire. */
@@ -360,6 +362,12 @@ export function hydrateSymlinks(
       ops.symlink(pointsTo, linkPath);
       created.push(linkPath);
     } catch (err) {
+      // This runs before any start lock, in the package's folder, which every
+      // Nodal instance on the machine shares: another start may have made the
+      // same link a moment ago. The link being THERE, pointing where it must,
+      // is what is needed; any other link, or any other error, is a failure.
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST' && ops.readlink(linkPath) === pointsTo)
+        continue;
       failed.push({ path: linkPath, error: err instanceof Error ? err.message : String(err) });
     }
   }
@@ -377,6 +385,13 @@ export async function hydrateEmbeddedPostgres(): Promise<HydrationResult> {
   const result = hydrateSymlinks(packageDir, readSymlinkManifest(packageDir), {
     exists: existsSync,
     symlink: (target, path) => symlinkSync(target, path),
+    readlink: (path) => {
+      try {
+        return readlinkSync(path);
+      } catch {
+        return null;
+      }
+    },
   });
   if (result.failed.length > 0) {
     throw new EmbeddedPostgresUnavailableError(

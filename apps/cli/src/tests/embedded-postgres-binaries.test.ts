@@ -267,6 +267,14 @@ describe('embedded Postgres manifest and layout @cap:installer-et-demarrer/moteu
 
 // 0.9.7 — npm 11.17+ skips the package's postinstall, so Nodal creates the
 // links itself (seen on the Linux CI, npm 12.2.0: `up` stopped on them).
+function readlinkOrNull(p: string): string | null {
+  try {
+    return readlinkSync(p);
+  } catch {
+    return null;
+  }
+}
+
 describe('Nodal creates the library links itself @cap:installer-et-demarrer/moteur', () => {
   const ENTRIES = [
     { source: 'native/lib/libpq.so.5.18', target: 'native/lib/libpq.so' },
@@ -293,6 +301,7 @@ describe('Nodal creates the library links itself @cap:installer-et-demarrer/mote
             }
           },
           symlink: (target, path) => symlinkSync(target, path),
+          readlink: readlinkOrNull,
         });
 
         expect(first.failed).toEqual([]);
@@ -335,6 +344,7 @@ describe('Nodal creates the library links itself @cap:installer-et-demarrer/mote
       symlink: () => {
         throw new Error('EACCES: permission denied');
       },
+      readlink: () => null,
     });
 
     expect(result).toEqual({
@@ -342,4 +352,47 @@ describe('Nodal creates the library links itself @cap:installer-et-demarrer/mote
       failed: [{ path: join('/pkg', 'native/lib/libpq.so.5'), error: 'EACCES: permission denied' }],
     });
   });
+
+  it('a link another start made a moment ago, pointing where it must, is not a failure', () => {
+    const eexist = () => {
+      throw Object.assign(new Error('EEXIST: file already exists, symlink'), { code: 'EEXIST' });
+    };
+    // Another start won the race for both links: one points where it must,
+    // the other somewhere else.
+    const result = hydrateSymlinks('/pkg', ENTRIES, {
+      exists: () => false,
+      symlink: eexist,
+      readlink: (p) => (p === join('/pkg', 'native/lib/libpq.so') ? 'libpq.so.5.18' : 'elsewhere'),
+    });
+    expect(result).toEqual({
+      created: [],
+      failed: [
+        {
+          path: join('/pkg', 'native/lib/libpq.so.5'),
+          error: 'EEXIST: file already exists, symlink',
+        },
+      ],
+    });
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'two starts hydrating the same package at the same moment both succeed (real links)',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'hydrate-race-'));
+      try {
+        mkdirSync(join(root, 'native', 'lib'), { recursive: true });
+        writeFileSync(join(root, 'native/lib/libpq.so.5.18'), 'ELF libpq');
+        // Both looked before either made anything: both see every link missing.
+        const looked = { exists: () => false, readlink: readlinkOrNull };
+        const real = (target: string, path: string) => symlinkSync(target, path);
+        const first = hydrateSymlinks(root, ENTRIES, { ...looked, symlink: real });
+        const second = hydrateSymlinks(root, ENTRIES, { ...looked, symlink: real });
+        expect(first.failed).toEqual([]);
+        expect(second).toEqual({ created: [], failed: [] });
+        expect(readFileSync(join(root, 'native/lib/libpq.so.5'), 'utf-8')).toBe('ELF libpq');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

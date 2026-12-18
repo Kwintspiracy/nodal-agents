@@ -25,7 +25,8 @@
 // The minimum is not a constant: it is read from the Postgres binaries
 // themselves, so a later @embedded-postgres build moves it with no code change.
 
-import { copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -188,7 +189,7 @@ export function ensureVcRuntime(opts: EnsureVcRuntimeOptions): VcRuntimeOutcome 
       const present = versionOf(to);
       const ours = versionOf(from) ?? shipped;
       if (present !== null && compareVersion(present, ours) >= 0) continue;
-      copyFile(from, to);
+      placeWhole(from, to, copyFile);
       copied.push(dll);
     }
     return { kind: 'app-local', copied, version: shipped };
@@ -206,6 +207,26 @@ export function ensureVcRuntime(opts: EnsureVcRuntimeOptions): VcRuntimeOutcome 
         `its own copy next to the database (${copyError}). Install the runtime from ` +
         `${VC_REDIST_URL}, then run nodal-agents up again.`,
     );
+  }
+}
+
+/**
+ * Copy `from` to `to` so that `to` is only ever absent, the old file, or the
+ * whole new one. This copy runs before any start lock, in the package's own
+ * folder, which every Nodal instance on the machine shares: two starts may
+ * place the same DLL at the same moment, and a `postgres.exe` may be loading
+ * it. Copied under a name of its own, then renamed over: a reader never sees a
+ * half-written DLL, a copy cut short leaves the old one, and a DLL in use
+ * refuses the rename, which is the copy failure handled by the caller.
+ */
+function placeWhole(from: string, to: string, copyFile: (from: string, to: string) => void): void {
+  const staged = `${to}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    copyFile(from, staged);
+    renameSync(staged, to);
+  } catch (err) {
+    rmSync(staged, { force: true });
+    throw err;
   }
 }
 
