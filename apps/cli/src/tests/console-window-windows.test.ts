@@ -60,7 +60,7 @@ for (let i = 0; i < 3; i++) {
 }
 console.log('STAND-IN READY');
 // Everything it started ends by itself: no test kills a process by its number.
-setTimeout(() => process.exit(0), 45000);
+setTimeout(() => process.exit(0), Number(process.argv[2] ?? 45000));
 `;
 
 interface Proc {
@@ -212,7 +212,10 @@ describe.runIf(PROBE && ON_WINDOWS)(
       // start does to the options is applied as it is, and the stand-in runs
       // in place of the postmaster with exactly those options.
       let standIn: ChildProcess | undefined;
+      // Only the postgres spawn is replaced: every other spawn (the readings'
+      // PowerShell among them) goes through untouched.
       childProcess.spawn = (...args: unknown[]) => {
+        if (args[0] !== postgres) return realSpawn(...args);
         const options = (Array.isArray(args[1]) ? args[2] : args[1]) as Record<string, unknown>;
         standIn = realSpawn(process.execPath, [join(dir, 'stand-in.cjs')], options);
         return standIn;
@@ -291,7 +294,7 @@ describe.runIf(PROBE && ON_WINDOWS)(
       writeFileSync(
         launcher,
         `const { spawn } = require('node:child_process');
-const line = '""' + process.execPath + '" "' + ${JSON.stringify(join(dir, 'stand-in.cjs'))} + '" >> "' + ${JSON.stringify(log)} + '" 2>&1"';
+const line = '""' + process.execPath + '" "' + ${JSON.stringify(join(dir, 'stand-in.cjs'))} + '" 15000 >> "' + ${JSON.stringify(log)} + '" 2>&1"';
 const c = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', line], { windowsHide: true, stdio: 'ignore', windowsVerbatimArguments: true });
 console.log('CMD ' + c.pid);
 setTimeout(() => process.exit(0), 3000);
@@ -327,6 +330,12 @@ setTimeout(() => process.exit(0), 3000);
       expect(seen[0]!.consoles).toEqual([]);
       expect(seen[0]!.newWindows).toEqual([]);
       expect(logged).toContain('STAND-IN READY');
+      // The service ends by itself (15 s): its folder is removed once it is gone.
+      const service = services[0]!.pid;
+      for (let i = 0; i < 40; i++) {
+        if (!(await read()).procs.some((p) => p.pid === service)) break;
+        await new Promise((r) => setTimeout(r, 1_000));
+      }
     }, 180_000);
   },
 );
