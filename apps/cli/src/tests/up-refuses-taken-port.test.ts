@@ -19,13 +19,21 @@
 //     accept no connection, and the processes `up` started, which must all be
 //     gone (read where this machine lets a test read them: the environment
 //     of every process, which carries this install's folder; or, where that
-//     cannot be read, the process table, by descent from `up`'s pid; on a
-//     machine that offers neither, the case fails and says so).
+//     cannot be read, the process table, by descent from `up`'s pid, counting
+//     only processes created at or after a witness this test starts just
+//     before `up`, on the table's own clock: Windows keeps a dead parent's
+//     number in its children's rows and reuses numbers, so descent by number
+//     alone would take, and stop, an older program of the machine; on a
+//     machine that offers neither, or whose table does not list the witness,
+//     the case fails and says so).
 // Not observed: the per-user registry entry and the start lock, which open the
 // install and are not a service start; and a process that started and ended
 // before `up` exited without writing in the install folder (each service
 // start writes there first today), or, where processes are read by their
-// environment, one started without this install's folder in it.
+// environment, one started without this install's folder in it; where they
+// are read from the table, a program created after the witness under a
+// process that took up the number of `up` (or of one of its descendants)
+// once it ended is read, and stopped, as one of `up`'s.
 //
 // Skipped on a measured answer only: a machine without an IPv6 loopback
 // (`ipv6LoopbackNotice`, the product's own measure, the reason in the title).
@@ -37,7 +45,7 @@
 // reached), and refuses nothing else. Not proven here: that the plan reads
 // the ports after our own orphans are stopped (no orphan of ours is made).
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -56,11 +64,14 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { installedPorts, pickFreePort, watchProcess } from '@nodal-agents/test-kit';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { answerStrangers, portConflictRefusal } from '../lib/ports.ts';
-import { processSnapshotWin, walkDescendants } from '../lib/processes.ts';
+import { processSnapshotWin } from '../lib/processes.ts';
+import { descendantsStartedAfter } from './descendants-started-after.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'nodal-up-refuses-'));
 const WIN = process.platform === 'win32';
+/** Where the processes `up` may leave are read: every process's environment, or the table. */
+const BY_ENVIRON = existsSync('/proc/self/environ');
 /** The pid `up` can name for this test's listeners: netstat gives it on Windows only. */
 const OUR_PID = WIN ? process.pid : null;
 
@@ -111,15 +122,32 @@ async function holdV6(port: number): Promise<() => Promise<void>> {
   return () => new Promise<void>((r) => server.close(() => r()));
 }
 
-/** Run `nodal-agents up` on this install until it exits; its pid, exit code and output. */
-async function runUp(
-  install: Install,
-): Promise<{ pid: number; exitCode: number | null; output: string }> {
+/** What a run of `up` gives the reading of what it left. */
+interface UpRun {
+  pid: number;
+  exitCode: number | null;
+  output: string;
+  /**
+   * Where processes are read from the table: a process this test started
+   * just before `up`, alive until that reading, whose creation in the same
+   * table is the floor. Null where processes are read by their environment.
+   */
+  witness: ChildProcess | null;
+}
+
+/** Run `nodal-agents up` on this install until it exits. */
+async function runUp(install: Install): Promise<UpRun> {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODALAI_')) env[k] = v;
   env['NODALAI_HOME'] = install.home;
   env['USERPROFILE'] = join(install.home, 'user');
   env['HOME'] = join(install.home, 'user');
+  const witness = BY_ENVIRON
+    ? null
+    : spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'up'], {
     cwd: cliDir,
     env,
@@ -140,7 +168,12 @@ async function runUp(
   try {
     const exitCode = await exited;
     // Colours are on in CI (chalk reads the CI's variables): compare the text.
-    return { pid: child.pid ?? 0, exitCode, output: output.replace(/\x1b\[[0-9;]*m/g, '') };
+    return {
+      pid: child.pid ?? 0,
+      exitCode,
+      output: output.replace(/\x1b\[[0-9;]*m/g, ''),
+      witness,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -183,10 +216,10 @@ function accepts(host: string, port: number): Promise<boolean | 'no answer'> {
  * read where this machine lets a test read them. Throws when it offers no way:
  * a case that cannot see them must not say there are none.
  */
-async function processesLeft(install: Install, upPid: number): Promise<number[]> {
+async function processesLeft(install: Install, run: UpRun): Promise<number[]> {
   // Every process `up` starts inherits its environment, which names this
   // install's folder (and the services get it again from env.ts).
-  if (existsSync('/proc/self/environ')) {
+  if (BY_ENVIRON) {
     const mark = `NODALAI_HOME=${install.home}`;
     const found: number[] = [];
     for (const entry of readdirSync('/proc')) {
@@ -201,7 +234,9 @@ async function processesLeft(install: Install, upPid: number): Promise<number[]>
     }
     return found.sort((a, b) => a - b);
   }
-  // Otherwise the process table: an orphan keeps its parent's pid there.
+  // Otherwise the process table: an orphan keeps its parent's pid there, and
+  // so does a stranger whose dead parent had the same number. Only what was
+  // created at or after the witness counts.
   const table = await processSnapshotWin();
   if (!table.has(process.pid)) {
     throw new Error(
@@ -209,7 +244,14 @@ async function processesLeft(install: Install, upPid: number): Promise<number[]>
         'no /proc environment to read, and no process table that lists this test itself',
     );
   }
-  return walkDescendants(table, upPid)
+  const witness = run.witness?.pid === undefined ? undefined : table.get(run.witness.pid);
+  if (witness === undefined || witness.ppid !== process.pid) {
+    throw new Error(
+      'the witness this test started before `up` is not in the process table as its child: ' +
+        'no floor to tell the processes `up` started from older ones',
+    );
+  }
+  return descendantsStartedAfter(table, run.pid, witness.startedAt)
     .map((p) => p.pid)
     .sort((a, b) => a - b);
 }
@@ -220,7 +262,7 @@ async function processesLeft(install: Install, upPid: number): Promise<number[]>
  */
 async function whatUpLeft(
   install: Install,
-  upPid: number,
+  run: UpRun,
 ): Promise<{
   pgData: string[];
   logs: string[];
@@ -237,7 +279,12 @@ async function whatUpLeft(
         listening.push(`${name} ${host}${answer === true ? '' : ` (${answer})`}`);
     }
   }
-  const processes = await processesLeft(install, upPid);
+  let processes: number[];
+  try {
+    processes = await processesLeft(install, run);
+  } finally {
+    run.witness?.kill('SIGKILL');
+  }
   // Stopped through a watch opened on each pid just read (#841: never by the
   // bare number), so a case leaves nothing behind, whatever `up` did.
   for (const pid of processes) {
@@ -287,7 +334,7 @@ describe.skipIf(V6_ABSENT !== null)(
         {
           exitCode: run.exitCode,
           refused: count(run.output, `Error: ${refusal}`),
-          ...(await whatUpLeft(install, run.pid)),
+          ...(await whatUpLeft(install, run)),
         },
         run.output,
       ).toEqual({ exitCode: 1, refused: 1, ...nothingLeft(install) });
@@ -327,7 +374,7 @@ describe.skipIf(V6_ABSENT !== null)(
           saidBeforeRefused:
             run.output.indexOf(notice) > -1 &&
             run.output.indexOf(notice) < run.output.indexOf(refusal),
-          ...(await whatUpLeft(install, run.pid)),
+          ...(await whatUpLeft(install, run)),
         },
         run.output,
       ).toEqual({
