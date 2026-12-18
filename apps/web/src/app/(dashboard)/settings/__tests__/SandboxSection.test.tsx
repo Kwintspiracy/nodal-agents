@@ -148,7 +148,7 @@ describe('SandboxSection, active @cap:executer-une-commande/ecran', () => {
     );
     expect(limits).toContain('SANDBOX_DATA_DIR_NEW_CHILD');
     expect(limits).toContain(
-      "Commands reach every service on this computer, Nodal's too. Nodal answers only callers that hold its key.",
+      "Commands reach every service on this computer, Nodal's too. Without Nodal's key, they can only ask to pair a device, which waits for you.",
     );
     expect(limits).not.toContain('diagnostic text from the backend');
   });
@@ -161,7 +161,9 @@ describe('SandboxSection, active @cap:executer-une-commande/ecran', () => {
     expect(cards[1]).toContain("Nodal's data");
     expect(cards[1]).toContain('C:\\Users\\me\\.nodalai');
     expect(cards[2]).toContain('Internet via proxy');
-    expect(cards[2]).toContain("This computer stays reachable; Nodal's ports ask for its key:");
+    expect(cards[2]).toContain(
+      "Local services on this computer are reachable. Nodal's own ports require its key:",
+    );
     expect(cards[2]).toContain('25444');
     expect(cards[2]).not.toContain('Web only');
     expect(byTestId('sandbox-perimeter')!.children[0]!.getAttribute('href')).toBe(
@@ -353,9 +355,6 @@ const UNAVAILABLE_CODES: Record<SandboxUnavailableCode, true> = {
   SANDBOX_BROKER_START_FAILED: true,
   SANDBOX_BROKER_NODE_UNAVAILABLE: true,
   SANDBOX_PROXY_UNREACHABLE: true,
-  SANDBOX_EGRESS_OPEN: true,
-  SANDBOX_NODAL_SECRETS_READABLE: true,
-  SANDBOX_DATABASE_PASSWORD_KNOWN: true,
   SANDBOX_NODAL_PORTS_UNKNOWN: true,
 };
 const CODES = Object.keys(UNAVAILABLE_CODES) as SandboxUnavailableCode[];
@@ -366,7 +365,7 @@ function unavailable(code: SandboxUnavailableCode, enabled: boolean): SandboxVie
 
 describe('SandboxSection, the switch says what the engine applies @cap:executer-une-commande/ecran', () => {
   it('knows every unavailable code the engine can give', () => {
-    expect(CODES).toHaveLength(11);
+    expect(CODES).toHaveLength(8);
   });
 
   describe.each(CODES)('when the sandbox is unavailable with %s', (code) => {

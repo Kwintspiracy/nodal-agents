@@ -5,12 +5,18 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { forceUnreadableProbe, tier, tierLabel } from './mxc-tier';
+import {
+  bareMxcProxy,
+  closedLocalPort,
+  FAKE_MXC_REFUSAL,
+  fakeMxcSdk,
+} from '@nodal-agents/test-kit';
 import {
   databasePasswordCheck,
   directEgressCheck,
@@ -125,7 +131,7 @@ describe('directEgressCheck — a direct connection to the internet is refused b
     expect(commands[0]!.endsWith('"192.0.2.1"')).toBe(true);
   });
 
-  it('refused by the filter (EACCES): the check passes', async () => {
+  it('refused by the filter (EACCES): no limit', async () => {
     expect(await directEgressCheck(exit(7, 'EACCES'))).toBeNull();
   });
 
@@ -135,36 +141,37 @@ describe('directEgressCheck — a direct connection to the internet is refused b
     [7, 'ECONNREFUSED', 'exit 7: ECONNREFUSED'],
     [7, 'ETIMEDOUT', 'exit 7: ETIMEDOUT'],
   ])(
-    'the connection left the container (exit %i: %s): unavailable, SANDBOX_EGRESS_OPEN, what was seen said',
+    'the connection left the container (exit %i: %s): the limit SANDBOX_EGRESS_OPEN, what was seen said',
     async (exitCode, stderr, seen) => {
-      expect(await directEgressCheck(exit(exitCode, stderr))).toEqual({
-        state: 'unavailable',
-        code: 'SANDBOX_EGRESS_OPEN',
-        reason: `a direct connection from the container to an internet address (192.0.2.1:9) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy (the container's connect: ${seen})`,
-      });
+      expect(await directEgressCheck(exit(exitCode, stderr))).toBe(
+        `SANDBOX_EGRESS_OPEN: a direct connection from the container to an internet address (192.0.2.1:9) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy (the container's connect: ${seen})`,
+      );
     },
   );
 
   it.each([
     [7, 'ENETUNREACH'],
+    [7, 'EHOSTUNREACH'],
+    [7, 'ENETDOWN'],
     [1, 'SyntaxError: x'],
   ])(
-    'nothing measured (exit %i: %s): unavailable, never assumed refused',
+    'nothing measured (exit %i: %s, a machine offline included): the limit SANDBOX_EGRESS_UNVERIFIED, never assumed refused',
     async (exitCode, stderr) => {
-      expect(await directEgressCheck(exit(exitCode, stderr))).toEqual({
-        state: 'unavailable',
-        code: 'SANDBOX_SELF_TEST_FAILED',
-        reason: `the check that the container cannot reach the internet directly did not measure the filter (the container's connect to 192.0.2.1:9: exit ${exitCode}: ${stderr})`,
-      });
+      expect(await directEgressCheck(exit(exitCode, stderr))).toBe(
+        `SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not measure the filter (the container's connect to 192.0.2.1:9: exit ${exitCode}: ${stderr})`,
+      );
     },
   );
 
+  it('a check that could not run at all: the limit SANDBOX_EGRESS_UNVERIFIED, with what failed', async () => {
+    expect(await directEgressCheck(() => Promise.reject(new Error('host channel closed')))).toBe(
+      `SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not run (host channel closed)`,
+    );
+  });
+
   it('the real command, run on this machine with no filter: the connection leaves, SANDBOX_EGRESS_OPEN', async () => {
-    const status = await directEgressCheck(runUnconfined);
-    expect(status, JSON.stringify(status)).toMatchObject({
-      state: 'unavailable',
-      code: 'SANDBOX_EGRESS_OPEN',
-    });
+    const limit = await directEgressCheck(runUnconfined);
+    expect(limit).toMatch(/^SANDBOX_EGRESS_OPEN: /);
   }, 30_000);
 });
 
@@ -192,26 +199,24 @@ describe('secretFilesCheck — the files that prove a caller to Nodal are unread
     }
   });
 
-  it('the real read command, run on this machine with nothing refused: the file is read, SANDBOX_NODAL_SECRETS_READABLE names it', async () => {
-    expect(await secretFilesCheck(runUnconfined, [config, key])).toEqual({
-      state: 'unavailable',
-      code: 'SANDBOX_NODAL_SECRETS_READABLE',
-      reason: `a command in the container read ${config}, which holds what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
-    });
+  it('the real read command, run on this machine with nothing refused: both files read, ONE limit SANDBOX_NODAL_SECRETS_READABLE names them', async () => {
+    expect(await secretFilesCheck(runUnconfined, [config, key])).toEqual([
+      `SANDBOX_NODAL_SECRETS_READABLE: a command in the container read ${config} and ${key}, which hold what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
+    ]);
   }, 30_000);
 
   it.each(['EPERM', 'EACCES'])(
-    'each read refused (%s): the check passes, both files tried',
+    'each read refused (%s): no limit, both files tried',
     async (code) => {
       const read: string[] = [];
-      const status = await secretFilesCheck(
+      const limits = await secretFilesCheck(
         (c) => {
           read.push(c);
           return Promise.resolve({ end: { kind: 'exit', exitCode: 7 }, stderr: code });
         },
         [config, key],
       );
-      expect(status).toBeNull();
+      expect(limits).toEqual([]);
       expect(read.map((c) => c.slice(c.lastIndexOf(' ') + 1))).toEqual([`"${config}"`, `"${key}"`]);
     },
   );
@@ -230,29 +235,51 @@ describe('secretFilesCheck — the files that prove a caller to Nodal are unread
     expect(read[0]!.endsWith(`"${config}"`)).toBe(true);
   });
 
-  it('a read that neither succeeded nor was refused: unavailable, never assumed refused', async () => {
+  it('a read that neither succeeded nor was refused, or did not run: the limit SANDBOX_NODAL_SECRETS_UNVERIFIED, never assumed refused', async () => {
+    let n = 0;
     expect(
       await secretFilesCheck(
-        () => Promise.resolve({ end: { kind: 'exit', exitCode: 7 }, stderr: 'ENOENT' }),
-        [config],
+        () =>
+          n++ === 0
+            ? Promise.resolve({ end: { kind: 'exit', exitCode: 7 }, stderr: 'ENOENT' })
+            : Promise.reject(new Error('host channel closed')),
+        [config, key],
       ),
-    ).toEqual({
-      state: 'unavailable',
-      code: 'SANDBOX_SELF_TEST_FAILED',
-      reason: `the check that ${config} is unreadable from the container did not run (the container's read: exit 7: ENOENT)`,
-    });
+    ).toEqual([
+      `SANDBOX_NODAL_SECRETS_UNVERIFIED: the check that Nodal's secret files are unreadable from the container did not measure the refusal (${config}: exit 7: ENOENT; ${key}: host channel closed)`,
+    ]);
+  });
+
+  it('one file read, the other refused: the read one is named, alone', async () => {
+    expect(
+      await secretFilesCheck(
+        (c) =>
+          Promise.resolve(
+            c.endsWith(`"${config}"`)
+              ? { end: { kind: 'exit', exitCode: 0 }, stderr: '' }
+              : { end: { kind: 'exit', exitCode: 7 }, stderr: 'EPERM' },
+          ),
+        [config, key],
+      ),
+    ).toEqual([
+      `SANDBOX_NODAL_SECRETS_READABLE: a command in the container read ${config}, which holds what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
+    ]);
   });
 });
 
-describe('databasePasswordCheck — a database the container can reach asks for a secret it does not have (tous systèmes) @cap:executer-une-commande/moteur', () => {
+describe('databasePasswordCheck — Nodal connects to a local database with the password every install shipped with (tous systèmes) @cap:executer-une-commande/moteur', () => {
   it.each([
     ['postgres://nodalai:a-per-install-password-0123@127.0.0.1:25432/nodalai'],
     ['postgresql://u:s3cret-0123456789@localhost:5432/db'],
     ['postgres://u:s3cret-0123456789@[::1]:5432/db'],
+    // No password in the address: a password file, a service, or the server's
+    // own rules may still guard it. Nothing is measured, so nothing is said.
+    ['postgres://nodalai@127.0.0.2:5432/db'],
     // Off this machine: egress is denied, a confined command cannot connect.
     ['postgres://nodalai:nodalai@db.example.com:5432/nodalai'],
     ['postgres://u@10.0.0.5:5432/db'],
-  ])('%s: nothing to refuse', (url) => {
+    ['mysql://nodalai:nodalai@127.0.0.1:3306/db'],
+  ])('%s: no limit', (url) => {
     expect(databasePasswordCheck(url)).toBeNull();
   });
 
@@ -260,105 +287,19 @@ describe('databasePasswordCheck — a database the container can reach asks for 
     ['postgres://nodalai:nodalai@127.0.0.1:25432/nodalai', '127.0.0.1:25432'],
     ['postgresql://nodalai:nodalai@localhost/nodalai', 'localhost'],
     ['postgres://nodalai:nodalai@[::1]:5432/nodalai', '[::1]:5432'],
-  ])('%s: the shipped password, unavailable', (url, host) => {
-    expect(databasePasswordCheck(url)).toEqual({
-      state: 'unavailable',
-      code: 'SANDBOX_DATABASE_PASSWORD_KNOWN',
-      reason: `Nodal's database on this machine (${host}) still uses the password every install shipped with, so a confined command that connects to it could read it; Nodal tries to set a password of its own at each start`,
-    });
-  });
-
-  it('no password at all on a local database: unavailable', () => {
-    expect(databasePasswordCheck('postgres://nodalai@127.0.0.2:5432/db')).toEqual({
-      state: 'unavailable',
-      code: 'SANDBOX_DATABASE_PASSWORD_KNOWN',
-      reason: `Nodal's database on this machine (127.0.0.2:5432) is reached without a password, so a confined command that connects to it could read it`,
-    });
-  });
+  ])(
+    '%s: Nodal itself connects with the shipped password, the limit SANDBOX_DATABASE_PASSWORD_KNOWN',
+    (url, host) => {
+      expect(databasePasswordCheck(url)).toBe(
+        `SANDBOX_DATABASE_PASSWORD_KNOWN: Nodal's database on this machine (${host}) still uses the password it was installed with; restart Nodal to change it`,
+      );
+    },
+  );
 
   it('the shipped password is the one the CLI starts an old cluster with', () => {
     expect(LEGACY_PG_PASSWORD).toBe('nodalai');
   });
 });
-
-/**
- * A fake `@microsoft/mxc-sdk`, resolved by the REAL broker script from
- * `sdkFrom` (the motif of mxc-broker.test.ts). Its `spawn` writes the request
- * it RECEIVED, one JSON line each, then either refuses it as MXC does before
- * creating a container (`refuse`), or runs it with no confinement at all
- * (`run`): a machine whose loopback is wide open.
- */
-function fakeSdk(mode: 'refuse' | 'run'): {
-  sdkFrom: string;
-  load: () => Promise<never>;
-  received: () => Array<Record<string, unknown>>;
-  cleanup: () => void;
-} {
-  const dir = mkdtempSync(join(tmpdir(), 'nodal-fake-mxc-'));
-  const sdkDir = join(dir, 'node_modules', '@microsoft', 'mxc-sdk');
-  mkdirSync(sdkDir, { recursive: true });
-  const record = join(dir, 'received.ndjson');
-  writeFileSync(
-    join(sdkDir, 'package.json'),
-    JSON.stringify({ name: '@microsoft/mxc-sdk', exports: { './v1': './v1.mjs' } }),
-  );
-  const refuse = `throw Object.assign(new Error(${JSON.stringify(REFUSAL.message)}), { code: ${JSON.stringify(REFUSAL.code)}, remediation: ${JSON.stringify(REFUSAL.remediation)} });`;
-  // `run`: the request's command is `"<node>" "<job host>"`, launched as is,
-  // without a shell, so that killing the "container" kills the host.
-  const run = `const argv = [...request.command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-  const c = spawnChild(argv[0], argv.slice(1), { cwd: request.workingDirectory, env: request.environment, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  await new Promise((res, rej) => { c.once('spawn', res); c.once('error', rej); });
-  const exited = new Promise((r) => c.once('exit', (code) => r({ exitCode: code })));
-  return { id: c.pid, standardInput: c.stdin, standardOutput: c.stdout, standardError: c.stderr, wait: () => exited, kill() { c.kill(); }, dispose() {} };`;
-  writeFileSync(
-    join(sdkDir, 'v1.mjs'),
-    `import { spawn as spawnChild } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
-export function getPlatformSupport() { return { isSupported: true, reason: '', availableMethods: ['processcontainer'], isolationTier: 'base-container' }; }
-export async function spawn(request) {
-  appendFileSync(${JSON.stringify(record)}, JSON.stringify(request) + '\\n');
-  ${mode === 'refuse' ? refuse : run}
-}
-`,
-  );
-  return {
-    sdkFrom: join(dir, 'x.js'),
-    load: () => import(pathToFileURL(join(sdkDir, 'v1.mjs')).href) as Promise<never>,
-    received: () =>
-      existsSync(record)
-        ? readFileSync(record, 'utf8')
-            .trim()
-            .split('\n')
-            .map((l) => JSON.parse(l) as Record<string, unknown>)
-        : [],
-    cleanup: () => {
-      try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-      } catch {
-        /* laissé au nettoyage de l'OS */
-      }
-    },
-  };
-}
-
-/** An MXC refusal before any container exists (illustrative words, quoted as data). */
-const REFUSAL = {
-  code: 'policy_validation',
-  message: 'ingress.hostLoopback is not supported by this version of Windows',
-  remediation: 'Update Windows.',
-};
-
-/** A host-side "proxy" that is a bare TCP listener: what the machine lets through, without Nodal's proxy. */
-async function bareProxy(): Promise<{ url: string; close: () => void }> {
-  const listener = createServer((socket) => {
-    socket.on('error', () => undefined);
-    socket.end();
-  });
-  listener.listen(0, '127.0.0.1');
-  await once(listener, 'listening');
-  const { port } = listener.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}`, close: () => listener.close() };
-}
 
 /** The environment the probe passes to its container, as the probe builds it. */
 function probeEnvironment(): Record<string, string> {
@@ -383,7 +324,7 @@ describe('mxcBackend — the container request MXC actually receives, through th
   });
 
   it('proxy: MXC receives egress deny and the host loopback open, the proxy named in the environment, NO MXC proxy mode and NO peer; its refusal is the probe answer, quoted', async () => {
-    const sdk = fakeSdk('refuse');
+    const sdk = fakeMxcSdk('refuse');
     try {
       const status = await mxcBackend(
         sdk.load,
@@ -397,7 +338,7 @@ describe('mxcBackend — the container request MXC actually receives, through th
       expect(status).toEqual({
         state: 'unavailable',
         code: 'SANDBOX_SELF_TEST_FAILED',
-        reason: mxcErrorText(REFUSAL),
+        reason: mxcErrorText(FAKE_MXC_REFUSAL),
       });
       const received = sdk.received();
       expect(received).toHaveLength(1);
@@ -436,7 +377,7 @@ describe('mxcBackend — the container request MXC actually receives, through th
   }, 60_000);
 
   it('deny-all: MXC receives egress deny and nothing else on the network, no proxy variable (unchanged)', async () => {
-    const sdk = fakeSdk('refuse');
+    const sdk = fakeMxcSdk('refuse');
     try {
       const status = await mxcBackend(
         sdk.load,
@@ -448,7 +389,7 @@ describe('mxcBackend — the container request MXC actually receives, through th
       expect(status).toEqual({
         state: 'unavailable',
         code: 'SANDBOX_SELF_TEST_FAILED',
-        reason: mxcErrorText(REFUSAL),
+        reason: mxcErrorText(FAKE_MXC_REFUSAL),
       });
       const received = sdk.received();
       expect(received).toHaveLength(1);
@@ -464,36 +405,103 @@ describe('mxcBackend — the container request MXC actually receives, through th
 // The job host runs commands through cmd.exe: a container that really runs
 // (here, with no confinement at all) exists only on Windows.
 describe.runIf(process.platform === 'win32')(
-  'mxcBackend — a machine whose container filter does not hold: the probe refuses it (Windows) @cap:executer-une-commande/moteur',
+  'mxcBackend — a weakened boundary is a named limit, never the sandbox turned off (Windows) @cap:executer-une-commande/moteur',
   () => {
-    it('the proxy answers, but a direct connection to the internet leaves the "container": unavailable, SANDBOX_EGRESS_OPEN', async () => {
-      const sdk = fakeSdk('run');
-      const proxy = await bareProxy();
+    let home: string;
+    const saved: Record<string, string | undefined> = {};
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), 'nodal-probe-home-'));
+      for (const name of ['NODALAI_HOME', 'DATABASE_URL']) saved[name] = process.env[name];
+      process.env['NODALAI_HOME'] = home;
+      delete process.env['DATABASE_URL'];
+    });
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    const probeWith = async (
+      mode: 'run' | 'offline',
+      proxyUrl?: string,
+    ): Promise<{ status: SandboxStatus; received: Array<Record<string, unknown>> }> => {
+      const sdk = fakeMxcSdk(mode);
+      const proxy = await bareMxcProxy();
       try {
         const status = await mxcBackend(
           sdk.load,
           'proxy',
           process.execPath,
-          () =>
-            Promise.resolve({
-              url: proxy.url,
-              refusedCount: () => 0,
-              close: () => Promise.resolve(),
-            }),
+          () => Promise.resolve(proxyUrl === undefined ? proxy : { ...proxy, url: proxyUrl }),
           sdk.sdkFrom,
         ).probe();
-        expect(status, JSON.stringify(status)).toMatchObject({
-          state: 'unavailable',
-          code: 'SANDBOX_EGRESS_OPEN',
-        });
-        expect(status.state === 'unavailable' && status.reason).toMatch(
-          /^a direct connection from the container to an internet address \(192\.0\.2\.1:9\) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy \(the container's connect: exit (8: no answer in 5 s|7: E[A-Z]+)\)$/,
-        );
-        expect(sdk.received()).toHaveLength(1);
+        return { status, received: sdk.received() };
       } finally {
-        proxy.close();
+        await proxy.close();
         sdk.cleanup();
       }
+    };
+    const codes = (s: SandboxStatus): string[] =>
+      s.state === 'available' ? (s.limits ?? []).map((l) => l.slice(0, l.indexOf(':'))) : [];
+
+    it('the filter lets a direct connection out, the secrets read, the shipped database password: available, each weakness a named limit', async () => {
+      writeFileSync(join(home, 'config.json'), '{"fake":true}');
+      writeFileSync(join(home, 'secrets.key'), 'FAKE');
+      process.env['DATABASE_URL'] =
+        `postgres://nodalai:${LEGACY_PG_PASSWORD}@127.0.0.1:25432/nodalai`;
+      const { status, received } = await probeWith('run');
+      expect(status, JSON.stringify(status)).toMatchObject({
+        state: 'available',
+        backend: MXC_BACKEND_NAME,
+      });
+      expect(codes(status)).toEqual([
+        'SANDBOX_EGRESS_OPEN',
+        'SANDBOX_NODAL_SECRETS_READABLE',
+        'SANDBOX_DATABASE_PASSWORD_KNOWN',
+        'SANDBOX_DATA_DIR_NEW_CHILD',
+        'SANDBOX_NETWORK_LOCAL_OPEN',
+        'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
+        'SANDBOX_NETWORK_SERVER_SAME_JOB',
+      ]);
+      const limits = status.state === 'available' ? (status.limits ?? []) : [];
+      expect(limits[0]).toMatch(
+        /^SANDBOX_EGRESS_OPEN: a direct connection from the container to an internet address \(192\.0\.2\.1:9\) was not refused by the container's filter, so a command could reach the internet without the sandbox proxy \(the container's connect: exit (8: no answer in 5 s|7: E[A-Z]+)\)$/,
+      );
+      expect(limits[1]).toBe(
+        `SANDBOX_NODAL_SECRETS_READABLE: a command in the container read ${join(home, 'config.json')} and ${join(home, 'secrets.key')}, which hold what proves a caller to Nodal; Nodal's data folder is not refused on this machine`,
+      );
+      expect(received).toHaveLength(1);
+    }, 120_000);
+
+    it('a machine with no route to the internet (offline at start): available, the limit SANDBOX_EGRESS_UNVERIFIED says what was seen', async () => {
+      const { status } = await probeWith('offline');
+      expect(status, JSON.stringify(status)).toMatchObject({ state: 'available' });
+      expect(codes(status)).toEqual([
+        'SANDBOX_EGRESS_UNVERIFIED',
+        'SANDBOX_DATA_DIR_NEW_CHILD',
+        'SANDBOX_NETWORK_LOCAL_OPEN',
+        'SANDBOX_NETWORK_INTERNET_PROXY_ONLY',
+        'SANDBOX_NETWORK_SERVER_SAME_JOB',
+      ]);
+      expect(status.state === 'available' && status.limits?.[0]).toBe(
+        "SANDBOX_EGRESS_UNVERIFIED: the check that the container cannot reach the internet directly did not measure the filter (the container's connect to 192.0.2.1:9: exit 7: ENETUNREACH)",
+      );
+    }, 120_000);
+
+    it('the proxy cannot be reached from the container: still unavailable, SANDBOX_PROXY_UNREACHABLE (the container cannot do its work)', async () => {
+      const port = await closedLocalPort();
+      const { status } = await probeWith('run', `http://127.0.0.1:${port}`);
+      expect(status, JSON.stringify(status)).toMatchObject({
+        state: 'unavailable',
+        code: 'SANDBOX_PROXY_UNREACHABLE',
+      });
+      expect(status.state === 'unavailable' && status.reason).toMatch(
+        new RegExp(
+          `^the sandbox proxy at http://127\\.0\\.0\\.1:${port}/ is not reachable from the container on this Windows build \\(the container's connect: exit 7: ECONNREFUSED\\)$`,
+        ),
+      );
     }, 120_000);
   },
 );

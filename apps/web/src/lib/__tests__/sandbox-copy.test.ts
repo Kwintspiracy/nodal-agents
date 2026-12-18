@@ -60,27 +60,54 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
   it.each([
     [
       'SANDBOX_EGRESS_OPEN',
-      'The sandbox is unavailable: its network filter lets commands reach the internet directly. Commands run without confinement.',
+      "Commands can reach the internet directly, without Nodal's proxy. This computer's container filter does not hold.",
+    ],
+    [
+      'SANDBOX_EGRESS_UNVERIFIED',
+      'Nodal could not check that commands are kept off the internet. This computer may have been offline when Nodal started. Restart Nodal to check again.',
     ],
     [
       'SANDBOX_NODAL_SECRETS_READABLE',
-      "The sandbox is unavailable: commands could read Nodal's keys on this machine. Commands run without confinement.",
+      "Commands can read Nodal's keys on this computer. With them, a command could act as Nodal.",
+    ],
+    [
+      'SANDBOX_NODAL_SECRETS_UNVERIFIED',
+      'Nodal could not check that commands cannot read its keys. Restart Nodal to check again.',
     ],
     [
       'SANDBOX_DATABASE_PASSWORD_KNOWN',
-      'The sandbox is unavailable: its database password is one anyone could know. Commands run without confinement.',
+      "Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
     ],
-  ] as const)('a fact the probe could not measure has its own words: %s (#1243)', (code, words) => {
-    expect(sandboxBannerWords(state({ status: { state: 'unavailable', code, reason: 'x' } }))).toBe(
-      words,
-    );
-  });
+  ] as const)(
+    'a weakness the probe measured is a known limit with its words, never an unavailable sandbox: %s (#1243)',
+    (code, words) => {
+      expect(limitWords(`${code}: what the probe saw`)).toEqual({
+        code,
+        words,
+        detail: 'what the probe saw',
+      });
+      // Not a reason for the sandbox to be unavailable: the banner has no words of its own for it.
+      expect(unavailableWords(code)).toBe(code);
+      // An active sandbox with that weakness is still confining.
+      expect(
+        sandboxBannerWords(
+          state({
+            status: {
+              state: 'available',
+              backend: 'mxc-processcontainer',
+              limits: [`${code}: x`],
+            },
+          }),
+        ),
+      ).toBeNull();
+    },
+  );
 
   it('the network limits say what the engine applies: this machine open, the internet through the proxy, a server for its own run (#1243)', () => {
     expect(limitWords('SANDBOX_NETWORK_LOCAL_OPEN: what the backend said')).toEqual({
       code: 'SANDBOX_NETWORK_LOCAL_OPEN',
       words:
-        "Commands reach every service on this computer, Nodal's too. Nodal answers only callers that hold its key.",
+        "Commands reach every service on this computer, Nodal's too. Without Nodal's key, they can only ask to pair a device, which waits for you.",
       detail: 'what the backend said',
     });
     expect(limitWords('SANDBOX_NETWORK_INTERNET_PROXY_ONLY: x').words).toBe(
@@ -101,12 +128,21 @@ describe('sandboxBannerWords @cap:executer-une-commande/ecran', () => {
     }
   });
 
-  it('the network card says the internet goes through the proxy and this computer stays reachable', () => {
+  it("the network card says the internet goes through Nodal's proxy, local services are reachable, Nodal's own ports require its key", () => {
     expect(perimeterWords(state({ network: { deniedPorts: [3000] } })).network).toEqual({
       value: 'Internet via proxy',
       subtle:
-        "Internet over HTTP and HTTPS. This computer stays reachable; Nodal's ports ask for its key:",
+        "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports require its key:",
       tone: 'default',
+    });
+    expect(
+      perimeterWords(state({ network: { code: 'SANDBOX_NODAL_PORTS_UNKNOWN', reason: 'x' } }))
+        .network,
+    ).toEqual({
+      value: 'Internet via proxy',
+      subtle:
+        "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports are unknown.",
+      tone: 'warn',
     });
   });
 

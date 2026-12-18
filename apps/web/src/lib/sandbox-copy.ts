@@ -46,9 +46,6 @@ const UNAVAILABLE_WORDS: Record<string, string> = {
   SANDBOX_BROKER_START_FAILED: 'Its container host could not start',
   SANDBOX_BROKER_NODE_UNAVAILABLE: 'Its Node runtime could not be fetched',
   SANDBOX_PROXY_UNREACHABLE: 'Its network proxy cannot be reached',
-  SANDBOX_EGRESS_OPEN: 'Its network filter lets commands reach the internet directly',
-  SANDBOX_NODAL_SECRETS_READABLE: "Commands could read Nodal's keys on this machine",
-  SANDBOX_DATABASE_PASSWORD_KNOWN: 'Its database password is one anyone could know',
   SANDBOX_NODAL_PORTS_UNKNOWN: "Nodal's own ports are unknown",
 };
 
@@ -103,7 +100,7 @@ export function stateCardWords(
     return state.enabled
       ? {
           title: 'Commands are confined',
-          body: 'Each command runs in its own container. It writes only in the folders below.',
+          body: 'Commands run in a container. They write only in the folders below.',
           engine: engineWords(status.backend),
           applies: 'from the next command',
         }
@@ -160,13 +157,13 @@ export function perimeterWords(
         ? {
             value: 'Internet via proxy',
             subtle:
-              "Internet over HTTP and HTTPS. This computer stays reachable; Nodal's ports ask for its key:",
+              "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports require its key:",
             tone: 'default',
           }
         : {
             value: 'Internet via proxy',
             subtle:
-              "Internet over HTTP and HTTPS. This computer stays reachable. Nodal's ports are unknown.",
+              "Internet over HTTP and HTTPS, through Nodal's proxy. Local services on this computer are reachable. Nodal's own ports are unknown.",
             tone: 'warn',
           },
     };
@@ -197,12 +194,28 @@ export function perimeterWords(
 
 // ─── Les limites ─────────────────────────────────────────────────────────────
 
-/** Ce que le bac à sable n'arrête pas, une phrase par code de limite. */
+/**
+ * Ce que le bac à sable n'arrête pas, une phrase par code de limite. Deux
+ * sortes : celles de la FORME (le réseau, le dossier de données), vraies sur
+ * toute machine, et les FAIBLESSES que la sonde a mesurées sur CETTE machine
+ * (`SandboxWeaknessCode` du paquet sandbox) : une faiblesse ne coupe jamais le
+ * bac à sable, elle se dit ici (#1243).
+ */
 const LIMIT_WORDS: Record<string, string> = {
+  SANDBOX_EGRESS_OPEN:
+    "Commands can reach the internet directly, without Nodal's proxy. This computer's container filter does not hold.",
+  SANDBOX_EGRESS_UNVERIFIED:
+    'Nodal could not check that commands are kept off the internet. This computer may have been offline when Nodal started. Restart Nodal to check again.',
+  SANDBOX_NODAL_SECRETS_READABLE:
+    "Commands can read Nodal's keys on this computer. With them, a command could act as Nodal.",
+  SANDBOX_NODAL_SECRETS_UNVERIFIED:
+    'Nodal could not check that commands cannot read its keys. Restart Nodal to check again.',
+  SANDBOX_DATABASE_PASSWORD_KNOWN:
+    "Nodal's database still uses the password it was installed with. A command could use it to read the database. Restart Nodal to change it.",
   SANDBOX_DATA_DIR_NEW_CHILD:
     "A file added to Nodal's data folder during a run is refused from the next run on. Its name can be seen, not its content.",
   SANDBOX_NETWORK_LOCAL_OPEN:
-    "Commands reach every service on this computer, Nodal's too. Nodal answers only callers that hold its key.",
+    "Commands reach every service on this computer, Nodal's too. Without Nodal's key, they can only ask to pair a device, which waits for you.",
   SANDBOX_NETWORK_INTERNET_PROXY_ONLY:
     'The internet is reached over HTTP and HTTPS only, through the sandbox proxy named in HTTPS_PROXY. A program that ignores that variable must be given the proxy.',
   SANDBOX_NETWORK_SERVER_SAME_JOB:

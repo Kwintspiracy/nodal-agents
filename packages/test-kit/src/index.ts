@@ -55,3 +55,6 @@ export * from './pdf';
 export * from './bounded-io';
 // A wait for a file that says so when the file does not come, never a silent return (#1042).
 export * from './wait-for-file';
+// A fake `@microsoft/mxc-sdk` the real broker resolves: what MXC receives, and a
+// machine whose container filter does not hold or has no route (#1243).
+export * from './fake-mxc-sdk';

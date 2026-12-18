@@ -22,25 +22,32 @@ export type SandboxUnavailableCode =
   | 'SANDBOX_BROKER_NODE_UNAVAILABLE'
   /** Le proxy réseau (côté hôte) n'est pas joignable depuis le conteneur. */
   | 'SANDBOX_PROXY_UNREACHABLE'
-  /**
-   * Une connexion DIRECTE du conteneur vers internet n'est pas refusée par son
-   * filtre : une commande joindrait internet sans le proxy de Nodal.
-   */
-  | 'SANDBOX_EGRESS_OPEN'
-  /**
-   * Un fichier qui prouve un appelant à Nodal (sa config, sa clé maîtresse) se
-   * lit depuis le conteneur : la boucle locale étant ouverte, une commande se
-   * présenterait à Nodal comme Nodal.
-   */
-  | 'SANDBOX_NODAL_SECRETS_READABLE'
-  /**
-   * La base de Nodal sur cette machine s'ouvre sans mot de passe, ou avec celui
-   * que toute installation avait avant SECRET-003 : la boucle locale étant
-   * ouverte, une commande confinée la lirait.
-   */
-  | 'SANDBOX_DATABASE_PASSWORD_KNOWN'
   /** Les ports de Nodal à refuser n'ont pas pu être déterminés (config absente). */
   | 'SANDBOX_NODAL_PORTS_UNKNOWN';
+
+/**
+ * Les FAIBLESSES qu'une sonde mesure sur cette machine (#1243). Jamais un code
+ * d'indisponibilité : indisponible veut dire « les commandes tournent sans
+ * confinement », et une frontière affaiblie ne retire pas les autres. Chacune
+ * est une limite nommée de l'état `available` (`limits`), montrée au
+ * propriétaire :
+ *   - `SANDBOX_EGRESS_OPEN` : une connexion directe du conteneur vers internet
+ *     n'est pas refusée par son filtre ;
+ *   - `SANDBOX_EGRESS_UNVERIFIED` : l'épreuve de ce filtre n'a rien mesuré
+ *     (pas de route, une machine hors ligne au démarrage, une épreuve plantée) ;
+ *   - `SANDBOX_NODAL_SECRETS_READABLE` : un fichier qui prouve un appelant à
+ *     Nodal (sa config, sa clé maîtresse) se lit depuis le conteneur ;
+ *   - `SANDBOX_NODAL_SECRETS_UNVERIFIED` : la lecture de ces fichiers n'a été
+ *     ni réussie ni refusée ;
+ *   - `SANDBOX_DATABASE_PASSWORD_KNOWN` : Nodal se connecte à sa base locale
+ *     avec le mot de passe que toute installation avait.
+ */
+export type SandboxWeaknessCode =
+  | 'SANDBOX_EGRESS_OPEN'
+  | 'SANDBOX_EGRESS_UNVERIFIED'
+  | 'SANDBOX_NODAL_SECRETS_READABLE'
+  | 'SANDBOX_NODAL_SECRETS_UNVERIFIED'
+  | 'SANDBOX_DATABASE_PASSWORD_KNOWN';
 
 /**
  * L'utilisateur a COUPÉ le bac à sable de l'espace (#876, Réglages → Safety →
@@ -61,7 +68,9 @@ export type SandboxStatus =
       /**
        * Ce que la politique de l'étape 1 promet et que CETTE machine ne tient
        * pas sous ce backend, chaque limite commençant par son code stable
-       * (par ex. `SANDBOX_NETWORK_SERVER_SAME_JOB: …`). Absent quand il n'y en a pas.
+       * (par ex. `SANDBOX_NETWORK_SERVER_SAME_JOB: …`), les faiblesses mesurées
+       * sur cette machine comprises (`SandboxWeaknessCode`). Absent quand il
+       * n'y en a pas.
        */
       readonly limits?: readonly string[];
     }

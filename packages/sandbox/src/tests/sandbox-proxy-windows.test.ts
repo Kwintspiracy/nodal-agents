@@ -249,7 +249,7 @@ const [local, raw] = process.argv.slice(2).map(Number);
     it("the price, said in a limit: a Nodal port is reached directly over TCP; through the proxy it is refused (403); Nodal's key files are unreadable", async () => {
       if (unavailable()) return;
       expect(status?.state === 'available' && status.limits?.join('\n')).toMatch(
-        /SANDBOX_NETWORK_LOCAL_OPEN: .*Nodal's own ports, which answer only a caller that proves Nodal's key/,
+        /SANDBOX_NETWORK_LOCAL_OPEN: .*Nodal's own ports, which serve a caller without Nodal's key nothing but a device pairing request, held until the owner confirms it/,
       );
       const script = join(ws, 'nodal.cjs');
       writeFileSync(

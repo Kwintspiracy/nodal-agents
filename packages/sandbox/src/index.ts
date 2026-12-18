@@ -52,6 +52,7 @@ export {
   type SandboxBackend,
   type SandboxStatus,
   type SandboxUnavailableCode,
+  type SandboxWeaknessCode,
   type StartedProcess,
   SandboxStartError,
 } from './types';
