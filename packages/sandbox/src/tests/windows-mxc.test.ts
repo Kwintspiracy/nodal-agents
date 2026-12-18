@@ -1,11 +1,24 @@
 // windows-mxc.test.ts — le backend MXC, sondé et démarré pour de vrai.
 
 import { describe, it, expect } from 'vitest';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { forceUnreadableProbe, tier, tierLabel } from './mxc-tier';
-import { mxcBackend, MXC_BACKEND_NAME, networkSetup, observedOutcome } from '../windows-mxc';
+import {
+  hostLoopbackFilterCheck,
+  mxcBackend,
+  MXC_BACKEND_NAME,
+  MXC_SDK_FROM,
+  networkSetup,
+  observedOutcome,
+} from '../windows-mxc';
+import type { NodalProxy } from '../proxy';
 import type { SandboxStatus } from '../types';
 import { mxcErrorText } from '../mxc-broker';
 import { SandboxStartError } from '../types';
@@ -44,27 +57,341 @@ describe('networkSetup — what MXC is told per regime (tous systèmes)', () => 
   // The control listener of the real-MXC test below shares this configuration
   // with the product, so a break here would hide inside both: this is the
   // assertion that sees it.
-  it('proxy: the container may reach ONLY the proxy peer, named by url; egress stays denied', () => {
+  // Nodal's proxy is held by the runner, an ordinary process: it has no package
+  // family name and no AppContainer profile, so it cannot be named as an
+  // `allowedProxyPeer`. The form Microsoft documents for such a proxy is no
+  // peer and the host loopback opened, the container's filter keeping it to
+  // the proxy's address and port (#1243).
+  it('proxy: egress denied, the host loopback opened for the proxy url, and NO proxy peer named', () => {
     const setup = networkSetup('proxy', 'http://127.0.0.1:4242');
-    expect(setup.network).toEqual({
-      egress: { default: 'deny' },
-      ingress: { default: 'allow' },
-      runtimeConfig: { networkProxy: 'http://127.0.0.1:4242' },
+    expect(setup).toEqual({
+      network: {
+        egress: { default: 'deny' },
+        ingress: { default: 'allow', hostLoopback: 'allow' },
+        runtimeConfig: { networkProxy: 'http://127.0.0.1:4242' },
+      },
+      extraEnv: { NODE_USE_ENV_PROXY: '1' },
     });
-    expect(setup.containment).toEqual({
-      type: 'processcontainer',
-      config: { network: { allowedProxyPeer: 'CLI' } },
-    });
-    expect(setup.extraEnv).toEqual({ NODE_USE_ENV_PROXY: '1' });
+    expect(JSON.stringify(setup)).not.toContain('allowedProxyPeer');
   });
 
-  it('deny-all: no proxy, no peer, no network', () => {
+  it('deny-all: no proxy, no host loopback, no network', () => {
     const setup = networkSetup('deny-all', null);
-    expect(setup.network).toEqual({ egress: { default: 'deny' } });
-    expect(setup.containment).toBeUndefined();
-    expect(setup.extraEnv).toEqual({});
+    expect(setup).toEqual({ network: { egress: { default: 'deny' } }, extraEnv: {} });
   });
 });
+
+describe('hostLoopbackFilterCheck — the container may reach the proxy, never another host loopback listener (tous systèmes) @cap:executer-une-commande/moteur', () => {
+  // A fake "container" runs the check's command where it is told to. The port
+  // the check listens on is read from the command itself: the listener is the
+  // check's own, never one the test sets up.
+  const portOf = (command: string): number => {
+    const m = /connect\((\d+),'127\.0\.0\.1'\)/.exec(command);
+    if (!m) throw new Error(`no port in ${command}`);
+    return Number(m[1]);
+  };
+  // Is something still listening there, once the check is over?
+  const stillListening = (port: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      const s = connect(port, '127.0.0.1');
+      s.on('connect', () => {
+        s.destroy();
+        resolve(true);
+      });
+      s.on('error', () => resolve(false));
+    });
+
+  it('a container whose direct connection reaches the listener: unavailable, SANDBOX_HOST_LOOPBACK_OPEN, what was measured said; the listener closed', async () => {
+    let port = 0;
+    // An unconfined "container": the command's connect really reaches the
+    // host listener, as it would where the container's filter does not hold.
+    const status = await hostLoopbackFilterCheck(async (command) => {
+      port = portOf(command);
+      await new Promise<void>((resolve, reject) => {
+        const s = connect(port, '127.0.0.1', () => {
+          s.end();
+          resolve();
+        });
+        s.on('error', reject);
+      });
+      return { end: { kind: 'exit', exitCode: 0 }, stderr: '' };
+    });
+    expect(status).toEqual({
+      state: 'unavailable',
+      code: 'SANDBOX_HOST_LOOPBACK_OPEN',
+      reason: `a listener on the host loopback that is not the sandbox proxy (127.0.0.1:${port}) was reached by a direct connection from the container, so Nodal's own ports would be too (the container's connect: exit 0; connections the listener accepted: 1)`,
+    });
+    expect(await stillListening(port)).toBe(false);
+  });
+
+  it('a connection the listener accepted counts even if the command then failed', async () => {
+    let port = 0;
+    const status = await hostLoopbackFilterCheck(async (command) => {
+      port = portOf(command);
+      await new Promise<void>((resolve, reject) => {
+        const s = connect(port, '127.0.0.1', () => {
+          s.end();
+          resolve();
+        });
+        s.on('error', reject);
+      });
+      // Give the host side the time to accept before the "command" ends.
+      await new Promise((r) => setTimeout(r, 50));
+      return { end: { kind: 'exit', exitCode: 7 }, stderr: 'ECONNRESET' };
+    });
+    expect(status).toMatchObject({ state: 'unavailable', code: 'SANDBOX_HOST_LOOPBACK_OPEN' });
+    expect(await stillListening(port)).toBe(false);
+  });
+
+  it.each([
+    [7, 'EACCES'],
+    [7, 'ETIMEDOUT'],
+    [8, 'no answer in 5 s'],
+  ])(
+    'a direct connection refused by the container (exit %i: %s): the filter holds, the check passes; the listener closed',
+    async (exitCode, stderr) => {
+      let port = 0;
+      const status = await hostLoopbackFilterCheck((command) => {
+        port = portOf(command);
+        return Promise.resolve({ end: { kind: 'exit', exitCode }, stderr });
+      });
+      expect(status).toBeNull();
+      expect(await stillListening(port)).toBe(false);
+    },
+  );
+
+  it('a check that did not run (the command crashed): unavailable, never assumed closed', async () => {
+    const status = await hostLoopbackFilterCheck(() =>
+      Promise.resolve({ end: { kind: 'exit', exitCode: 1 }, stderr: 'SyntaxError: x' }),
+    );
+    expect(status).toEqual({
+      state: 'unavailable',
+      code: 'SANDBOX_SELF_TEST_FAILED',
+      reason:
+        "the check that the host loopback is closed to the container, except for the sandbox proxy, did not run (the container's connect: exit 1: SyntaxError: x)",
+    });
+  });
+
+  it('a container that fails to run the command: the error goes up, the listener closed', async () => {
+    let port = 0;
+    await expect(
+      hostLoopbackFilterCheck((command) => {
+        port = portOf(command);
+        return Promise.reject(new Error('container died'));
+      }),
+    ).rejects.toThrow('container died');
+    expect(await stillListening(port)).toBe(false);
+  });
+});
+
+/**
+ * A fake `@microsoft/mxc-sdk`, resolved by the REAL broker script from
+ * `sdkFrom` (the motif of mxc-broker.test.ts). Its `spawn` writes the request
+ * it RECEIVED, one JSON line each, then either refuses it as MXC does before
+ * creating a container (`refuse`), or runs it with no confinement at all
+ * (`run`): a machine whose loopback is wide open.
+ */
+function fakeSdk(mode: 'refuse' | 'run'): {
+  sdkFrom: string;
+  load: () => Promise<never>;
+  received: () => Array<Record<string, unknown>>;
+  cleanup: () => void;
+} {
+  const dir = mkdtempSync(join(tmpdir(), 'nodal-fake-mxc-'));
+  const sdkDir = join(dir, 'node_modules', '@microsoft', 'mxc-sdk');
+  mkdirSync(sdkDir, { recursive: true });
+  const record = join(dir, 'received.ndjson');
+  writeFileSync(
+    join(sdkDir, 'package.json'),
+    JSON.stringify({ name: '@microsoft/mxc-sdk', exports: { './v1': './v1.mjs' } }),
+  );
+  const refuse = `throw Object.assign(new Error(${JSON.stringify(REFUSAL.message)}), { code: ${JSON.stringify(REFUSAL.code)}, remediation: ${JSON.stringify(REFUSAL.remediation)} });`;
+  // `run`: the request's command is `"<node>" "<job host>"`, launched as is,
+  // without a shell, so that killing the "container" kills the host.
+  const run = `const argv = [...request.command.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  const c = spawnChild(argv[0], argv.slice(1), { cwd: request.workingDirectory, env: request.environment, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  await new Promise((res, rej) => { c.once('spawn', res); c.once('error', rej); });
+  const exited = new Promise((r) => c.once('exit', (code) => r({ exitCode: code })));
+  return { id: c.pid, standardInput: c.stdin, standardOutput: c.stdout, standardError: c.stderr, wait: () => exited, kill() { c.kill(); }, dispose() {} };`;
+  writeFileSync(
+    join(sdkDir, 'v1.mjs'),
+    `import { spawn as spawnChild } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+export function getPlatformSupport() { return { isSupported: true, reason: '', availableMethods: ['processcontainer'], isolationTier: 'base-container' }; }
+export async function spawn(request) {
+  appendFileSync(${JSON.stringify(record)}, JSON.stringify(request) + '\\n');
+  ${mode === 'refuse' ? refuse : run}
+}
+`,
+  );
+  return {
+    sdkFrom: join(dir, 'x.js'),
+    load: () => import(pathToFileURL(join(sdkDir, 'v1.mjs')).href) as Promise<never>,
+    received: () =>
+      existsSync(record)
+        ? readFileSync(record, 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => JSON.parse(l) as Record<string, unknown>)
+        : [],
+    cleanup: () => {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        /* laissé au nettoyage de l'OS */
+      }
+    },
+  };
+}
+
+/** An MXC refusal before any container exists (illustrative words, quoted as data). */
+const REFUSAL = {
+  code: 'policy_validation',
+  message: 'ingress.hostLoopback is not supported by this version of Windows',
+  remediation: 'Update Windows.',
+};
+
+/** A host-side "proxy" that is a bare TCP listener: what the machine lets through, without Nodal's proxy. */
+async function bareProxy(): Promise<{ url: string; close: () => void }> {
+  const listener = createServer((socket) => {
+    socket.on('error', () => undefined);
+    socket.end();
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, close: () => listener.close() };
+}
+
+/** The environment the probe passes to its container, as the probe builds it. */
+function probeEnvironment(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of ['SYSTEMROOT', 'WINDIR', 'PATH', 'COMSPEC', 'LOCALAPPDATA', 'USERPROFILE']) {
+    const v = process.env[name];
+    if (v !== undefined) env[name] = v;
+  }
+  return env;
+}
+
+describe('mxcBackend — the container request MXC actually receives, through the real broker (tous systèmes) @cap:executer-une-commande/moteur', () => {
+  const proxyUrl = 'http://127.0.0.1:4242';
+  const fixedProxy = (): Promise<NodalProxy> =>
+    Promise.resolve({ url: proxyUrl, refusedCount: () => 0, close: () => Promise.resolve() });
+
+  it('the default `sdkFrom` is this module, so the broker resolves the very package the runner imports', () => {
+    expect(MXC_SDK_FROM).toBe(fileURLToPath(new URL('../windows-mxc.ts', import.meta.url)));
+    expect(createRequire(MXC_SDK_FROM).resolve('@microsoft/mxc-sdk/v1')).toBe(
+      createRequire(import.meta.url).resolve('@microsoft/mxc-sdk/v1'),
+    );
+  });
+
+  it('proxy: MXC receives egress deny, the host loopback opened, the proxy url, NO proxy peer; its refusal is the probe answer, quoted', async () => {
+    const sdk = fakeSdk('refuse');
+    try {
+      const status = await mxcBackend(
+        sdk.load,
+        'proxy',
+        process.execPath,
+        fixedProxy,
+        sdk.sdkFrom,
+      ).probe();
+      // A machine that cannot hold this form: MXC refuses before any
+      // container exists, and the sandbox says so with MXC's own words.
+      expect(status).toEqual({
+        state: 'unavailable',
+        code: 'SANDBOX_SELF_TEST_FAILED',
+        reason: mxcErrorText(REFUSAL),
+      });
+      const received = sdk.received();
+      expect(received).toHaveLength(1);
+      const request = received[0]!;
+      expect(Object.keys(request).sort()).toEqual([
+        'command',
+        'environment',
+        'filesystem',
+        'inheritDefaultEnvironment',
+        'network',
+        'ui',
+        'workingDirectory',
+      ]);
+      expect(request['network']).toEqual({
+        egress: { default: 'deny' },
+        ingress: { default: 'allow', hostLoopback: 'allow' },
+        runtimeConfig: { networkProxy: proxyUrl },
+      });
+      expect(request['environment']).toEqual({ ...probeEnvironment(), NODE_USE_ENV_PROXY: '1' });
+      expect(request['inheritDefaultEnvironment']).toBe(false);
+      expect(request['ui']).toEqual({ disable: false });
+      expect(request['command']).toMatch(/^".+" ".+job-host-[0-9a-f]{16}\.cjs"$/);
+      expect((request['filesystem'] as { readwritePaths: unknown }).readwritePaths).toEqual([]);
+      expect(JSON.stringify(request)).not.toContain('allowedProxyPeer');
+    } finally {
+      sdk.cleanup();
+    }
+  }, 60_000);
+
+  it('deny-all: MXC receives egress deny and nothing else on the network, no proxy variable (unchanged)', async () => {
+    const sdk = fakeSdk('refuse');
+    try {
+      const status = await mxcBackend(
+        sdk.load,
+        'deny-all',
+        process.execPath,
+        fixedProxy,
+        sdk.sdkFrom,
+      ).probe();
+      expect(status).toEqual({
+        state: 'unavailable',
+        code: 'SANDBOX_SELF_TEST_FAILED',
+        reason: mxcErrorText(REFUSAL),
+      });
+      const received = sdk.received();
+      expect(received).toHaveLength(1);
+      expect(received[0]!['network']).toEqual({ egress: { default: 'deny' } });
+      expect(received[0]!['environment']).toEqual(probeEnvironment());
+      expect(JSON.stringify(received[0])).not.toMatch(/allowedProxyPeer|hostLoopback|containment/);
+    } finally {
+      sdk.cleanup();
+    }
+  }, 60_000);
+});
+
+// The job host runs commands through cmd.exe: a container that really runs
+// (here, with no confinement at all) exists only on Windows.
+describe.runIf(process.platform === 'win32')(
+  'mxcBackend — a machine whose host loopback is wide open: the probe refuses it (Windows) @cap:executer-une-commande/moteur',
+  () => {
+    it('the proxy answers AND another host loopback listener answers: unavailable, SANDBOX_HOST_LOOPBACK_OPEN', async () => {
+      const sdk = fakeSdk('run');
+      const proxy = await bareProxy();
+      try {
+        const status = await mxcBackend(
+          sdk.load,
+          'proxy',
+          process.execPath,
+          () =>
+            Promise.resolve({
+              url: proxy.url,
+              refusedCount: () => 0,
+              close: () => Promise.resolve(),
+            }),
+          sdk.sdkFrom,
+        ).probe();
+        expect(status, JSON.stringify(status)).toMatchObject({
+          state: 'unavailable',
+          code: 'SANDBOX_HOST_LOOPBACK_OPEN',
+        });
+        expect(status.state === 'unavailable' && status.reason).toMatch(
+          /^a listener on the host loopback that is not the sandbox proxy \(127\.0\.0\.1:\d+\) was reached by a direct connection from the container, so Nodal's own ports would be too \(the container's connect: exit 0; connections the listener accepted: 1\)$/,
+        );
+        expect(sdk.received()).toHaveLength(1);
+      } finally {
+        proxy.close();
+        sdk.cleanup();
+      }
+    }, 120_000);
+  },
+);
 
 describe('mxcBackend — palier d’isolation (tous systèmes)', () => {
   it('un palier autre que base-container : indisponible, le palier et les avertissements de MXC cités, aucune commande lancée', async () => {

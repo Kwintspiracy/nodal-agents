@@ -15,9 +15,19 @@
 //     (NetworkPolicy) : `egress deny`, tout le trafic passe par un proxy côté
 //     hôte (proxy.ts) qui laisse passer internet et les services tiers locaux
 //     et refuse les ports de Nodal. MXC n'accepte un proxy que sur la boucle
-//     locale ; un build qui ne la joint pas (windows-11-arm 9457) rend le bac
-//     à sable indisponible (`SANDBOX_PROXY_UNREACHABLE`). Un client NON-HTTP
-//     vers un service local n'a pas de route : limite nommée (`limits`) ;
+//     locale. Le proxy étant tenu par un processus ordinaire (le runner), le
+//     conteneur l'atteint par la forme que le guide de MXC prévoit pour lui :
+//     aucun pair nommé, `ingress.hostLoopback: 'allow'`, et le filtre du
+//     conteneur limité à l'adresse et au port du proxy (`networkSetup`, #1243).
+//     Windows ne vérifie pas quel processus de l'hôte tient ce port : c'est la
+//     limite de cette forme, telle que Microsoft la décrit. La sonde mesure
+//     les deux faits sur lesquels le régime s'appuie (le proxy répond, un autre
+//     écouteur de la boucle locale non) ; l'un ou l'autre manquant, le bac à
+//     sable est indisponible (`SANDBOX_PROXY_UNREACHABLE`,
+//     `SANDBOX_HOST_LOOPBACK_OPEN`), et une machine qui ne sait pas tenir la
+//     forme la refuse avant de créer le conteneur, ce que la sonde cite. Un
+//     client NON-HTTP vers un service local n'a pas de route : limite nommée
+//     (`limits`) ;
 //   - l'environnement passé EN ENTIER (`inheritDefaultEnvironment: false`) :
 //     l'environnement par défaut de MXC est le bloc du profil utilisateur,
 //     variables persistées comprises — une clé d'API posée par `setx` y
@@ -35,6 +45,8 @@
 // (`SANDBOX_BACKEND_MISSING`) au lieu de faire tomber le runner au démarrage.
 
 import { existsSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer, type AddressInfo } from 'node:net';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as MxcSdk from '@microsoft/mxc-sdk/v1';
@@ -73,10 +85,11 @@ const ACCEPTED_TIER = 'base-container';
  *     internet et les services tiers locaux (ComfyUI, Ollama, le serveur d'une
  *     autre commande du job — l'AppContainer partage la pile réseau de l'hôte,
  *     mesuré le 15/10) et REFUSE les ports de Nodal (runner, web, Postgres).
- *     MXC n'accepte un proxy que sur la boucle locale ; sur un build où le
- *     conteneur ne joint pas cette boucle (windows-11-arm 9457), le proxy est
- *     injoignable et le bac à sable se dit indisponible
- *     (`SANDBOX_PROXY_UNREACHABLE`).
+ *     MXC n'accepte un proxy que sur la boucle locale ; le conteneur le joint
+ *     par la boucle locale de l'hôte, ouverte pour lui (`networkSetup`). Là où
+ *     le proxy ne répond pas, ou bien où un autre écouteur de cette boucle
+ *     répond, le bac à sable se dit indisponible (`SANDBOX_PROXY_UNREACHABLE`,
+ *     `SANDBOX_HOST_LOOPBACK_OPEN`).
  *   - `deny-all` : `egress deny`, AUCUN proxy, aucun réseau. Jamais construit
  *     par le produit — c'est la valeur que la CI passe aux suites qui prouvent
  *     le mur des FICHIERS, le refus de lecture et le blocage du forge, lesquels
@@ -105,11 +118,22 @@ const DATA_DIR_LIMIT =
 /** La configuration réseau MXC d'un régime, et l'env à ajouter aux commandes. */
 interface NetworkSetup {
   readonly network: ContainerRequest['network'];
-  readonly containment?: ContainerRequest['containment'];
   readonly extraEnv: Record<string, string>;
 }
 
-/** Construit la config réseau d'un régime ; en `proxy`, pointe sur `proxyUrl`. */
+/**
+ * Construit la config réseau d'un régime ; en `proxy`, pointe sur `proxyUrl`.
+ *
+ * Le proxy de Nodal est tenu par le RUNNER, un processus ordinaire : ni
+ * empaqueté, ni AppContainer. Il n'a donc aucune des identités qu'un
+ * `allowedProxyPeer` de MXC désigne (nom de famille de paquet, profil
+ * AppContainer). Pour un tel proxy, le guide réseau de MXC
+ * (docs/backends/process-container/networking.md, « Proxy deployment
+ * choices ») prévoit cette forme-ci : aucun pair, la boucle locale de l'hôte
+ * ouverte (`ingress.hostLoopback: 'allow'`), et le filtre du conteneur limité
+ * à l'adresse et au port du proxy (`runtimeConfig.networkProxy`). Ce filtre est
+ * ce qui protège les ports de Nodal : la sonde le MESURE (#1243).
+ */
 export function networkSetup(policy: NetworkPolicy, proxyUrl: string | null): NetworkSetup {
   if (policy === 'deny-all' || proxyUrl === null) {
     return { network: { egress: { default: 'deny' } }, extraEnv: {} };
@@ -117,10 +141,9 @@ export function networkSetup(policy: NetworkPolicy, proxyUrl: string | null): Ne
   return {
     network: {
       egress: { default: 'deny' },
-      ingress: { default: 'allow' },
+      ingress: { default: 'allow', hostLoopback: 'allow' },
       runtimeConfig: { networkProxy: proxyUrl },
     },
-    containment: { type: 'processcontainer', config: { network: { allowedProxyPeer: 'CLI' } } },
     // Node n'honore `HTTP(S)_PROXY` (injectés par MXC) que si on le lui dit.
     // curl et Python les lisent d'office. Propagé à chaque commande par l'hôte.
     extraEnv: { NODE_USE_ENV_PROXY: '1' },
@@ -129,6 +152,13 @@ export function networkSetup(policy: NetworkPolicy, proxyUrl: string | null): Ne
 
 /** Le nom sous lequel ce backend apparaît dans le statut et les journaux. */
 export const MXC_BACKEND_NAME = 'mxc-processcontainer';
+
+/**
+ * D'où le courtier résout le SDK quand rien d'autre n'est dit : ce module. Le
+ * runner, lui, charge le SDK par `import()` depuis ce même module : un seul
+ * paquet des deux côtés.
+ */
+export const MXC_SDK_FROM = fileURLToPath(import.meta.url);
 
 /** Les lecteurs présents, déclarés en lecture seule. Lus une fois par processus. */
 let driveRoots: string[] | undefined;
@@ -161,7 +191,6 @@ function hostRequest(
       deniedPaths: sandboxDeniedPaths([...writableRoots, ...readableRoots, sandboxHostDir()]),
     },
     network: setup.network,
-    ...(setup.containment ? { containment: setup.containment } : {}),
     ui: { disable: false },
     workingDirectory: dirname(script),
     // L'env de l'hôte, plus ce que le régime ajoute (NODE_USE_ENV_PROXY) : l'hôte
@@ -206,6 +235,67 @@ export function observedOutcome({ end, stderr }: ProbeRun): string {
   return stderr ? `${head}: ${stderr}` : head;
 }
 
+/**
+ * La commande d'épreuve qui tente une connexion TCP DIRECTE à 127.0.0.1:`port`
+ * depuis le conteneur : sortie 0 si la connexion s'établit, 7 sur une erreur
+ * (son code sur stderr), 8 sans réponse en 5 s.
+ */
+function connectCommand(port: number): string {
+  return `"${process.execPath}" -e "const s=require('net').connect(${port},'127.0.0.1');s.on('connect',()=>process.exit(0));s.on('error',e=>{console.error(e.code||e.message);process.exit(7)});setTimeout(()=>{console.error('no answer in 5 s');process.exit(8)},5000)"`;
+}
+
+/**
+ * LE FILTRE DU CONTENEUR, mesuré (#1243). En régime proxy, la boucle locale
+ * de l'hôte est ouverte au conteneur (`hostLoopback`) pour joindre le proxy,
+ * et c'est le filtre de MXC, limité à l'adresse et au port du proxy, qui tient
+ * les autres ports de la boucle locale fermés — ceux de Nodal compris (runner,
+ * web, Postgres). Le proxy les refuse, mais seulement si le conteneur ne peut
+ * pas les joindre EN DIRECT. Cette épreuve ouvre côté hôte un écouteur jetable
+ * sur 127.0.0.1, qui n'est PAS le proxy, et lance dans le conteneur une
+ * connexion directe vers lui : elle doit échouer.
+ *
+ * Rend `null` quand le filtre tient ; sinon le statut indisponible, avec ce qui
+ * a été mesuré. L'écouteur est fermé dans tous les chemins, levée comprise.
+ * `run` lance une commande dans le conteneur (la sonde passe le sien).
+ */
+export async function hostLoopbackFilterCheck(
+  run: (command: string) => Promise<ProbeRun>,
+): Promise<SandboxStatus | null> {
+  let accepted = 0;
+  const listener = createServer((socket) => {
+    accepted++;
+    // Le client de l'épreuve part dès qu'il est connecté : un reset est sa sortie.
+    socket.on('error', () => undefined);
+    socket.end();
+  });
+  listener.listen(0, '127.0.0.1');
+  try {
+    await once(listener, 'listening');
+    const { port } = listener.address() as AddressInfo;
+    const attempt = await run(connectCommand(port));
+    const reached = accepted > 0 || (attempt.end.kind === 'exit' && attempt.end.exitCode === 0);
+    if (reached) {
+      return {
+        state: 'unavailable',
+        code: 'SANDBOX_HOST_LOOPBACK_OPEN',
+        reason: `a listener on the host loopback that is not the sandbox proxy (127.0.0.1:${port}) was reached by a direct connection from the container, so Nodal's own ports would be too (the container's connect: ${observedOutcome(attempt)}; connections the listener accepted: ${accepted})`,
+      };
+    }
+    if (attempt.end.kind === 'exit' && (attempt.end.exitCode === 7 || attempt.end.exitCode === 8)) {
+      return null;
+    }
+    // Ni connectée, ni refusée : l'épreuve n'a pas mesuré le filtre. Rien n'est
+    // supposé fermé sans l'avoir vu.
+    return {
+      state: 'unavailable',
+      code: 'SANDBOX_SELF_TEST_FAILED',
+      reason: `the check that the host loopback is closed to the container, except for the sandbox proxy, did not run (the container's connect: ${observedOutcome(attempt)})`,
+    };
+  } finally {
+    listener.close();
+  }
+}
+
 function messageOf(e: unknown): string {
   return e instanceof Error ? mxcErrorText(e as MxcErrorFields) : String(e);
 }
@@ -230,12 +320,20 @@ export function mxcBackend(
    * sans le proxy de Nodal dans la mesure.
    */
   startProxy: () => Promise<NodalProxy> = () => startNodalProxy(nodalDeniedEndpoints()),
+  /**
+   * Le fichier depuis lequel le COURTIER résout le SDK (mxc-broker.ts) : c'est
+   * lui, pas `load`, qui ouvre les conteneurs. Par défaut ce module-ci, donc le
+   * même paquet que celui que le runner charge. Un test y met un dossier qui
+   * porte un faux `@microsoft/mxc-sdk`, pour voir la demande de conteneur
+   * réellement envoyée et faire répondre la machine ce qu'il veut.
+   */
+  sdkFrom: string = MXC_SDK_FROM,
 ): SandboxBackend {
   let mod: Promise<MxcModule> | undefined;
   const sdk = (): Promise<MxcModule> => (mod ??= load());
   // Les conteneurs sont tenus par le courtier, hors du runner (mxc-broker.ts
-  // dit pourquoi). Il résout le SDK lui-même, depuis CE module : le même
-  // paquet que celui que le runner charge. Rien n'est résolu ici, où un
+  // dit pourquoi). Il résout le SDK lui-même, depuis `sdkFrom` (par défaut CE
+  // module : le même paquet que celui que le runner charge). Rien n'est résolu ici, où un
   // bundler (le build du web) lirait la résolution et voudrait l'embarquer.
   let brokerClient: MxcBroker | undefined;
   // Le proxy côté hôte, démarré une fois en régime `proxy`. Il refuse les
@@ -254,7 +352,7 @@ export function mxcBackend(
     typeof brokerNode === 'string' ? Promise.resolve(brokerNode) : ensureBrokerNode(brokerNode);
   const broker = (nodePath: string): MxcBroker =>
     (brokerClient ??= new MxcBroker(
-      fileURLToPath(import.meta.url),
+      sdkFrom,
       nodePath,
       typeof brokerNode === 'string' ? undefined : pinnedBrokerNodeSha(brokerNode),
     ));
@@ -355,17 +453,18 @@ export function mxcBackend(
           reason: observedOutcome(selfTest),
         };
       }
-      // En régime proxy, le proxy côté hôte DOIT être joignable depuis le
-      // conteneur (par le canal `allowedProxyPeer`). Sur un build où la boucle
-      // locale est fermée (windows-11-arm 9457), il ne l'est pas : on le dit,
-      // on ne laisse pas une commande tourner avec un réseau qu'on croit filtré.
+      // En régime proxy, la sonde mesure les DEUX faits sur lesquels le régime
+      // s'appuie, depuis le conteneur :
+      //   (a) le proxy côté hôte répond (par la boucle locale, ouverte pour
+      //       lui). Sinon une commande tournerait avec un réseau qu'on croit
+      //       filtré et qui ne mène nulle part : on le dit ;
+      //   (b) un autre écouteur de la boucle locale de l'hôte ne répond PAS :
+      //       c'est ce qui garde les ports de Nodal hors d'atteinte directe
+      //       (hostLoopbackFilterCheck).
       if (networkPolicy === 'proxy') {
         const url = new URL((await proxy()).url);
-        const reach = await runProbeCommand(
-          container,
-          `"${process.execPath}" -e "const s=require('net').connect(${url.port},'127.0.0.1');s.on('connect',()=>process.exit(0));s.on('error',e=>{console.error(e.code||e.message);process.exit(7)});setTimeout(()=>{console.error('no answer in 5 s');process.exit(8)},5000)"`,
-          env,
-        );
+        const box = container;
+        const reach = await runProbeCommand(box, connectCommand(Number(url.port)), env);
         if (reach.end.kind !== 'exit' || reach.end.exitCode !== 0) {
           return {
             state: 'unavailable',
@@ -373,6 +472,10 @@ export function mxcBackend(
             reason: `the sandbox proxy at ${(await proxy()).url} is not reachable from the container on this Windows build (the container's connect: ${observedOutcome(reach)})`,
           };
         }
+        const filter = await hostLoopbackFilterCheck((command) =>
+          runProbeCommand(box, command, env),
+        );
+        if (filter) return filter;
       }
     } catch (e) {
       if (e instanceof SandboxStartError) {

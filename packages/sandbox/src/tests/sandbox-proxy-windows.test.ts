@@ -188,10 +188,14 @@ describe.runIf(isWindows)(
 const out = {};
 const http = (port) => new Promise((r) => { const q = require('http').get('http://127.0.0.1:' + port + '/', (res) => { let b=''; res.on('data', d=>b+=d); res.on('end', ()=>r(res.statusCode + ':' + b)); }); q.on('error', (e)=>r('ERR ' + e.code)); });
 const rawTcp = (port) => new Promise((r) => { const s = require('net').connect(port, '127.0.0.1'); s.on('connect', ()=>{ s.end(); r('CONNECTED'); }); s.on('error', (e)=>r('ERR ' + e.code)); setTimeout(()=>{ s.destroy(); r('TIMEOUT'); }, 4000); });
+const rawTo = (port, host) => new Promise((r) => { const s = require('net').connect(port, host); s.on('connect', ()=>{ s.end(); r('CONNECTED'); }); s.on('error', (e)=>r('ERR ' + e.code)); setTimeout(()=>{ s.destroy(); r('TIMEOUT'); }, 4000); });
 (async () => {
   out.comfy = await http(comfy);
   out.nodal = await http(nodal);
   out.rawToComfy = await rawTcp(comfy);
+  out.rawToNodal = await rawTcp(nodal);
+  out.rawToOtherLocal = await rawTcp(raw);
+  out.rawToInternet = await rawTo(443, '1.1.1.1');
   process.stdout.write('RES ' + JSON.stringify(out));
 })();`,
       );
@@ -212,6 +216,14 @@ const rawTcp = (port) => new Promise((r) => { const s = require('net').connect(p
         ).toBe(true);
         // TCP brut vers un service local : pas de route (la limite nommée).
         expect(res.rawToComfy, out).toMatch(/^ERR |^TIMEOUT/);
+        // EN DIRECT, sans le proxy : ni un port de Nodal, ni un autre écouteur
+        // de la boucle locale, ni internet. La boucle locale de l'hôte est
+        // ouverte au conteneur (`hostLoopback`) pour le SEUL proxy : c'est le
+        // filtre du conteneur qui protège les ports de Nodal, et ce cas le
+        // mesure (#1243).
+        expect(res.rawToNodal, out).toMatch(/^ERR |^TIMEOUT/);
+        expect(res.rawToOtherLocal, out).toMatch(/^ERR |^TIMEOUT/);
+        expect(res.rawToInternet, out).toMatch(/^ERR |^TIMEOUT/);
       } finally {
         await scope.close();
       }

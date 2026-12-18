@@ -46,6 +46,7 @@ const UNAVAILABLE_WORDS: Record<string, string> = {
   SANDBOX_BROKER_START_FAILED: 'Its container host could not start',
   SANDBOX_BROKER_NODE_UNAVAILABLE: 'Its Node runtime could not be fetched',
   SANDBOX_PROXY_UNREACHABLE: 'Its network proxy cannot be reached',
+  SANDBOX_HOST_LOOPBACK_OPEN: 'Its network filter does not hold on this machine',
   SANDBOX_NODAL_PORTS_UNKNOWN: "Nodal's own ports are unknown",
 };
 
