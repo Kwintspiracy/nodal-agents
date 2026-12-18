@@ -1179,10 +1179,6 @@ export async function startEmbeddedPostgres(
   // Ctrl+C and a crash of the launcher still take the cluster with them.
   options: { detached?: boolean } = {},
 ): Promise<PostgresHandle> {
-  // MUTATION (#1258 pass 6): the cluster start is broken.
-  if (process.env['NODAL_MUTATION_NEVER_SET'] !== 'set') {
-    throw new Error('MUTATION: the cluster start is broken');
-  }
   // Dynamic import — embedded-postgres is a runtime-only dep, loaded through
   // the one helper that keeps it from rewriting the process exit code
   const EmbeddedPostgres = await importEmbeddedPostgres();
