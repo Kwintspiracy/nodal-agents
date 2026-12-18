@@ -545,10 +545,23 @@ async function foreground(form: Form, event: Event, b: Bins): Promise<string> {
     form.signals || '-',
     status,
   ];
-  // A terminal: on Windows a console of its own (conhost), elsewhere a process
-  // group and session of its own, as a shell gives a foreground job.
+  // A terminal: on Windows a console of its own, opened by `start` (a new
+  // console, as a terminal gives the program typed in it; `conhost.exe
+  // <command>` returned 0 without running it on the hosted image, runs
+  // 50388179678 and 50390311886), elsewhere a process group and session of its
+  // own, as a shell gives a foreground job. `start` returns at once: on
+  // Windows the wait ends on the launcher's own word, not on that exit.
   const child = WIN
-    ? spawn('conhost.exe', [process.execPath, ...args], { cwd: cliDir, stdio: 'ignore' })
+    ? spawn(
+        process.env['ComSpec'] ?? 'cmd.exe',
+        [
+          '/d',
+          '/s',
+          '/c',
+          `"start "nodal-fg" /min "${process.execPath}" ${args.map((a) => `"${a}"`).join(' ')}"`,
+        ],
+        { cwd: cliDir, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true },
+      )
     : spawn(process.execPath, args, { cwd: cliDir, stdio: 'ignore', detached: true });
   let exited: string | null = null;
   child.on('error', (err) => (exited = `spawn error: ${err.message}`));
@@ -558,11 +571,11 @@ async function foreground(form: Form, event: Event, b: Bins): Promise<string> {
   while (Date.now() < deadline) {
     const said = readFileSync(status, 'utf8');
     ready = /READY (\d+) (\d+)/.exec(said);
-    if (ready !== null || /FAILED|ERROR/.test(said) || exited !== null) break;
+    if (ready !== null || /FAILED|ERROR/.test(said) || (!WIN && exited !== null)) break;
     await sleep(250);
   }
   if (ready === null) {
-    return `${form.name} / ${event}: launcher never ready (${WIN ? 'conhost' : 'launcher'}: ${String(exited)}); it said ${JSON.stringify(readFileSync(status, 'utf8').slice(0, 1500))}; ${logFolder(logDir)}`;
+    return `${form.name} / ${event}: launcher never ready (${WIN ? 'start' : 'launcher'}: ${String(exited)}); it said ${JSON.stringify(readFileSync(status, 'utf8').slice(0, 1500))}; ${logFolder(logDir)}`;
   }
   const launcherPid = Number(ready[1]);
   const pmPid = Number(ready[2]);
