@@ -33,6 +33,9 @@
 import type { Config } from './config.ts';
 import { LEGACY_PG_PASSWORD, PostgresAuthError } from './postgres.ts';
 
+/** The two fields of the config this module writes. */
+export type PasswordFields = Pick<Config, 'postgresPassword' | 'postgresPasswordPending'>;
+
 /** What `startWithPassword` needs from a started cluster. */
 export interface PasswordChangeable {
   rotatePassword: (newPassword: string) => Promise<boolean>;
@@ -41,8 +44,11 @@ export interface PasswordChangeable {
 export interface PasswordStartDeps<P extends PasswordChangeable> {
   /** Start the cluster with this password; throws `PostgresAuthError` when refused. */
   readonly start: (password: string) => Promise<P>;
-  /** Persist the config (atomically: `writeConfig`). */
-  readonly save: (config: Config) => void;
+  /**
+   * Save these password fields, and only these, into the config as it is on
+   * disk (`updateConfig`). Returns the config as written.
+   */
+  readonly save: (fields: PasswordFields) => Promise<Config>;
   /** A new random password. */
   readonly mint: () => string;
   /** Say, loudly, that a change could not be finished now. */
@@ -78,8 +84,7 @@ export async function startWithPassword<P extends PasswordChangeable>(
     // A cluster from before per-install passwords: start the change, the new
     // value on disk FIRST.
     pending = deps.mint();
-    config = { ...config, postgresPasswordPending: pending };
-    deps.save(config);
+    config = await deps.save({ postgresPasswordPending: pending });
   }
   try {
     const pg = await deps.start(confirmed);
@@ -117,12 +122,10 @@ export async function finishPasswordChange<P extends PasswordChangeable>(
     );
     return { password: started.password, config };
   }
-  const confirmed: Config = {
-    ...config,
+  const confirmed = await deps.save({
     postgresPassword: pending,
     postgresPasswordPending: undefined,
-  };
-  deps.save(confirmed);
+  });
   return { password: pending, config: confirmed };
 }
 

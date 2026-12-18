@@ -59,19 +59,6 @@ export function readNodalConfigFile(path: string): NodalConfig | null {
 }
 
 /**
- * Replace the config at `path` with `config`, atomically, keeping the previous
- * version as `config.json.last-good`. Refuses a config the schema refuses, and
- * refuses to write over an existing file that is itself unusable.
- */
-export function writeNodalConfigFile(
-  path: string,
-  config: NodalConfig,
-  seams: StateFileWriteSeams = {},
-): void {
-  replaceStateFile(path, serializeNodalConfig(config), NODAL_CONFIG_FILE, seams);
-}
-
-/**
  * Create the config of a NEW install at `path`. Refuses when a file is already
  * there (`StateFileError` `STATE_FILE_EXISTS`): creating is never a way to
  * replace.
@@ -81,16 +68,29 @@ export function createNodalConfigFile(path: string, config: NodalConfig): void {
 }
 
 /**
- * Read the config at `path`, change it with `change`, write it back. The keys
- * `change` does not touch are kept as they were, including keys this version
- * does not know. Throws `StateFileError` when the file is absent (there is
- * nothing to change: the CLI creates it) or unusable, and when the changed
- * config would not be valid.
+ * Change the config at `path`: the ONLY way to write an existing config, for
+ * the CLI, the dashboard and the bench alike.
+ *
+ * `change` receives the config AS IT IS ON DISK NOW and returns it with ITS
+ * fields changed, and only those: every other key is kept as it was, including
+ * keys this version does not know, and including what another program changed
+ * a moment ago. A writer never writes back a copy it read earlier: an `init`
+ * whose wizard took a minute, a port decided at the start of `up`, a dashboard
+ * form opened before a password change, would each erase what happened in
+ * between. `change` is synchronous on purpose: nothing waits (a question to a
+ * person, a port probe, the database) between the read and the write. It may
+ * throw to refuse the change, against the current state; nothing is written
+ * then. Returning `current` itself writes nothing.
+ *
+ * Throws `StateFileError` when the file is absent (there is nothing to change:
+ * the CLI creates it, `createNodalConfigFile`) or unusable, and when the
+ * changed config would not be valid. Returns the config as written.
  */
-export function updateNodalConfigFile(
+export async function updateNodalConfigFile(
   path: string,
   change: (current: NodalConfig) => NodalConfig,
-): NodalConfig {
+  seams: StateFileWriteSeams = {},
+): Promise<NodalConfig> {
   const current = readNodalConfigFile(path);
   if (current === null) {
     throw new StateFileError(
@@ -101,6 +101,7 @@ export function updateNodalConfigFile(
     );
   }
   const next = change(current);
-  writeNodalConfigFile(path, next);
+  if (next === current) return current;
+  replaceStateFile(path, serializeNodalConfig(next), NODAL_CONFIG_FILE, seams);
   return next;
 }

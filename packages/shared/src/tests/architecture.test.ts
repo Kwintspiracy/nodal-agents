@@ -19,6 +19,7 @@ import {
   scanForNodalHomeCopies,
   scanForStateFileBypass,
   scanForStateFilePathUsers,
+  scanForPattern,
   scanForOwnServerByName,
   scanForGitSpawnOutsideLauncher,
 } from '@nodal-agents/test-kit';
@@ -193,6 +194,50 @@ describe('architecture invariants', () => {
       STATE_FILE_PATH_USERS.filter((u) => !users.some((f) => f.endsWith(u))),
       'a listed file that no longer knows the path: remove it from the list',
     ).toEqual([]);
+  });
+
+  it('changes config.json through ONE function, which hands its writer the config as it is at the write @cap:installer-et-demarrer/moteur', async () => {
+    // The module offers one way to change an existing config, and one to
+    // create a new one. A function that replaced the whole file with a copy
+    // (the `writeNodalConfigFile` this PR first had, `writeConfig` in the CLI)
+    // is how a copy read before a minute of questions erased what changed
+    // meanwhile.
+    const mod = await import('../nodal-config-file');
+    expect(Object.keys(mod).sort()).toEqual([
+      'NODAL_CONFIG_FILE',
+      'createNodalConfigFile',
+      'readNodalConfigFile',
+      'serializeNodalConfig',
+      'updateNodalConfigFile',
+    ]);
+    const repo = join(srcDir, '..', '..', '..');
+    const scan = (pattern: RegExp, rule: string) =>
+      ['apps', 'packages', 'scripts'].flatMap((root) =>
+        scanForPattern(
+          {
+            srcDir: join(repo, root),
+            skipDirs: ['tests', '__tests__'],
+            skipFiles: ['packages/shared/src/nodal-config-file.ts'],
+            extensions: ['.ts', '.tsx', '.js', '.mjs', '.cjs'],
+          },
+          { pattern, rule },
+        ),
+      );
+    // Nobody else hands the config's spec or its bytes to the state-file writer.
+    assertNoViolations(
+      'config.json écrit hors de nodal-config-file.ts',
+      scan(/\bNODAL_CONFIG_FILE\b|\bserializeNodalConfig\(/, 'config-written-elsewhere'),
+    );
+    // A change that ignores the config it is given writes back a copy from
+    // earlier: `update…(() => saved)`. Its form is refused wherever it is
+    // called (the CLI's `updateConfig`, the dashboard's `updateNodalaiConfig`).
+    assertNoViolations(
+      'changement de config.json qui ignore la config à jour',
+      scan(
+        /\bupdate(?:Config|NodalaiConfig|NodalConfigFile)\(\s*(?:[\w.]+,\s*)?\(\s*(?:_\w*)?\s*\)\s*=>/,
+        'config-change-ignores-current',
+      ),
+    );
   });
 
   it('hosts the ONE launcher of git — no git started for Nodal itself anywhere else in apps/ or packages/', () => {

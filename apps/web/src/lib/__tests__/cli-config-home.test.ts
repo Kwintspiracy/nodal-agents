@@ -45,12 +45,12 @@ describe('the dashboard under NODALAI_HOME', () => {
   it('reads and merges the config.json of its own instance, never ~/.nodalai', async () => {
     mkdirSync(homeB, { recursive: true });
     writeFileSync(join(homeB, 'config.json'), JSON.stringify(VALID));
-    const { NODALAI_CONFIG_PATH, mergeNodalaiConfig, readNodalaiConfig } =
+    const { NODALAI_CONFIG_PATH, updateNodalaiConfig, readNodalaiConfig } =
       await import('../cli-config.ts');
     expect(NODALAI_CONFIG_PATH).toBe(join(homeB, 'config.json'));
     expect(readNodalaiConfig()).toEqual(VALID);
 
-    mergeNodalaiConfig({ bind: 'lan' });
+    await updateNodalaiConfig((c) => ({ ...c, bind: 'lan' }));
     expect(JSON.parse(readFileSync(join(homeB, 'config.json'), 'utf8'))).toEqual({
       ...VALID,
       bind: 'lan',
@@ -71,12 +71,14 @@ describe('the dashboard and an unusable config.json @cap:installer-et-demarrer/m
     const file = join(homeB, 'config.json');
     const broken = '{"bind": "loopback",';
     writeFileSync(file, broken);
-    const { mergeNodalaiConfig, readNodalaiConfig } = await import('../cli-config.ts');
+    const { updateNodalaiConfig, readNodalaiConfig } = await import('../cli-config.ts');
     const { StateFileError } = await import('@nodal-agents/shared/state-files');
 
     expect(() => readNodalaiConfig()).toThrow(StateFileError);
     expect(() => readNodalaiConfig()).toThrow(file);
-    expect(() => mergeNodalaiConfig({ bind: 'lan' })).toThrow(/Nothing was changed/);
+    await expect(updateNodalaiConfig((c) => ({ ...c, bind: 'lan' }))).rejects.toThrow(
+      /Nothing was changed/,
+    );
     expect(readFileSync(file, 'utf8')).toBe(broken);
   });
 
@@ -84,19 +86,19 @@ describe('the dashboard and an unusable config.json @cap:installer-et-demarrer/m
     mkdirSync(homeB, { recursive: true });
     const file = join(homeB, 'config.json');
     writeFileSync(file, JSON.stringify(VALID));
-    const { mergeNodalaiConfig } = await import('../cli-config.ts');
-    expect(() =>
-      mergeNodalaiConfig({ ports: { web: 3101, runner: 3101, postgres: 25532 } }),
-    ).toThrow(/three different ports/);
+    const { updateNodalaiConfig } = await import('../cli-config.ts');
+    await expect(
+      updateNodalaiConfig((c) => ({ ...c, ports: { web: 3101, runner: 3101, postgres: 25532 } })),
+    ).rejects.toThrow(/three different ports/);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(VALID);
   });
 
   it('an absent file is absent: null, and a change is refused as absent', async () => {
-    const { mergeNodalaiConfig, readNodalaiConfig } = await import('../cli-config.ts');
+    const { updateNodalaiConfig, readNodalaiConfig } = await import('../cli-config.ts');
     expect(readNodalaiConfig()).toBeNull();
     let code = '';
     try {
-      mergeNodalaiConfig({ bind: 'lan' });
+      await updateNodalaiConfig((c) => ({ ...c, bind: 'lan' }));
     } catch (err) {
       code = (err as { code?: string }).code ?? '';
     }

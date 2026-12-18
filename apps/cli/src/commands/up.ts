@@ -8,7 +8,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   readConfig,
-  writeConfig,
+  updateConfig,
+  completeConfig,
   createConfig,
   newInstallConfig,
   ensureConfigDir,
@@ -273,6 +274,11 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
   // A failure stops `up`.
   ensureConfigDir();
+
+  // What a config written by an older version lacks (serverActionsKey,
+  // authSecret), minted through the one writer: only the missing fields, into
+  // the config as it is on disk.
+  config = await completeConfig();
 
   // Fail fast on a dangerous config combination (local-trust + LAN bind =
   // unauthenticated RCE surface) BEFORE starting Postgres or spawning any
@@ -745,14 +751,17 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
       heldBy: await pidListeningOnPort(configured),
     });
   }
-  config = { ...config, ports: { ...config.ports, ...allocation.ports } };
+  // This start uses the ports it probed. The file receives the MOVED ones and
+  // nothing else: a field another program changed meanwhile is kept.
+  const movedPorts = Object.fromEntries(allocation.moved.map(({ name, to }) => [name, to]));
+  config = { ...config, ports: { ...config.ports, ...movedPorts } };
 
   if (portChanges.length > 0) {
     console.log(chalk.yellow('Configured ports unavailable — rotating:'));
     for (const line of formatPortRotation(portChanges)) {
       console.log(line.trimStart().startsWith('-') ? chalk.gray(line) : chalk.yellow(line));
     }
-    writeConfig(config);
+    await updateConfig((current) => ({ ...current, ports: { ...current.ports, ...movedPorts } }));
     console.log(chalk.gray(`  Updated ${CONFIG_FILE}.\n`));
   }
 
@@ -791,7 +800,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
         startEmbeddedPostgres(undefined, pgPort, password, undefined, {
           detached: opts.detach === true,
         }),
-      save: (next) => writeConfig(next),
+      save: (fields) => updateConfig((current) => ({ ...current, ...fields })),
       mint: () => randomBytes(24).toString('base64url'),
     });
     pgSpinner.succeed(chalk.green(`Postgres ready on port ${config.ports.postgres}`));
@@ -880,7 +889,7 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // password and the recorded change runs again next start. Loud rather than
   // silent (invariant #4).
   const finished = await finishPasswordChange(started, {
-    save: (next) => writeConfig(next),
+    save: (fields) => updateConfig((current) => ({ ...current, ...fields })),
     warn: (message) => console.warn(chalk.yellow(message.replace(/^/gm, '  '))),
   });
   config = finished.config;

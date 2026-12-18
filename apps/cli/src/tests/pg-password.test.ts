@@ -3,14 +3,14 @@
 //
 // The cluster is a model with ONE password, which `start` checks the way
 // Postgres does (`--auth=password`), and the config is a real file written
-// through `writeConfig`: each case asserts what the file holds and what the
+// through `updateConfig`: each case asserts what the file holds and what the
 // cluster holds, after a start cut at a given step and the start that follows.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeConfig, type Config } from '../lib/config.ts';
+import { updateConfig, type Config } from '../lib/config.ts';
 import { LEGACY_PG_PASSWORD, PostgresAuthError } from '../lib/postgres.ts';
 import {
   finishPasswordChange,
@@ -61,6 +61,11 @@ function base(extra: Partial<Config> = {}): Config {
   };
 }
 
+/** The config on disk before the start (the test's own setup, not a product write). */
+function seed(config: Config): void {
+  writeFileSync(file, JSON.stringify(config, null, 2));
+}
+
 function onDisk(): Config {
   return JSON.parse(readFileSync(file, 'utf-8')) as Config;
 }
@@ -72,7 +77,7 @@ function deps(
 ): PasswordStartDeps<Awaited<ReturnType<Cluster['start']>>> {
   return {
     start: cluster.start,
-    save: (c) => writeConfig(c, file),
+    save: (fields) => updateConfig((c) => ({ ...c, ...fields }), file),
     mint: () => minted,
     warn: (m) => warnings.push(m),
   };
@@ -84,7 +89,7 @@ const OLD = 'O'.repeat(32);
 describe('a database password change @cap:installer-et-demarrer/moteur', () => {
   it('on a cluster still on the shipped password: recorded first, made, then confirmed', async () => {
     const cluster = new Cluster(LEGACY_PG_PASSWORD);
-    writeConfig(base(), file);
+    seed(base());
     const d = deps(cluster, NEW);
 
     const started = await startWithPassword(base(), d);
@@ -101,7 +106,7 @@ describe('a database password change @cap:installer-et-demarrer/moteur', () => {
 
   it('cut BEFORE the ALTER: the next start runs the change again', async () => {
     const cluster = new Cluster(LEGACY_PG_PASSWORD);
-    writeConfig(base(), file);
+    seed(base());
     await startWithPassword(base(), deps(cluster, NEW)); // stopped here: no finish
 
     const next = await startWithPassword(onDisk(), deps(cluster, 'X'.repeat(32)));
@@ -115,7 +120,7 @@ describe('a database password change @cap:installer-et-demarrer/moteur', () => {
 
   it('cut AFTER the ALTER, before it was confirmed: the next start opens with the pending one', async () => {
     const cluster = new Cluster(LEGACY_PG_PASSWORD);
-    writeConfig(base(), file);
+    seed(base());
     const started = await startWithPassword(base(), deps(cluster, NEW));
     await started.pg.rotatePassword(NEW); // the ALTER committed; the confirming write never ran
 
@@ -130,7 +135,7 @@ describe('a database password change @cap:installer-et-demarrer/moteur', () => {
   it('the same holds when moving away from a confirmed per-install password', async () => {
     const cluster = new Cluster(NEW);
     const config = base({ postgresPassword: OLD, postgresPasswordPending: NEW });
-    writeConfig(config, file);
+    seed(config);
 
     const next = await startWithPassword(config, deps(cluster, 'unused'));
     expect(next.acceptedPending).toBe(true);
@@ -142,7 +147,7 @@ describe('a database password change @cap:installer-et-demarrer/moteur', () => {
   it('an ALTER that fails keeps the pending value recorded and says so', async () => {
     const cluster = new Cluster(LEGACY_PG_PASSWORD);
     cluster.alterFails = true;
-    writeConfig(base(), file);
+    seed(base());
     const warnings: string[] = [];
     const started = await startWithPassword(base(), deps(cluster, NEW, warnings));
     const done = await finishPasswordChange(started, deps(cluster, NEW, warnings));
@@ -154,7 +159,7 @@ describe('a database password change @cap:installer-et-demarrer/moteur', () => {
   it('a confirmed password the database accepts: no change, nothing written', async () => {
     const cluster = new Cluster(OLD);
     const config = base({ postgresPassword: OLD });
-    writeConfig(config, file);
+    seed(config);
     const before = readFileSync(file, 'utf-8');
     const started = await startWithPassword(config, deps(cluster, 'unused'));
     const done = await finishPasswordChange(started, deps(cluster, 'unused'));
@@ -165,7 +170,7 @@ describe('a database password change @cap:installer-et-demarrer/moteur', () => {
   it('a database that accepts none of the held passwords stops the start; nothing is generated', async () => {
     const cluster = new Cluster('the-real-one-nobody-holds-any-more');
     const config = base({ postgresPassword: OLD });
-    writeConfig(config, file);
+    seed(config);
     const before = readFileSync(file, 'utf-8');
     await expect(startWithPassword(config, deps(cluster, NEW))).rejects.toBeInstanceOf(
       PostgresAuthError,

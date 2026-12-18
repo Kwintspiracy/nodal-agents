@@ -62,7 +62,7 @@ describe('the CLI under NODALAI_HOME @cap:installer-et-demarrer/moteur', () => {
       pg: join(homeB, 'pg-data'),
     });
 
-    cfg.writeConfig(CONFIG);
+    cfg.createConfig(CONFIG);
     for (const d of ['pids', 'logs', 'pg-data'])
       expect(statSync(join(homeB, d)).isDirectory()).toBe(true);
     expect(JSON.parse(readFileSync(join(homeB, 'config.json'), 'utf8')).ports).toEqual(
@@ -103,7 +103,7 @@ describe('the CLI under NODALAI_HOME @cap:installer-et-demarrer/moteur', () => {
     const cfg = await import('../lib/config.ts');
     expect(cfg.CONFIG_FILE).toBe(elsewhere);
     expect(cfg.PG_DATA_DIR).toBe(join(homeB, 'pg-data'));
-    cfg.writeConfig(CONFIG);
+    cfg.createConfig(CONFIG);
     expect(existsSync(elsewhere)).toBe(true);
     expect(existsSync(join(homeB, 'config.json'))).toBe(false);
   });
@@ -112,7 +112,7 @@ describe('the CLI under NODALAI_HOME @cap:installer-et-demarrer/moteur', () => {
     writeFileSync(join(root, 'occupied'), 'x');
     vi.stubEnv('NODALAI_HOME', join(root, 'occupied', 'home'));
     const cfg = await import('../lib/config.ts');
-    expect(() => cfg.writeConfig(CONFIG)).toThrow(/home folder .*occupied.* cannot be created/);
+    expect(() => cfg.createConfig(CONFIG)).toThrow(/home folder .*occupied.* cannot be created/);
     expect(existsSync(join(user, '.nodalai'))).toBe(false);
   });
 });

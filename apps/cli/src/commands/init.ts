@@ -4,7 +4,7 @@ import chalk from 'chalk';
 import prompts from 'prompts';
 import ora from 'ora';
 import {
-  writeConfig,
+  updateConfig,
   readConfig,
   createConfig,
   newInstallConfig,
@@ -52,11 +52,10 @@ export async function runInit(
   }
 
   if (options.nonInteractive) {
-    const choices: Partial<Config> = {
+    const config = await save(existing, (current) => ({
       bind: 'lan',
-      auth: { ...existing?.auth, mode: 'local-auth' },
-    };
-    const config = save(existing, choices);
+      auth: { ...current?.auth, mode: 'local-auth' },
+    }));
     console.log(chalk.green('  Default config written for container boot.'));
     return config;
   }
@@ -176,7 +175,10 @@ export async function runInit(
   // ── Build config ──────────────────────────────────────────────────────────
 
   const lan = (bind as string) === 'lan';
-  const choices: Partial<Config> = {
+  // A function of the config AS IT IS WHEN SAVED, not as it was when the
+  // wizard opened: the questions took a minute, and the dashboard may have
+  // changed the auth settings in between.
+  const choices = (current: Config | null): Partial<Config> => ({
     llm: {
       provider: preset.provider,
       baseURL: baseURL as string,
@@ -186,10 +188,10 @@ export async function runInit(
     bind: bind as 'loopback' | 'lan',
     // LAN is offered as "sign up with email + password": an existing
     // `auth.mode: local-trust` would be the combination `up` refuses to start.
-    ...(lan && existing?.auth?.mode === 'local-trust'
-      ? { auth: { ...existing.auth, mode: 'local-auth' as const } }
+    ...(lan && current?.auth?.mode === 'local-trust'
+      ? { auth: { ...current.auth, mode: 'local-auth' as const } }
       : {}),
-  };
+  });
 
   // ── Warn if endpoint not reachable ────────────────────────────────────────
 
@@ -203,7 +205,7 @@ export async function runInit(
     );
   }
 
-  const config = save(existing, choices);
+  const config = await save(existing, choices);
 
   console.log('');
   console.log(chalk.green(`  Config saved to ${CONFIG_FILE}`));
@@ -222,16 +224,17 @@ export async function runInit(
 }
 
 /**
- * Apply `choices` to the existing config (an edit: every other key is kept),
- * or create the config of a new install with them.
+ * Apply the choices to the existing config (an edit: every other key is kept,
+ * as it is on disk at the moment of the write), or create the config of a new
+ * install with them. A config that appeared while the questions were asked is
+ * not written over: creating refuses an existing file.
  */
-function save(existing: Config | null, choices: Partial<Config>): Config {
-  if (existing) {
-    const config: Config = { ...existing, ...choices };
-    writeConfig(config);
-    return config;
-  }
-  const config = newInstallConfig(choices);
+async function save(
+  existing: Config | null,
+  choices: (current: Config | null) => Partial<Config>,
+): Promise<Config> {
+  if (existing) return updateConfig((current) => ({ ...current, ...choices(current) }));
+  const config = newInstallConfig(choices(null));
   createConfig(config);
   return config;
 }

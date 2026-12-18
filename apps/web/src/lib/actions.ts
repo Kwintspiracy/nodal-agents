@@ -284,7 +284,7 @@ import { readRepairAttempts } from './verification-repairs-read.ts';
 import { readDeclaredUnverified } from './declared-deliverables-read.ts';
 import { requireAuth, LocalAuthProvider, ClaimError } from '@nodal-agents/auth';
 import { env } from './env.ts';
-import { NODALAI_CONFIG_PATH, mergeNodalaiConfig, readNodalaiConfig } from './cli-config.ts';
+import { NODALAI_CONFIG_PATH, readNodalaiConfig, updateNodalaiConfig } from './cli-config.ts';
 import { StateFileError } from '@nodal-agents/shared/state-files';
 import type { NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
@@ -11991,14 +11991,10 @@ export async function updateAuthSettingsAction(
       return fail('validation_failed', parsed.error.issues[0]?.message ?? 'Invalid input');
     }
 
-    const existing = readNodalaiConfig();
-    if (!existing) {
-      return fail(
-        'cli_config_missing',
-        `Cannot find ${NODALAI_CONFIG_PATH} — run \`nodal-agents init\` first.`,
-      );
-    }
-
+    // Decided on the config AS IT IS AT THE WRITE (updateNodalaiConfig), never
+    // on a copy read earlier: a change made in between (by `init`, by the other
+    // form) would otherwise be written over.
+    //
     // L'AUTRE moitié du garde-fou (revue P0 du 25/08, finding bloquant).
     // updateNetworkSettingsAction aligne déjà le mode quand on passe en LAN ;
     // ce formulaire-ci écrivait `auth.mode` sans jamais regarder `bind`, donc
@@ -12007,34 +12003,38 @@ export async function updateAuthSettingsAction(
     // restart de l'incident du 23/08, par l'autre porte. Refus explicite
     // plutôt qu'un basculement silencieux du bind : couper l'accès réseau de
     // quelqu'un sans le lui dire serait pire que l'erreur.
-    if (parsed.data.mode === 'local-trust' && existing.bind === 'lan') {
+    let lanNeedsSignIn = false;
+    await updateNodalaiConfig((current) => {
+      if (parsed.data.mode === 'local-trust' && current.bind === 'lan') {
+        lanNeedsSignIn = true;
+        return current;
+      }
+      const nextAuth: NonNullable<NodalConfig['auth']> = {
+        ...current.auth,
+        mode: parsed.data.mode,
+      };
+      if (parsed.data.clearGoogle) {
+        delete nextAuth['googleClientId'];
+        delete nextAuth['googleClientSecret'];
+      } else {
+        // Only overwrite when a non-empty value is provided so users can edit
+        // the mode without re-pasting their secrets.
+        if (parsed.data.googleClientId && parsed.data.googleClientId.trim().length > 0) {
+          nextAuth['googleClientId'] = parsed.data.googleClientId.trim();
+        }
+        if (parsed.data.googleClientSecret && parsed.data.googleClientSecret.trim().length > 0) {
+          nextAuth['googleClientSecret'] = parsed.data.googleClientSecret.trim();
+        }
+      }
+      return { ...current, auth: nextAuth };
+    });
+    if (lanNeedsSignIn) {
       return fail(
         'validation_failed',
         'This install is reachable on the LAN, where sign-in is required. ' +
           'Switch Network back to “This machine only” first, then disable auth.',
       );
     }
-
-    const nextAuth: NonNullable<NodalConfig['auth']> = {
-      ...existing.auth,
-      mode: parsed.data.mode,
-    };
-
-    if (parsed.data.clearGoogle) {
-      delete nextAuth['googleClientId'];
-      delete nextAuth['googleClientSecret'];
-    } else {
-      // Only overwrite when a non-empty value is provided so users can edit
-      // the mode without re-pasting their secrets.
-      if (parsed.data.googleClientId && parsed.data.googleClientId.trim().length > 0) {
-        nextAuth['googleClientId'] = parsed.data.googleClientId.trim();
-      }
-      if (parsed.data.googleClientSecret && parsed.data.googleClientSecret.trim().length > 0) {
-        nextAuth['googleClientSecret'] = parsed.data.googleClientSecret.trim();
-      }
-    }
-
-    mergeNodalaiConfig({ auth: nextAuth });
 
     revalidatePath('/settings');
     const requiresRestart = parsed.data.mode !== env.AUTH_MODE;
@@ -12051,7 +12051,7 @@ export async function updateAuthSettingsAction(
 //
 // Toggle between loopback (local-only) and LAN (0.0.0.0) bind from the
 // dashboard. Mirrors the SecurityForm pattern: read config + runtime, surface
-// drift, write through mergeNodalaiConfig. The user restarts the stack to
+// drift, write through updateNodalaiConfig. The user restarts the stack to
 // apply the new bind — we don't auto-restart from the UI.
 
 export type NetworkView = {
@@ -12132,18 +12132,17 @@ export async function updateNetworkSettingsAction(
     // the CLI refuses to boot (every runner route would be open to the network
     // unauthenticated). The LAN option is documented as "Sign-in required", so
     // switching to LAN aligns the persisted mode instead of writing a config
-    // that bricks the next `nodal-agents up`.
-    const patch: Partial<NodalConfig> = { bind: parsed.data.bind };
+    // that bricks the next `nodal-agents up`. Aligned on the auth settings AS
+    // THEY ARE AT THE WRITE, never on a copy read earlier.
     let authModeAligned = false;
-    if (parsed.data.bind === 'lan') {
-      const prevAuth = readNodalaiConfig()?.auth;
-      if (prevAuth?.mode === 'local-trust') {
-        patch.auth = { ...prevAuth, mode: 'local-auth' };
-        authModeAligned = true;
-      }
-    }
-
-    mergeNodalaiConfig(patch);
+    await updateNodalaiConfig((current) => {
+      authModeAligned = parsed.data.bind === 'lan' && current.auth?.mode === 'local-trust';
+      return {
+        ...current,
+        bind: parsed.data.bind,
+        ...(authModeAligned ? { auth: { ...current.auth, mode: 'local-auth' as const } } : {}),
+      };
+    });
 
     revalidatePath('/settings');
     const runtimeBind: 'loopback' | 'lan' = env.BIND === '0.0.0.0' ? 'lan' : 'loopback';

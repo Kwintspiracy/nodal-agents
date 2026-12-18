@@ -10,7 +10,7 @@ import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-
 import {
   createNodalConfigFile,
   readNodalConfigFile,
-  writeNodalConfigFile,
+  updateNodalConfigFile,
 } from '@nodal-agents/shared/nodal-config-file';
 import {
   StateFileError,
@@ -102,31 +102,18 @@ export function ensureConfigDir(): void {
  * nothing was changed, and how to recover): no caller may take it for "absent",
  * because "absent" leads to writing a new config, and the old one holds the
  * only copy of the database password (B38-02).
+ *
+ * A reader only: it writes nothing. What an older config lacks is added by
+ * `completeConfig`, which `up` calls, through the one writer.
  */
 export function readConfig(configFile: string = CONFIG_FILE): Config | null {
-  let parsed = readNodalConfigFile(configFile);
+  const parsed = readNodalConfigFile(configFile);
   if (parsed === null) return null;
-
-  // Auto-migrate: ensure serverActionsKey exists for pre-existing configs.
-  // Without this, Next.js server actions break across dev restarts.
-  if (!parsed.serverActionsKey) {
-    parsed = { ...parsed, serverActionsKey: randomBytes(32).toString('base64') };
-    writeConfig(parsed, configFile);
-  }
-
-  // Auto-migrate: ensure authSecret exists and is DISTINCT from workerSecret
-  // (M-4). Pre-existing configs minted before this fix have no authSecret at
-  // all (better-auth fell back to workerSecret in env.ts); mint one now so
-  // the two secrets are separate going forward. This invalidates active
-  // better-auth sessions once — users re-login.
-  if (!parsed.authSecret) {
-    parsed = { ...parsed, authSecret: randomBytes(32).toString('base64') };
-    writeConfig(parsed, configFile);
-  }
 
   // Best-effort tighten permissions on configs written before M-5. No-op on
   // Windows (chmod doesn't map to NTFS ACLs) and non-fatal on any error —
-  // this is a defense-in-depth pass, not load-bearing for boot.
+  // this is a defense-in-depth pass, not load-bearing for boot. Every write
+  // since makes the file private before its first byte (state-files.ts).
   if (configFile === CONFIG_FILE) {
     try {
       chmodSync(configFile, 0o600);
@@ -141,16 +128,44 @@ export function readConfig(configFile: string = CONFIG_FILE): Config | null {
 // ─── Write ────────────────────────────────────────────────────────────────────
 
 /**
- * Replace the config with `config`, atomically, keeping the previous version as
- * `config.json.last-good` (packages/shared/src/state-files.ts). Keys this
- * version does not know are part of `config` (the schema keeps them) and are
- * written back as they were.
+ * Change the config: `change` receives it as it is on disk at the moment of
+ * the write and returns it with the fields of its caller changed, and only
+ * those (`updateNodalConfigFile`, packages/shared/src/nodal-config-file.ts).
+ * The ONLY way the CLI writes an existing config; a new one is created by
+ * `createConfig`.
  */
-export function writeConfig(config: Config, configFile: string = CONFIG_FILE): void {
+export async function updateConfig(
+  change: (current: Config) => Config,
+  configFile: string = CONFIG_FILE,
+): Promise<Config> {
   // When writing to the default location, ensure the .nodalai dir tree exists.
   // For custom test paths the caller is responsible for prepping the dir.
   if (configFile === CONFIG_FILE) ensureConfigDir();
-  writeNodalConfigFile(configFile, config);
+  return updateNodalConfigFile(configFile, change);
+}
+
+/**
+ * The secrets a config written by an older version lacks, minted and saved:
+ *
+ *   - `serverActionsKey`: without it, Next.js server actions break across
+ *     restarts;
+ *   - `authSecret`, DISTINCT from `workerSecret` (M-4). Configs minted before
+ *     that fix have none (better-auth fell back to workerSecret); minting one
+ *     invalidates active better-auth sessions once, users sign in again.
+ *
+ * Each is minted only when the config AS IT IS AT THE WRITE lacks it, so two
+ * programs completing at once keep the first value. Writes nothing when both
+ * are there. Returns the config as it is on disk afterwards.
+ */
+export async function completeConfig(configFile: string = CONFIG_FILE): Promise<Config> {
+  return updateConfig((current) => {
+    if (current.serverActionsKey && current.authSecret) return current;
+    return {
+      ...current,
+      serverActionsKey: current.serverActionsKey || randomBytes(32).toString('base64'),
+      authSecret: current.authSecret || randomBytes(32).toString('base64'),
+    };
+  }, configFile);
 }
 
 // ─── A new install ────────────────────────────────────────────────────────────

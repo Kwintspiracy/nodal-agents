@@ -26,16 +26,21 @@ export function readNodalaiConfig(): NodalConfig | null {
 }
 
 /**
- * Merge the given partial into the existing config and write it back,
- * atomically, keeping the previous version as `config.json.last-good`.
- * Caller passes only the fields they want to change; every other key is kept
- * as it was, including keys this version does not know.
+ * Change the config: `change` receives it as it is on disk at the moment of
+ * the write and returns it with the fields of its caller changed, and only
+ * those. A form that read the config when it opened never writes that copy
+ * back: what it decides from the config (the LAN refusal, the auth mode to
+ * align) is decided inside `change`, on the config as it is then. `change` may
+ * throw to refuse; nothing is written then. Returns the config as written.
  *
- * Throws `StateFileError`: `STATE_FILE_ABSENT` when there is no file (the CLI
- * creates it, never the web), `STATE_FILE_INVALID` / `STATE_FILE_UNREADABLE`
- * when the file is unusable or the merge would make it invalid. Nothing is
- * written in any of those cases.
+ * Same writer as the CLI (`updateNodalConfigFile`). Throws `StateFileError`:
+ * `STATE_FILE_ABSENT` when there is no file (the CLI creates it, never the
+ * web), `STATE_FILE_INVALID` / `STATE_FILE_UNREADABLE` when the file is
+ * unusable or the change would make it invalid. Nothing is written in any of
+ * those cases.
  */
-export function mergeNodalaiConfig(patch: Partial<NodalConfig>): void {
-  updateNodalConfigFile(NODALAI_CONFIG_PATH, (current) => ({ ...current, ...patch }));
+export function updateNodalaiConfig(
+  change: (current: NodalConfig) => NodalConfig,
+): Promise<NodalConfig> {
+  return updateNodalConfigFile(NODALAI_CONFIG_PATH, change);
 }

@@ -9,7 +9,7 @@
  * The mock for server.ts replaces getDb() with a factory that returns
  * a minimal Drizzle-compatible chainable object.
  */
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
   _setMasterKeyForTests,
@@ -293,19 +293,36 @@ vi.mock('@nodal-agents/shared', async () => {
 });
 
 // ─── Mock cli-config (filesystem access) ─────────────────────────────────────
+// `read` is the config on disk; `updateNodalaiConfig` applies the action's
+// change to the config on disk AT THE WRITE (`atWrite`, `read` unless a test
+// says the file changed in between), like the real one, and hands the result
+// to `written` (which a test can make throw, as the writer would).
 const cliConfigMocks: {
   read: ReturnType<typeof vi.fn>;
-  merge: ReturnType<typeof vi.fn>;
+  atWrite: ReturnType<typeof vi.fn>;
+  written: ReturnType<typeof vi.fn>;
 } = {
   read: vi.fn(),
-  merge: vi.fn(),
+  atWrite: vi.fn((): unknown => cliConfigMocks.read()),
+  written: vi.fn(),
 };
 
-vi.mock('../src/lib/cli-config.ts', () => ({
-  NODALAI_CONFIG_PATH: '/tmp/test/config.json',
-  readNodalaiConfig: () => cliConfigMocks.read(),
-  mergeNodalaiConfig: (patch: unknown) => cliConfigMocks.merge(patch),
-}));
+vi.mock('../src/lib/cli-config.ts', async () => {
+  const { StateFileError } = await import('@nodal-agents/shared/state-files');
+  return {
+    NODALAI_CONFIG_PATH: '/tmp/test/config.json',
+    readNodalaiConfig: () => cliConfigMocks.read(),
+    updateNodalaiConfig: async (change: (current: unknown) => unknown) => {
+      const current: unknown = cliConfigMocks.atWrite();
+      if (!current) {
+        throw new StateFileError('STATE_FILE_ABSENT', '/tmp/test/config.json', 'absent');
+      }
+      const next = change(current);
+      if (next !== current) cliConfigMocks.written(next);
+      return next;
+    },
+  };
+});
 
 // ─── Validation tests (no DB needed) ─────────────────────────────────────────
 
@@ -4363,6 +4380,22 @@ describe('getSecuritySettingsAction', () => {
 });
 
 describe('updateAuthSettingsAction', () => {
+  it('judges "No auth" against the network mode AS IT IS AT THE WRITE, and writes nothing when refused', async () => {
+    // The form opened on "This machine only"; the network form switched to LAN
+    // before this one was sent.
+    cliConfigMocks.read.mockReturnValue({ bind: 'loopback', auth: { mode: 'local-auth' } });
+    cliConfigMocks.atWrite.mockReturnValueOnce({ bind: 'lan', auth: { mode: 'local-auth' } });
+    cliConfigMocks.written.mockReset();
+    const { updateAuthSettingsAction } = await import('../src/lib/actions.ts');
+    const r = await updateAuthSettingsAction({ mode: 'local-trust' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.code).toBe('validation_failed');
+      expect(r.message).toContain('reachable on the LAN');
+    }
+    expect(cliConfigMocks.written).not.toHaveBeenCalled();
+  });
+
   it('rejects bad mode', async () => {
     const { updateAuthSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateAuthSettingsAction({ mode: 'bogus' });
@@ -4380,13 +4413,13 @@ describe('updateAuthSettingsAction', () => {
 
   it('writes auth.mode change and reports requiresRestart=true when mode differs from runtime', async () => {
     cliConfigMocks.read.mockReturnValue({ bind: 'loopback', auth: {} });
-    cliConfigMocks.merge.mockReset();
+    cliConfigMocks.written.mockReset();
     const { updateAuthSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateAuthSettingsAction({ mode: 'local-auth' });
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.data.requiresRestart).toBe(true);
-    expect(cliConfigMocks.merge).toHaveBeenCalledTimes(1);
-    const patch = cliConfigMocks.merge.mock.calls[0]![0] as { auth: { mode: string } };
+    expect(cliConfigMocks.written).toHaveBeenCalledTimes(1);
+    const patch = cliConfigMocks.written.mock.calls[0]![0] as { auth: { mode: string } };
     expect(patch.auth.mode).toBe('local-auth');
   });
 
@@ -4395,11 +4428,11 @@ describe('updateAuthSettingsAction', () => {
       bind: 'loopback',
       auth: { mode: 'local-trust', googleClientId: 'cid', googleClientSecret: 'sec' },
     });
-    cliConfigMocks.merge.mockReset();
+    cliConfigMocks.written.mockReset();
     const { updateAuthSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateAuthSettingsAction({ mode: 'local-auth' });
     expect(r.ok).toBe(true);
-    const patch = cliConfigMocks.merge.mock.calls[0]![0] as {
+    const patch = cliConfigMocks.written.mock.calls[0]![0] as {
       auth: { googleClientId?: string; googleClientSecret?: string };
     };
     expect(patch.auth.googleClientId).toBe('cid');
@@ -4411,11 +4444,11 @@ describe('updateAuthSettingsAction', () => {
       bind: 'loopback',
       auth: { mode: 'local-auth', googleClientId: 'cid', googleClientSecret: 'sec' },
     });
-    cliConfigMocks.merge.mockReset();
+    cliConfigMocks.written.mockReset();
     const { updateAuthSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateAuthSettingsAction({ mode: 'local-auth', clearGoogle: true });
     expect(r.ok).toBe(true);
-    const patch = cliConfigMocks.merge.mock.calls[0]![0] as {
+    const patch = cliConfigMocks.written.mock.calls[0]![0] as {
       auth: { googleClientId?: string; googleClientSecret?: string };
     };
     expect(patch.auth.googleClientId).toBeUndefined();
@@ -4427,7 +4460,7 @@ describe('updateAuthSettingsAction', () => {
       bind: 'loopback',
       auth: { mode: 'local-auth', googleClientId: 'old', googleClientSecret: 'old' },
     });
-    cliConfigMocks.merge.mockReset();
+    cliConfigMocks.written.mockReset();
     const { updateAuthSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateAuthSettingsAction({
       mode: 'local-auth',
@@ -4435,7 +4468,7 @@ describe('updateAuthSettingsAction', () => {
       googleClientSecret: 'new-secret',
     });
     expect(r.ok).toBe(true);
-    const patch = cliConfigMocks.merge.mock.calls[0]![0] as {
+    const patch = cliConfigMocks.written.mock.calls[0]![0] as {
       auth: { googleClientId?: string; googleClientSecret?: string };
     };
     expect(patch.auth.googleClientId).toBe('new-id');
@@ -4444,6 +4477,32 @@ describe('updateAuthSettingsAction', () => {
 });
 
 describe('updateNetworkSettingsAction', () => {
+  beforeEach(() => {
+    cliConfigMocks.read.mockReturnValue({ bind: 'loopback', auth: {} });
+  });
+
+  it('aligns the auth mode on the settings AS THEY ARE AT THE WRITE, keeping what changed since the form opened', async () => {
+    // The form opened on "sign-in required"; before it was sent, the security
+    // form set "No auth" and added Google sign-in.
+    cliConfigMocks.read.mockReturnValue({ bind: 'loopback', auth: { mode: 'local-auth' } });
+    cliConfigMocks.atWrite.mockReturnValueOnce({
+      bind: 'loopback',
+      auth: { mode: 'local-trust', googleClientId: 'cid', googleClientSecret: 'sec' },
+    });
+    cliConfigMocks.written.mockReset();
+    const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
+    const r = await updateNetworkSettingsAction({ bind: 'lan' });
+    expect(r).toEqual({ ok: true, data: { requiresRestart: true, authModeAligned: true } });
+    expect(cliConfigMocks.written.mock.calls).toEqual([
+      [
+        {
+          bind: 'lan',
+          auth: { mode: 'local-auth', googleClientId: 'cid', googleClientSecret: 'sec' },
+        },
+      ],
+    ]);
+  });
+
   it('rejects bad bind value', async () => {
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateNetworkSettingsAction({ bind: 'bogus' });
@@ -4452,33 +4511,33 @@ describe('updateNetworkSettingsAction', () => {
   });
 
   it('writes bind=lan and reports requiresRestart=true when bind differs from runtime', async () => {
-    cliConfigMocks.merge.mockReset();
-    cliConfigMocks.merge.mockImplementation(() => undefined);
+    cliConfigMocks.written.mockReset();
+    cliConfigMocks.written.mockImplementation(() => undefined);
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateNetworkSettingsAction({ bind: 'lan' });
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.data.requiresRestart).toBe(true);
-    expect(cliConfigMocks.merge).toHaveBeenCalledTimes(1);
-    const patch = cliConfigMocks.merge.mock.calls[0]![0] as { bind: string };
+    expect(cliConfigMocks.written).toHaveBeenCalledTimes(1);
+    const patch = cliConfigMocks.written.mock.calls[0]![0] as { bind: string };
     expect(patch.bind).toBe('lan');
   });
 
   it('writes bind=loopback and reports requiresRestart=false when matching runtime', async () => {
-    cliConfigMocks.merge.mockReset();
-    cliConfigMocks.merge.mockImplementation(() => undefined);
+    cliConfigMocks.written.mockReset();
+    cliConfigMocks.written.mockImplementation(() => undefined);
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
     const r = await updateNetworkSettingsAction({ bind: 'loopback' });
     expect(r.ok).toBe(true);
     // Test env defaults BIND to 127.0.0.1 (loopback) — see env.ts schema.
     if (r.ok) expect(r.data.requiresRestart).toBe(false);
-    const patch = cliConfigMocks.merge.mock.calls[0]![0] as { bind: string };
+    const patch = cliConfigMocks.written.mock.calls[0]![0] as { bind: string };
     expect(patch.bind).toBe('loopback');
   });
 
-  it('returns cli_config_missing when mergeNodalaiConfig signals the file is absent', async () => {
+  it('returns cli_config_missing when updateNodalaiConfig signals the file is absent', async () => {
     const { StateFileError } = await import('@nodal-agents/shared/state-files');
-    cliConfigMocks.merge.mockReset();
-    cliConfigMocks.merge.mockImplementation(() => {
+    cliConfigMocks.written.mockReset();
+    cliConfigMocks.written.mockImplementation(() => {
       throw new StateFileError('STATE_FILE_ABSENT', '/h/config.json', 'absent');
     });
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');
@@ -4490,8 +4549,8 @@ describe('updateNetworkSettingsAction', () => {
   it('an UNUSABLE config is reported as unusable, with the reader’s message, never as missing', async () => {
     const { StateFileError } = await import('@nodal-agents/shared/state-files');
     const message = "Nodal's configuration file at /h/config.json exists but is not valid: …";
-    cliConfigMocks.merge.mockReset();
-    cliConfigMocks.merge.mockImplementation(() => {
+    cliConfigMocks.written.mockReset();
+    cliConfigMocks.written.mockImplementation(() => {
       throw new StateFileError('STATE_FILE_INVALID', '/h/config.json', message);
     });
     const { updateNetworkSettingsAction } = await import('../src/lib/actions.ts');

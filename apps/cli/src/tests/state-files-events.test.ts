@@ -124,6 +124,49 @@ describe('event 1: re-running `init` on an installed home @cap:installer-et-dema
     expect(lastGood.bind).toBe('loopback');
   });
 
+  it('what changes while the wizard asks its questions is kept: init writes its answers into the config as it is THEN', async () => {
+    await initialisedHome();
+    const { isEndpointReachable } = await import('../lib/llm-presets.ts');
+    // The last step before the save. Meanwhile `up` moved the web port and
+    // confirmed a new database password, and the dashboard turned sign-in off
+    // and stored a Google client.
+    const changedMeanwhile = 'm'.repeat(32);
+    vi.mocked(isEndpointReachable).mockImplementationOnce(async () => {
+      const now = onDisk() as { ports: Record<string, number> };
+      writeFileSync(
+        configFile,
+        JSON.stringify(
+          {
+            ...now,
+            ports: { ...now.ports, web: 3107 },
+            postgresPassword: changedMeanwhile,
+            auth: { mode: 'local-trust', googleClientId: 'cid', googleClientSecret: 'sec' },
+          },
+          null,
+          2,
+        ),
+      );
+      return true;
+    });
+
+    const prompts = (await import('prompts')).default;
+    prompts.inject([true, 0, 'http://127.0.0.1:11434', 'llama3.2', 'lan']);
+    const { runInit } = await import('../commands/init.ts');
+    await runInit();
+
+    const after = onDisk() as { ports: { web: number }; auth: Record<string, string> };
+    expect(after['postgresPassword']).toBe(changedMeanwhile);
+    expect(after.ports.web).toBe(3107);
+    // LAN requires sign-in: aligned on the auth settings as they are now,
+    // the Google client kept.
+    expect(after['bind']).toBe('lan');
+    expect(after.auth).toEqual({
+      mode: 'local-auth',
+      googleClientId: 'cid',
+      googleClientSecret: 'sec',
+    });
+  });
+
   it('`init --force --non-interactive` edits too: password kept, LAN and sign-in applied', async () => {
     const { password } = await initialisedHome();
     const { runInit } = await import('../commands/init.ts');
@@ -170,13 +213,14 @@ describe('event 2: a save cut short @cap:installer-et-demarrer/moteur', () => {
       script,
       [
         `import { writeFileSync } from 'node:fs';`,
-        `import { writeNodalConfigFile, readNodalConfigFile } from ${JSON.stringify(stateFilesModule)};`,
+        `import { updateNodalConfigFile } from ${JSON.stringify(stateFilesModule)};`,
         `const file = ${JSON.stringify(configFile)};`,
-        `const next = { ...readNodalConfigFile(file), postgresPassword: 'n'.repeat(32) };`,
-        `writeNodalConfigFile(file, next, { beforeRename: () => {`,
-        `  writeFileSync(${JSON.stringify(marker)}, 'x');`,
-        `  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);`,
-        `} });`,
+        `await updateNodalConfigFile(file, (c) => ({ ...c, postgresPassword: 'n'.repeat(32) }), {`,
+        `  beforeRename: () => {`,
+        `    writeFileSync(${JSON.stringify(marker)}, 'x');`,
+        `    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);`,
+        `  },`,
+        `});`,
       ].join('\n'),
     );
     const child = spawn(process.execPath, ['--import', 'tsx', script], {
@@ -203,7 +247,7 @@ describe('event 3: a config written by another version @cap:installer-et-demarre
     const { serverActionsKey: _dropped, ...rest } = onDisk();
     writeFileSync(configFile, JSON.stringify({ ...rest, voice: { engine: 'local' } }, null, 2));
 
-    const config = (await configModule()).readConfig();
+    const config = await (await configModule()).completeConfig();
 
     expect(config?.postgresPassword).toBe(password);
     const after = onDisk();
@@ -229,7 +273,7 @@ describe('event 4: a hand edit that breaks the JSON @cap:installer-et-demarrer/m
   it('is refused with the file and the last good copy named; restoring the copy brings the password back', async () => {
     const { password } = await initialisedHome();
     const cfg = await configModule();
-    cfg.writeConfig({ ...cfg.readConfig()!, bind: 'lan', auth: { mode: 'local-auth' } });
+    await cfg.updateConfig((c) => ({ ...c, bind: 'lan', auth: { mode: 'local-auth' } }));
     const broken = readFileSync(configFile, 'utf-8').replace('"bind": "lan"', '"bind": "lan",,');
     writeFileSync(configFile, broken);
 
@@ -248,7 +292,7 @@ describe('a missing config in a home that holds an install @cap:installer-et-dem
   it('is not a first run: nothing is written, and the message says what to put back', async () => {
     await initialisedHome();
     const cfg = await configModule();
-    cfg.writeConfig({ ...cfg.readConfig()!, bind: 'lan', auth: { mode: 'local-auth' } });
+    await cfg.updateConfig((c) => ({ ...c, bind: 'lan', auth: { mode: 'local-auth' } }));
     rmSync(configFile);
 
     const err = caught(() => cfg.createConfig(cfg.newInstallConfig()));
