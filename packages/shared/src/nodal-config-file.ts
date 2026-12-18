@@ -9,7 +9,6 @@
 // refuses a direct write).
 
 import { NodalConfigSchema, type NodalConfig } from './nodal-config';
-import { OwnedLockError, takeOwnedLock, type OwnedLock } from './owned-lock';
 import {
   createStateFile,
   readStateFile,
@@ -69,81 +68,40 @@ export function createNodalConfigFile(path: string, config: NodalConfig): void {
 }
 
 /**
- * How long a change waits for another program changing the file (the CLI, the
- * dashboard, the bench) before it is refused. A change holds the file for the
- * time of one read and one write: milliseconds. Taking over the hold of a
- * program that died reads that program's birth mark, up to a PowerShell run
- * on Windows (150 to 200 ms, owned-lock.ts).
- */
-const CONFIG_LOCK_WAIT_MS = 5_000;
-
-/** The hold on `config.json` (owned-lock.ts), next to it. */
-function nodalConfigLockPath(path: string): string {
-  return `${path}.lock`;
-}
-
-export interface NodalConfigUpdateSeams extends StateFileWriteSeams {
-  /** A shorter wait for the hold of another program (tests). */
-  readonly lockWaitMs?: number;
-}
-
-/**
- * THE way to change `config.json`. `change` receives the config as it is on
- * disk now, while this program HOLDS the file (owned-lock.ts: one program at a
- * time, a dead holder taken over on proof), and returns it with its caller's
- * fields changed. It is a plain function: it cannot wait for anything while
- * the file is held (a question, a probe, a database), and its type refuses a
- * promise. It may throw to refuse the change: nothing is written. Returning
- * the config it was given writes nothing.
+ * Change the config at `path`: the ONLY way to write an existing config, for
+ * the CLI, the dashboard and the bench alike.
  *
- * Refused with STATE_FILE_BUSY when another program keeps the file past
- * `CONFIG_LOCK_WAIT_MS`, or holds it without being provably alive or dead.
+ * `change` receives the config AS IT IS ON DISK NOW and returns it with ITS
+ * fields changed, and only those: every other key is kept as it was, including
+ * keys this version does not know, and including what another program changed
+ * a moment ago. A writer never writes back a copy it read earlier: an `init`
+ * whose wizard took a minute, a port decided at the start of `up`, a dashboard
+ * form opened before a password change, would each erase what happened in
+ * between. `change` is synchronous on purpose: nothing waits (a question to a
+ * person, a port probe, the database) between the read and the write. It may
+ * throw to refuse the change, against the current state; nothing is written
+ * then. Returning `current` itself writes nothing.
+ *
+ * Throws `StateFileError` when the file is absent (there is nothing to change:
+ * the CLI creates it, `createNodalConfigFile`) or unusable, and when the
+ * changed config would not be valid. Returns the config as written.
  */
-function absent(path: string): StateFileError {
-  return new StateFileError(
-    'STATE_FILE_ABSENT',
-    path,
-    `${NODAL_CONFIG_FILE.label} at ${path} does not exist: there is nothing to change. ` +
-      'The CLI creates it on the first `nodal-agents up` (or `nodal-agents init`).',
-  );
-}
-
 export async function updateNodalConfigFile(
   path: string,
   change: (current: NodalConfig) => NodalConfig,
-  seams: NodalConfigUpdateSeams = {},
+  seams: StateFileWriteSeams = {},
 ): Promise<NodalConfig> {
-  // Nothing to change, and nothing to hold: the CLI creates the file. Read
-  // again under the hold below, which decides.
-  if (readNodalConfigFile(path) === null) throw absent(path);
-  let hold: OwnedLock;
-  try {
-    hold = await takeOwnedLock(nodalConfigLockPath(path), {
-      purpose: `a change of ${path}`,
-      waitMs: seams.lockWaitMs ?? CONFIG_LOCK_WAIT_MS,
-    });
-  } catch (err) {
-    if (!(err instanceof OwnedLockError)) throw err;
-    // Held by another program (alive, or not provably gone): busy. The hold's
-    // own file could not be made or read: a write failure, said as such.
-    const busy = err.code !== 'LOCK_FAILED';
+  const current = readNodalConfigFile(path);
+  if (current === null) {
     throw new StateFileError(
-      busy ? 'STATE_FILE_BUSY' : 'STATE_FILE_WRITE_FAILED',
+      'STATE_FILE_ABSENT',
       path,
-      `${NODAL_CONFIG_FILE.label} at ${path} could not be changed: ${err.message}\n` +
-        (busy
-          ? 'Nothing was written. Try again once the other program is done.'
-          : 'Nothing was written.'),
+      `${NODAL_CONFIG_FILE.label} at ${path} does not exist: there is nothing to change. ` +
+        'The CLI creates it on the first `nodal-agents up` (or `nodal-agents init`).',
     );
   }
-  try {
-    const current = readNodalConfigFile(path);
-    if (current === null) throw absent(path);
-    const next = change(current);
-    if (next === current) return current;
-    replaceStateFile(path, serializeNodalConfig(next), NODAL_CONFIG_FILE, seams);
-    return next;
-  } finally {
-    hold.release();
-  }
+  const next = change(current);
+  if (next === current) return current;
+  replaceStateFile(path, serializeNodalConfig(next), NODAL_CONFIG_FILE, seams);
+  return next;
 }

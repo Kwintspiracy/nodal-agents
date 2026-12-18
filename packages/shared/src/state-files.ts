@@ -145,8 +145,7 @@ export type StateFileErrorCode =
   | 'STATE_FILE_WRITE_FAILED'
   | 'STATE_FILE_LAST_GOOD_STALE'
   | 'STATE_FILE_NOT_PRIVATE'
-  | 'STATE_FILE_EXISTS'
-  | 'STATE_FILE_BUSY';
+  | 'STATE_FILE_EXISTS';
 
 /**
  * A state file that cannot be used, or could not be written. The message names

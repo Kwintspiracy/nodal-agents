@@ -11948,9 +11948,7 @@ function configFileFailure(err: unknown): ActionResult<never> | null {
       ? 'cli_config_missing'
       : err.code === 'STATE_FILE_LAST_GOOD_STALE'
         ? 'cli_config_saved_copy_stale'
-        : err.code === 'STATE_FILE_BUSY'
-          ? 'cli_config_busy'
-          : 'cli_config_invalid';
+        : 'cli_config_invalid';
   return fail(code, err.message);
 }
 
