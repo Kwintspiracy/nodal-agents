@@ -306,7 +306,11 @@ safety net.
   command at once, the same way.
 - Background processes: a process a command leaves running (a dev server,
   `start /b …` on Windows, `… &` on Unix) keeps running for the next commands
-  of the same task, so a later command can reach the server. When the task
+  of the same task, so a later command can reach the server. Whether your
+  browser can open a server started in Nodal's sandbox depends on the
+  computer: Nodal measures it when it starts, and the
+  [sandbox page](/docs/guides/sandbox#what-it-does-not-stop) says what it
+  means. When the task
   ends, however it ends (done, failed, stopped, or lost when Nodal restarted),
   Nodal stops every process the task started, detached ones included. The
   same goes for a coding CLI the agent runs (`code_task`, a Claude Code or

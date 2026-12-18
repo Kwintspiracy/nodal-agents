@@ -41,6 +41,8 @@ folder (its keys, its settings, its database files), which it cannot read.
 - This computer stays open to the command, directly, over any protocol: a
   local tool (ComfyUI, Ollama), a development server, a database.
 - A server a command starts is reached by the later commands of the same run.
+  Whether your browser can open it depends on this computer: Nodal checks it
+  when it starts, and says it (see below).
 
 ## The price of an open computer
 
@@ -84,8 +86,12 @@ what the sandbox relies on.
   the password it was installed with. When one of these does not hold, or
   could not be checked (the computer was offline when Nodal started, for
   example), the sandbox stays **on**: everything else it confines still holds.
-  The weakness is listed by name among the known limits in Settings, and in
-  the runner's log. Restart Nodal to check again.
+  The weakness is listed by name among the known limits in Settings, in the
+  runner's log, and in the dashboard's banner. Restart Nodal to check again.
+- **Whether a program on this computer can open a server started in a
+  container.** Nodal starts a server in a container and connects to it from
+  outside. Whatever the answer, the sandbox stays on; the answer is shown
+  among the known limits, and the agent is told it.
 
 ## What it does not stop
 
@@ -100,11 +106,16 @@ network ones:
   PowerShell 5.1 (`Invoke-WebRequest`, `Invoke-RestMethod`) ignore it:
   pass `-Proxy $env:HTTPS_PROXY`. A protocol other than HTTP (ssh, a raw TCP
   or UDP client) has no route to the internet.
-- **A server stays within its run** (`SANDBOX_NETWORK_SERVER_SAME_JOB`): a
-  server a command starts is reached by the same run only, not by another run
-  and not by your browser. Windows lets nothing outside a container connect to
-  a listener inside it. To open a development server in your browser, turn the
-  sandbox off for that workspace.
+- **A server stays within its run, on some computers**
+  (`SANDBOX_NETWORK_SERVER_SAME_JOB`): a server a command starts cannot be
+  opened from your browser on this computer; later commands of the same run
+  can reach it. This depends on the computer, so Nodal measures it when it
+  starts and shows this limit only where the connection is refused. Measured
+  on Windows 10.0.26200 (arm64), the connection gets in, and there is no such
+  limit; on Windows 26300.10251 (x64), it does not get in. Where it applies,
+  to open a development server in your browser, turn the sandbox off for that
+  workspace. If the check could not be made, the limit
+  `SANDBOX_NETWORK_SERVER_UNVERIFIED` says so: restart Nodal to check again.
 - **App execution aliases do not start**: a command that runs a Windows app
   execution alias, such as `winget`, fails in the container with "The system
   cannot execute the specified program" (exit code 9020).
