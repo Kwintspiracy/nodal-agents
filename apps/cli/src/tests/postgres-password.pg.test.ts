@@ -796,6 +796,47 @@ describe.skipIf(!setup.ok)(
       expect(lockHolderPid(install)).toBeNull();
     }, 300_000);
 
+    // `down` does not take the start lock: it is how a start that hangs is
+    // stopped. It stops the services of the install, Postgres included, never
+    // the `up` that holds the lock; that `up` fails at its next step on the
+    // database and leaves through its own error path, which releases the lock.
+    it('`down` during a start: the start stops by itself, and releases its lock', async () => {
+      const install = await newInstall('down-during-up');
+      writeInstallConfig(install);
+      let down: { code: number | null; output: string; lockedBy: number | null } | null = null;
+      const run = await runUp(install, {
+        until: async () => {
+          if (livePostmasterPid(install.dataDir) === null) return false;
+          const lockedBy = lockHolderPid(install);
+          if (lockedBy === null) return false;
+          const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'down'], {
+            cwd: cliDir,
+            env: installEnv(install),
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          let output = '';
+          child.stdout.on('data', (b: Buffer) => (output += b.toString()));
+          child.stderr.on('data', (b: Buffer) => (output += b.toString()));
+          const code = await new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
+          down = { code, output, lockedBy };
+          return true;
+        },
+      });
+
+      const d = down as { code: number | null; output: string; lockedBy: number | null } | null;
+      expect(d, run.output).not.toBeNull();
+      // `down` ran while THIS start held the lock, and stopped what it found.
+      expect(d!.lockedBy).toBe(run.pid);
+      expect(d!.code, d!.output).toBe(0);
+      // The start was not killed (the teardown kills only after a minute and
+      // then reads null): it ended by itself, with an error.
+      expect(run.exitCode, run.output).toBe(1);
+      // And it released its lock on the way out: nothing to take over.
+      expect(lockHolderPid(install)).toBeNull();
+      expect(livePostmasterPid(install.dataDir)).toBeNull();
+    }, 300_000);
+
     it('`init --force` on an install that has its database keeps the password: the next start opens it', async () => {
       const install = await newInstall('init-force');
       writeInstallConfig(install);
