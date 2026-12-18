@@ -98,6 +98,78 @@ function netstatAddress(address: LoopbackAddress): string {
   return address === LOOPBACK_V4 ? address : `[${address}]`;
 }
 
+/** The wildcard of the same family, the way netstat writes it: it covers `address`. */
+function netstatWildcardOf(address: LoopbackAddress): string {
+  return address === LOOPBACK_V4 ? '0.0.0.0' : '[::]';
+}
+
+/**
+ * The addresses of INSTALL_PORT_ADDRESSES that `service`'s port must be free
+ * on, and that a socket listening on `listenerAddress` (netstat's spelling)
+ * takes: that address itself, or the wildcard of its family. Empty when the
+ * socket is on an address the table does not require (`[::1]` of the
+ * database port, a network address). The pre-flight sweep and the refusal's
+ * holder lookup both answer through it, from the same table as
+ * `readInstallPort`.
+ */
+export function installAddressesTakenBy(
+  service: InstallService,
+  listenerAddress: string,
+): LoopbackAddress[] {
+  const { listens, twin } = INSTALL_PORT_ADDRESSES[service];
+  return [listens, twin].filter(
+    (a): a is LoopbackAddress =>
+      a !== null &&
+      (listenerAddress === netstatAddress(a) || listenerAddress === netstatWildcardOf(a)),
+  );
+}
+
+/** A socket listening on one of the install's configured ports. */
+export interface InstallPortListener {
+  readonly name: InstallService;
+  readonly port: number;
+  readonly pid: number;
+  /** As netstat writes it: `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`. */
+  readonly address: string;
+}
+
+/**
+ * Every socket listening on the install's configured ports, on ANY address,
+ * with its pid: one entry per (port, pid, address). Windows-only, through
+ * `netstat -ano` (`listenersOnPort`); elsewhere an empty list, "no measurement".
+ * Any address, because a process of ours on any of them is an orphan to stop;
+ * which of them keep `up` from starting is `strangersOnInstallPorts`.
+ */
+export async function listenersOnInstallPorts(
+  ports: Readonly<Record<InstallService, number>>,
+): Promise<InstallPortListener[]> {
+  const listeners: InstallPortListener[] = [];
+  for (const name of Object.keys(INSTALL_PORT_ADDRESSES) as InstallService[]) {
+    const port = ports[name];
+    for (const { address, pid } of await listenersOnPort(port)) {
+      if (listeners.some((l) => l.port === port && l.pid === pid && l.address === address))
+        continue;
+      listeners.push({ name, port, pid, address });
+    }
+  }
+  return listeners;
+}
+
+/**
+ * The listeners that keep `up` from starting, as the refusal names them: not
+ * ours, and on an address the table says that port must be free on
+ * (`installAddressesTakenBy`). A program on `[::1]` of the database port, or
+ * on a network address, is not one: the server does not need it.
+ */
+export function strangersOnInstallPorts(
+  listeners: readonly InstallPortListener[],
+  isOurs: (listener: InstallPortListener) => boolean,
+): ForeignListener[] {
+  return listeners
+    .filter((l) => !isOurs(l) && installAddressesTakenBy(l.name, l.address).length > 0)
+    .map(({ port, address, pid }) => ({ port, address, pid }));
+}
+
 /** One configured port, read on every address the table says it must be free on. */
 export interface InstallPortReading {
   readonly service: InstallService;
@@ -153,9 +225,11 @@ export async function foreignListenersOf(reading: InstallPortReading): Promise<F
   const measured = await listenersOnPort(reading.port);
   return taken.map(({ address }) => {
     const exact = netstatAddress(address);
-    const wildcard = address === LOOPBACK_V4 ? '0.0.0.0' : '[::]';
-    const holder =
-      measured.find((l) => l.address === exact) ?? measured.find((l) => l.address === wildcard);
+    // The socket on the address itself first, else the wildcard covering it.
+    const takers = measured.filter((l) =>
+      installAddressesTakenBy(reading.service, l.address).includes(address),
+    );
+    const holder = takers.find((l) => l.address === exact) ?? takers[0];
     return { port: reading.port, address: exact, pid: holder?.pid ?? null };
   });
 }

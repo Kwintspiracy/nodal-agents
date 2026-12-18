@@ -24,6 +24,15 @@ const V6 = await new Promise<boolean>((done) => {
   s.listen({ host: '::1', port: 0, ipv6Only: true }, () => s.close(() => done(true)));
 });
 
+/**
+ * A free port for the other services, away from the ephemeral range: a port
+ * next to one the system just gave out is the next one it gives to another
+ * test file running alongside.
+ */
+function quietPort(service: 'web' | 'runner' | 'postgres'): Promise<number> {
+  return findFreePort(service, 40_000 + Math.floor(Math.random() * 8_000));
+}
+
 /** A port free on 127.0.0.1, taken on [::1] only, by this test. */
 async function holdV6Only(): Promise<{ port: number; close: () => Promise<void> }> {
   for (;;) {
@@ -136,7 +145,7 @@ describe.skipIf(!V6)(
     it("with the web's [::1] really taken, only the web's own exit 73 reports the conflict", async () => {
       const held = await holdV6Only();
       try {
-        const free = await findFreePort('runner', held.port + 1);
+        const free = await quietPort('runner');
         const ports = { web: held.port, runner: free, postgres: free };
         const verdicts: Array<[string, number]> = [];
         // Unknown codes, the other two twin codes, a code of the signal range,

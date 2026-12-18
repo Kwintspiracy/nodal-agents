@@ -173,6 +173,15 @@ const V6 = await new Promise<boolean>((resolve) => {
 describe.skipIf(!V6)(
   `a port held on ::1 only is not free${V6 ? '' : ' [SKIPPED: this machine has no IPv6 loopback]'} @cap:installer-et-demarrer/moteur`,
   () => {
+    /**
+     * A free port for the other services, away from the ephemeral range: a
+     * port next to one the system just gave out is the next one it gives to
+     * another test file running alongside.
+     */
+    function quietPort(service: 'web' | 'runner' | 'postgres'): Promise<number> {
+      return findFreePort(service, 40_000 + Math.floor(Math.random() * 8_000));
+    }
+
     async function holdV6Only(): Promise<{ port: number; close: () => Promise<void> }> {
       // A port free on 127.0.0.1 AND ::1, then taken on ::1 only.
       for (;;) {
@@ -226,7 +235,7 @@ describe.skipIf(!V6)(
     it('planInstallPorts: [::1] taken on the web port is refused, the same port as the database is kept, nothing moves', async () => {
       const held = await holdV6Only();
       try {
-        const free = await findFreePort('runner', held.port + 1);
+        const free = await quietPort('runner');
         const plan = await planInstallPorts(
           { web: held.port, runner: free, postgres: held.port },
           new Set(),
@@ -249,7 +258,7 @@ describe.skipIf(!V6)(
     it('planInstallPorts: a port our own killed orphan still holds (a ghost) is moved, not refused', async () => {
       const held = await holdV6Only();
       try {
-        const free = await findFreePort('runner', held.port + 1);
+        const free = await quietPort('runner');
         const plan = await planInstallPorts(
           { web: free, runner: held.port, postgres: free },
           new Set([held.port]),
@@ -265,7 +274,7 @@ describe.skipIf(!V6)(
     it('after a start a server ended: a conflict only when that server said so, and only on its own port', async () => {
       const held = await holdV6Only();
       try {
-        const free = await findFreePort('runner', held.port + 1);
+        const free = await quietPort('runner');
         const ports = { web: held.port, runner: free, postgres: free };
         const named = [
           {

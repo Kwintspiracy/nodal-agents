@@ -43,7 +43,8 @@ import {
   conflictSaidByServer,
   planInstallPorts,
   pidListeningOnPort,
-  listenersOnPort,
+  listenersOnInstallPorts,
+  strangersOnInstallPorts,
   portConflictRefusal,
   formatPortRotation,
 } from '../lib/ports.ts';
@@ -389,21 +390,10 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // on nothing at all (issue #97).
   //
   // EVERY listener of the port, with its address, not only the first one: a
-  // port is free only when it is free on both loopback addresses (lib/loopback.ts),
-  // so a port can be ours on 127.0.0.1 and somebody else's on ::1, and the
-  // second one is the one that matters.
-  const listeners: Array<{ name: string; port: number; pid: number; address: string }> = [];
-  for (const [name, port] of [
-    ['web', config.ports.web],
-    ['runner', config.ports.runner],
-    ['postgres', config.ports.postgres],
-  ] as const) {
-    for (const { address, pid } of await listenersOnPort(port)) {
-      if (listeners.some((l) => l.port === port && l.pid === pid && l.address === address))
-        continue;
-      listeners.push({ name, port, pid, address });
-    }
-  }
+  // process of ours on any address is an orphan to stop, and which listeners
+  // keep `up` from starting is read from the same table as the port plan
+  // below (`strangersOnInstallPorts`, lib/ports.ts).
+  const listeners = await listenersOnInstallPorts(config.ports);
 
   /**
    * Is this pid one of ours? ONE answer, from ONE place.
@@ -416,19 +406,20 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
    */
   const isOurPostmasterPid = (pid: number): boolean => ownedPgPids.has(pid);
 
+  // Postgres is not in our pid file (pg_ctl owns the postmaster), so the
+  // ownership test above cannot speak for it — the DATA DIR does. Holding
+  // our configured port proves nothing: another install can sit there, and
+  // killing it is exactly the incident of 2026-09-14.
+  const isOurs = ({ name, pid }: { name: string; pid: number }): boolean =>
+    name === 'postgres' ? isOurPostmasterPid(pid) : ourPids.has(pid);
   const orphans: Array<{ name: string; port: number | null; pid: number }> = [];
-  const strangers: Array<{ name: string; port: number; pid: number; address: string }> = [];
-  for (const { name, port, pid, address } of listeners) {
-    // Postgres is not in our pid file (pg_ctl owns the postmaster), so the
-    // ownership test above cannot speak for it — the DATA DIR does. Holding
-    // our configured port proves nothing: another install can sit there, and
-    // killing it is exactly the incident of 2026-09-14.
-    const ours = name === 'postgres' ? isOurPostmasterPid(pid) : ourPids.has(pid);
+  for (const listener of listeners) {
+    const { name, port, pid } = listener;
     // One process is one orphan, whatever number of addresses it holds: each
     // server holds its port on both loopback addresses.
-    if (ours && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
-    else if (!ours) strangers.push({ name, port, pid, address });
+    if (isOurs(listener) && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
   }
+  const strangers = strangersOnInstallPorts(listeners, isOurs);
 
   if (strangers.length > 0) {
     throw new Error(portConflictRefusal(strangers, CONFIG_FILE));
