@@ -1321,16 +1321,21 @@ export async function startEmbeddedPostgres(
   // packages/db may import a driver (dep-cruiser `only-db-imports-pg`). That
   // instance is never started; `persistent: true` because the package deletes
   // the data directory on `stop()` otherwise.
+  // On the served address, like every client of the install's database
+  // (`installDbClient`).
   const sessionAs = (pw: string): RoleSession =>
-    new EmbeddedPostgres({
-      databaseDir: dataDir,
-      user: PG_USER,
-      password: pw,
-      port,
-      persistent: true,
-      onLog: () => {},
-      onError: () => {},
-    }).getPgClient('postgres');
+    installDbClient(
+      new EmbeddedPostgres({
+        databaseDir: dataDir,
+        user: PG_USER,
+        password: pw,
+        port,
+        persistent: true,
+        onLog: () => {},
+        onError: () => {},
+      }),
+      'postgres',
+    );
   let passwordReplaced: boolean;
   try {
     passwordReplaced = (await ensureRolePassword(sessionAs, password)) === 'replaced';
