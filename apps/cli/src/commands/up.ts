@@ -471,7 +471,12 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // A program not ours on an address a port must be free on is refused here,
   // before anything is stopped. The others are read and said once the ports
   // are final (`planInstallPorts`, below).
-  const strangers = strangersOnInstallPorts(listeners, isOurs);
+  // MUTATION (#1258 pass 9, never merged): the sweep and the plan stop
+  // seeing [::1] of the web port; the start goes on to the late refusal.
+  const mutatedWebPort = config.ports.web;
+  const strangers = strangersOnInstallPorts(listeners, isOurs).filter(
+    (l) => !(l.port === mutatedWebPort && l.address === '[::1]'),
+  );
   if (strangers.length > 0) {
     throw new Error(portConflictRefusal(strangers, CONFIG_FILE));
   }
@@ -798,7 +803,12 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // address it does not require is said, on every system, before any refusal:
   // a start next to a program on an address `localhost` can lead to is not
   // silent.
-  const { foreign, moves: portChanges, seen } = await planInstallPorts(config.ports, ghostPorts);
+  const planned = await planInstallPorts(config.ports, ghostPorts);
+  const { moves: portChanges, seen } = planned;
+  const plannedWebPort = config.ports.web;
+  const foreign = planned.foreign.filter(
+    (l) => !(l.port === plannedWebPort && l.address === '[::1]'),
+  );
   answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>
     console.log(chalk.yellow(text)),
   );
