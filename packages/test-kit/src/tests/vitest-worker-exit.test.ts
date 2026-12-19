@@ -46,10 +46,16 @@ function runFixture(
   reportDir?: string,
 ): { status: number | null; output: string } {
   const scratch = mkdtempSync(join(tmpdir(), 'worker-exit-scratch-'));
+  // The fixture's workers die on purpose, before their profile is removed
+  // (profile-guard.ts): their temporary directory is this scratch folder,
+  // removed below, so nothing of the run outlives it.
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     WORKER_EXIT_FIXTURE: which,
     WORKER_EXIT_SCRATCH: scratch,
+    TEMP: scratch,
+    TMP: scratch,
+    TMPDIR: scratch,
     NO_COLOR: '1',
   };
   delete env['NODAL_VITEST_REPORT_DIR'];

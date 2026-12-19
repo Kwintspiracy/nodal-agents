@@ -45,14 +45,25 @@ export interface IsolatedProfile {
   readonly dir: string;
   /** Son dossier de Nodal, `<profil>/.nodalai`, posé dans `NODALAI_HOME`. */
   readonly nodalHome: string;
-  /** Le retire. Un profil qu'on ne peut pas retirer (un fichier encore ouvert) est dit. */
+  /**
+   * Le retire. Un profil qu'on ne peut pas retirer est un ÉCHEC du fichier
+   * (TEST_PROFILE_NOT_REMOVED) : c'est presque toujours un processus que le
+   * fichier a lancé et n'a pas arrêté, qui tient un fichier du profil. Un test
+   * arrête ce qu'il démarre ; un avertissement laisserait passer le suivant.
+   */
   remove(): void;
 }
+
+type Remove = (dir: string) => void;
+
+const removeTree: Remove = (dir) =>
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 /** Un profil neuf, dans le dossier temporaire, posé dans `env`. */
 export function isolateProfile(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  removeDir: Remove = removeTree,
 ): IsolatedProfile {
   const dir = mkdtempSync(join(tmpdir(), TEST_PROFILE_PREFIX));
   const nodalHome = join(dir, '.nodalai');
@@ -66,9 +77,13 @@ export function isolateProfile(
     nodalHome,
     remove: () => {
       try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        removeDir(dir);
       } catch (err) {
-        console.warn(`The test profile ${dir} could not be removed: ${String(err)}`);
+        throw new Error(
+          `TEST_PROFILE_NOT_REMOVED: the test profile ${dir} could not be removed (${String(err)}). ` +
+            'Something this test file started still holds a file in it: a test stops what it starts.',
+          { cause: err },
+        );
       }
     },
   };

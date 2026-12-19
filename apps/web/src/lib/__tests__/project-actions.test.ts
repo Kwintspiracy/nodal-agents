@@ -26,6 +26,7 @@ import {
 } from '@nodal-agents/db';
 import { projectKey } from '@nodal-agents/shared';
 import { writeManyFiles } from '@nodal-agents/test-kit';
+import { nodalProgramsSandbox } from '@nodal-agents/sandbox';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, readdir, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -127,6 +128,18 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (racine) await rm(racine, { recursive: true, force: true });
+});
+
+// Ce fichier ouvre le bac à sable des programmes de Nodal là où il est
+// disponible, et donc son broker, un processus : il le relâche par la relâche
+// du produit (`SandboxBackend.release`), parce qu'un test arrête ce qu'il
+// démarre. Sans elle, le broker tient un fichier du profil du fichier, qui ne
+// peut plus être retiré (profile-guard.ts). Ce que la relâche n'a pas pu
+// arrêter est un échec.
+afterAll(async () => {
+  const left: unknown[] = [];
+  await nodalProgramsSandbox().backend?.release((code, fields) => left.push({ code, fields }));
+  expect(left).toEqual([]);
 });
 
 /** La ligne `code_projects` de ce chemin, relue par sa CLÉ d'identité. */

@@ -4,7 +4,7 @@
 // first); this file proves the guard is there and what it does.
 
 import { describe, expect, it } from 'vitest';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -60,6 +60,28 @@ describe('every test file runs in a profile of its own, never the person’s', (
       writeFileSync(join(profile.nodalHome, 'config.json'), '{}');
       profile.remove();
       expect(existsSync(profile.dir)).toBe(false);
+    }
+  });
+
+  it('a profile that cannot be removed fails the file, naming the profile: a test stops what it starts', () => {
+    const held = new Error('EBUSY: resource busy or locked');
+    const profile = isolateProfile({}, process.platform, () => {
+      throw held;
+    });
+    try {
+      let thrown: unknown;
+      try {
+        profile.remove();
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toContain('TEST_PROFILE_NOT_REMOVED');
+      expect((thrown as Error).message).toContain(profile.dir);
+      expect((thrown as Error).message).toContain('EBUSY');
+      expect((thrown as Error).cause).toBe(held);
+    } finally {
+      rmSync(profile.dir, { recursive: true, force: true });
     }
   });
 });
