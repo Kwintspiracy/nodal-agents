@@ -5,7 +5,16 @@ import {
   loopbackTwinExitReason,
   type LoopbackTwinExitReason,
 } from '@nodal-agents/shared/loopback-twin';
-import { createWriteStream, openSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import {
+  closeSync,
+  createWriteStream,
+  existsSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  writeSync,
+  type WriteStream,
+} from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'node:url';
 import { processNotGone } from '@nodal-agents/shared/process-state';
@@ -14,6 +23,7 @@ import { PID_DIR, LOG_DIR, CONFIG_DIR } from './config.ts';
 import { rotateLogIfNeeded } from './log-rotation.ts';
 import { installProof } from './install-proof.ts';
 import { childProcessEnv, type ChildEnv } from './env.ts';
+import { startOutliving } from './outliving.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
 import {
   confirmRecordedPid,
@@ -47,16 +57,31 @@ export type SpawnResult = ResultPromise;
  * On Unix-likes the existing SIGTERM-then-SIGKILL escalation works because
  * we don't have the cmd.exe wrapper layer.
  */
+/** How a started process ended, as its ChildProcess says it. */
+export interface ProcessEnd {
+  readonly exitCode: number | null;
+  readonly signalCode: string | null;
+}
+
+/**
+ * Whether a process this CLI started has ended: the ONE test, used wherever a
+ * handle is judged (#844, #1274). Node sets `exitCode` OR `signalCode` in the
+ * exit callback, just before it closes the process handle: while both are null
+ * the handle is open and the process number cannot have been given to anyone
+ * else. A process ended by a signal has no exit code.
+ */
+export function hasExited(child: ProcessEnd): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 export async function killProcessTree(child: ResultPromise): Promise<void> {
   const pid = child.pid;
   if (!pid) return;
   // The handle, whether its process has exited, and the identity this start
   // recorded for it: the date its descendants are walked from once it has
   // (#844). `exitCode` and `signalCode` are the ChildProcess's own (execa
-  // returns the spawned ChildProcess): Node sets one of them in the exit
-  // callback, just before it closes the process handle, so while both are null
-  // the handle is open and the number cannot have been given to anyone else.
-  const exited = child.exitCode !== null || child.signalCode !== null;
+  // returns the spawned ChildProcess), read by `hasExited`.
+  const exited = hasExited(child);
   await killPidTree(pid, undefined, { handle: recordedRoot(readPids(), pid), exited });
 }
 
@@ -892,47 +917,69 @@ function resolveAppDir(appName: string): string {
  * pipes, forwarded into ~/.nodalai/logs/<svc>.log by the CLI itself. The CLI
  * stays in the foreground and tears the children down on Ctrl+C.
  *
- * DETACHED (`up --detach`): the child must OUTLIVE the CLI, which changes both
- * halves. Piping is no longer usable — the read end of a pipe belongs to the
- * CLI, and once it exits the child's first write past the buffer takes EPIPE
- * and the service dies minutes later for no visible reason. So the log file is
- * opened here and handed to the child as its own fd. And `detached:true` +
- * `unref()` gives the child its own process group (its own console on Windows,
- * hidden), so closing the terminal no longer reaches it.
+ * DETACHED (`up --detach`): the child must OUTLIVE the CLI. It is started by
+ * `startOutliving` (outliving.ts), which writes the log through a descriptor
+ * the child owns and gives it no console window on Windows.
  */
 export interface SpawnServiceOptions {
   /** Survive the CLI process — see the interface doc for what that changes. */
   detach?: boolean;
 }
 
+/** The stdio of an attached service: pipes, forwarded to its log by the CLI. */
+const ATTACHED_STDIO: Partial<Options> = { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' };
+
 /**
- * stdio + process-group wiring for one service, per the mode above.
+ * A service's log, opened for one start: rotated when too large, then this
+ * start's header appended, synchronously, BEFORE the service starts. Returns
+ * the open descriptor.
  *
- * Detached opens the log file HERE and hands the raw descriptor to the child,
- * so the write path involves nobody else once the CLI is gone. Two tempting
- * alternatives both fail, and the second failed under test before this landed:
- *
- *   - `stdout: 'pipe'` + `child.stdout.pipe(file)` — the read end belongs to
- *     the CLI; when it exits the child takes EPIPE on its next flush and dies.
- *   - execa's `stdout: {file, append}` — reads like exactly what we want, but
- *     it is mediated by a stream in the PARENT. `up --detach` then never
- *     returned to the prompt at all: the launcher stayed alive holding that
- *     stream open for as long as the service ran.
- *
- * 'a' matters too — `logs` and every previous run share this file, so a
- * truncating open would erase the history at each start.
- *
- * The cast is on `stdio` alone: execa's types only admit the string forms, but
- * the value is forwarded verbatim to child_process.spawn, which has taken raw
- * descriptors since forever.
+ * While a service started by `up --detach` runs on Windows, its log is held
+ * by the `cmd.exe` that redirects its output (`startOutliving`), which lets
+ * others read it but not write it: that cmd is the one writer of the log for
+ * the service's life. Every write Nodal makes itself (rotation, header) is
+ * therefore made before the service starts, and synchronously: an
+ * asynchronous open would race the redirection and fail after the service
+ * had started. A log that cannot be opened stops the start here, with its
+ * reason.
  */
-export function spawnWiring(logFile: string, detach: boolean): Partial<Options> {
-  if (!detach) return { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', detached: false };
-  const fd = openSync(logFile, 'a');
-  return {
-    stdio: ['ignore', fd, fd] as unknown as Options['stdio'],
-    detached: true,
-  };
+export function openServiceLog(logFile: string, header: string): number {
+  rotateLogIfNeeded(logFile);
+  let fd: number;
+  try {
+    fd = openSync(logFile, 'a');
+  } catch (err) {
+    throw new Error(
+      `SERVICE_LOG_UNAVAILABLE: ${logFile} cannot be opened for appending: ` +
+        `${err instanceof Error ? err.message : String(err)}. Another program still writes ` +
+        'it (on Windows, a service of an earlier start that is still running).',
+      { cause: err },
+    );
+  }
+  try {
+    writeSync(fd, header);
+  } catch (err) {
+    closeSync(fd);
+    throw new Error(
+      `SERVICE_LOG_UNAVAILABLE: ${logFile} cannot be written: ` +
+        `${err instanceof Error ? err.message : String(err)}.`,
+      { cause: err },
+    );
+  }
+  return fd;
+}
+
+/**
+ * The stream a foreground start pipes its service's output into, on the
+ * descriptor `openServiceLog` opened. A write that fails later is said on
+ * standard error, never left to crash `up`.
+ */
+export function serviceLogStream(logFile: string, fd: number): WriteStream {
+  const stream = createWriteStream(logFile, { fd });
+  stream.on('error', (err) => {
+    process.stderr.write(`SERVICE_LOG_WRITE_FAILED ${logFile}: ${err.message}\n`);
+  });
+  return stream;
 }
 
 /**
@@ -945,8 +992,6 @@ export function spawnWiring(logFile: string, detach: boolean): Partial<Options> 
  */
 export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): ResultPromise {
   const logFile = join(LOG_DIR, 'runner.log');
-  rotateLogIfNeeded(logFile);
-  const outStream = createWriteStream(logFile, { flags: 'a' });
 
   let bin: string;
   let args: string[];
@@ -963,7 +1008,8 @@ export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): Resu
     cwd = runnerDir;
   }
 
-  outStream.write(
+  const log = openServiceLog(
+    logFile,
     `\n--- spawnRunner ${new Date().toISOString()} ---\n` +
       `mode: ${BUNDLED_ROOT ? 'bundled' : 'dev'}\n` +
       `cwd: ${cwd}\n` +
@@ -971,29 +1017,28 @@ export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): Resu
       `env keys: ${Object.keys(env).join(',')}\n\n`,
   );
 
-  const wiring = spawnWiring(logFile, opts.detach === true);
+  // The child's WHOLE environment, removals applied (#454): with execa's
+  // default `extendEnv`, the launcher's variables would be merged back
+  // underneath and a removed key would reappear.
+  const childEnv = childProcessEnv(process.env, env);
+  if (opts.detach) {
+    closeSync(log);
+    return startOutliving({ file: bin, args, cwd, env: childEnv, logFile });
+  }
+  const outStream = serviceLogStream(logFile, log);
   const child = execa(bin, args, {
     cwd,
-    // The child's WHOLE environment, removals applied (#454): with execa's
-    // default `extendEnv`, the launcher's variables would be merged back
-    // underneath and a removed key would reappear.
-    env: childProcessEnv(process.env, env),
+    env: childEnv,
     extendEnv: false,
-    ...wiring,
+    ...ATTACHED_STDIO,
     windowsHide: true,
     reject: false,
     // Only need a shell wrapper to invoke the .CMD tsx launcher on Windows.
     // process.execPath is the literal node binary, no shell needed.
     shell: !BUNDLED_ROOT && process.platform === 'win32',
   });
-
-  if (opts.detach) {
-    child.unref();
-  } else {
-    child.stdout?.pipe(outStream);
-    child.stderr?.pipe(outStream);
-  }
-
+  child.stdout?.pipe(outStream);
+  child.stderr?.pipe(outStream);
   return child;
 }
 
@@ -1019,8 +1064,6 @@ export interface SpawnWebOptions extends SpawnServiceOptions {
  */
 export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromise {
   const logFile = join(LOG_DIR, 'web.log');
-  rotateLogIfNeeded(logFile);
-  const outStream = createWriteStream(logFile, { flags: 'a' });
 
   let bin: string;
   let args: string[];
@@ -1058,7 +1101,8 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
     modeLabel = subcommand;
   }
 
-  outStream.write(
+  const log = openServiceLog(
+    logFile,
     `\n--- spawnWeb ${new Date().toISOString()} ---\n` +
       `cwd: ${cwd}\n` +
       `bin: ${bin}\n` +
@@ -1066,27 +1110,24 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
       `env keys: ${Object.keys(env).join(',')}\n\n`,
   );
 
-  const wiring = spawnWiring(logFile, opts.detach === true);
+  // The child's WHOLE environment, removals applied (#454), as for the runner.
+  const childEnv = childProcessEnv(process.env, env);
+  if (opts.detach) {
+    closeSync(log);
+    return startOutliving({ file: bin, args, cwd, env: childEnv, logFile });
+  }
+  const outStream = serviceLogStream(logFile, log);
   const child = execa(bin, args, {
     cwd,
-    // The child's WHOLE environment, removals applied (#454): with execa's
-    // default `extendEnv`, the launcher's variables would be merged back
-    // underneath and a removed key would reappear.
-    env: childProcessEnv(process.env, env),
+    env: childEnv,
     extendEnv: false,
-    ...wiring,
+    ...ATTACHED_STDIO,
     windowsHide: true,
     reject: false,
     shell: !BUNDLED_ROOT && process.platform === 'win32',
   });
-
-  if (opts.detach) {
-    child.unref();
-  } else {
-    child.stdout?.pipe(outStream);
-    child.stderr?.pipe(outStream);
-  }
-
+  child.stdout?.pipe(outStream);
+  child.stderr?.pipe(outStream);
   return child;
 }
 
@@ -1104,12 +1145,16 @@ export class ServiceExitedError extends Error {
   constructor(
     readonly service: 'runner' | 'web',
     readonly exitCode: number | null,
+    /** The signal that ended it, as Node names it; a process ended so has no exit code. */
+    readonly signal: string | null = null,
   ) {
     const twinReason = loopbackTwinExitReason(exitCode);
     super(
-      twinReason === null
-        ? `${service} exited during the start (exit code ${exitCode ?? 'none'})`
-        : `${service} exited during the start: ${TWIN_EXIT_MEANING[twinReason]} (${twinReason}, exit code ${exitCode})`,
+      signal !== null
+        ? `${service} exited during the start (ended by ${signal}, no exit code)`
+        : twinReason === null
+          ? `${service} exited during the start (exit code ${exitCode ?? 'none'})`
+          : `${service} exited during the start: ${TWIN_EXIT_MEANING[twinReason]} (${twinReason}, exit code ${exitCode})`,
     );
     this.name = 'ServiceExitedError';
     this.twinReason = twinReason;
@@ -1122,14 +1167,14 @@ export class ServiceExitedError extends Error {
  * foreground `up` races on it), not a failed start, and nothing rejects.
  */
 export function exitedDuringStart(
-  child: PromiseLike<{ exitCode?: number | null }>,
+  child: PromiseLike<{ exitCode?: number | null; signal?: string | undefined }>,
   service: 'runner' | 'web',
 ): { promise: Promise<never>; startOver: () => void } {
   let starting = true;
   const promise = new Promise<never>((_resolve, reject) => {
     child.then(
       (r) => {
-        if (starting) reject(new ServiceExitedError(service, r.exitCode ?? null));
+        if (starting) reject(new ServiceExitedError(service, r.exitCode ?? null, r.signal ?? null));
       },
       () => {
         if (starting) reject(new ServiceExitedError(service, null));
@@ -1142,6 +1187,118 @@ export function exitedDuringStart(
       starting = false;
     },
   };
+}
+
+/** How long `up --detach` looks for the services cmd.exe started, all readings included. */
+export const OUTLIVING_PID_BUDGET_MS = 30_000;
+
+/** One service started by `startOutliving`, as `up` holds it. */
+export interface OutlivingLaunch {
+  service: 'runner' | 'web';
+  child: ProcessEnd & { readonly pid?: number | undefined };
+}
+
+export interface OutlivingPidDeps {
+  platform: NodeJS.Platform;
+  /** One reading of the whole process table, bounded by `timeoutMs`. */
+  read: (timeoutMs: number) => Promise<Map<number, ProcessRecord>>;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+const CONSOLE_HOST_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
+
+/**
+ * The pid of each service `startOutliving` started, the one `up` records and
+ * `down` stops.
+ *
+ * Off Windows it is the pid of the process started. On Windows that process is
+ * cmd.exe, which ends with the launcher: the service is the one process cmd
+ * CREATED that is not its console host, by the product's one parentage rule
+ * (`descendantsOf`, @nodal-agents/shared/process-tree, #844). A parent pid
+ * alone would also name a process an earlier holder of cmd's number created,
+ * and record a stranger as the service, which `down` would then stop. A
+ * reading is used only when cmd is still running AFTER it (`hasExited` asked
+ * again once the table is in): its handle was open throughout, so the row
+ * under its number is cmd itself. Each reading of the process table looks for ALL the
+ * services at once, and readings are repeated, a short pause apart, until each
+ * has been found or `budgetMs` is spent (cmd may not have started its child
+ * yet at the first one).
+ *
+ * Throws, and never returns cmd's own pid in place of a service's: a
+ * `ServiceExitedError` when cmd has ended (the service ended with it), and
+ * `OUTLIVING_SERVICE_NOT_FOUND` when the budget is spent or cmd has more than
+ * one such child. The caller stops what it started.
+ */
+export async function outlivingServicePids(
+  launches: readonly OutlivingLaunch[],
+  deps: OutlivingPidDeps = {
+    platform: process.platform,
+    read: (timeoutMs) => processSnapshotWin(timeoutMs),
+    now: Date.now,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  },
+  budgetMs: number = OUTLIVING_PID_BUDGET_MS,
+): Promise<Map<'runner' | 'web', number>> {
+  const found = new Map<'runner' | 'web', number>();
+  const started: Array<OutlivingLaunch & { cmd: number }> = [];
+  for (const launch of launches) {
+    const cmd = launch.child.pid;
+    if (cmd === undefined) {
+      throw new Error(
+        `OUTLIVING_SERVICE_NOT_FOUND: the ${launch.service} was not started (no pid).`,
+      );
+    }
+    started.push({ ...launch, cmd });
+    if (deps.platform !== 'win32') found.set(launch.service, cmd);
+  }
+  if (deps.platform !== 'win32') return found;
+
+  // A cmd.exe that has ended is its service ending. Asked before each reading
+  // AND after it, before the table is read: a cmd that ends while the table is
+  // being read gives its number back, and the table may show another process
+  // under it, whose child would be recorded as the service.
+  const throwIfExited = (): void => {
+    for (const { service, child } of started) {
+      if (hasExited(child)) throw new ServiceExitedError(service, child.exitCode, child.signalCode);
+    }
+  };
+  const deadline = deps.now() + budgetMs;
+  let last = 'no reading was made';
+  for (;;) {
+    throwIfExited();
+    const remaining = deadline - deps.now();
+    if (remaining <= 0) break;
+    const table = await deps.read(remaining);
+    throwIfExited();
+    const missing: string[] = [];
+    for (const { service, cmd } of started) {
+      if (found.has(service)) continue;
+      const children = descendantsOf(table, cmd).filter(
+        (r) => r.ppid === cmd && !CONSOLE_HOST_NAMES.has((r.name ?? '').toLowerCase()),
+      );
+      if (children.length > 1) {
+        throw new Error(
+          `OUTLIVING_SERVICE_NOT_FOUND: cmd.exe (pid ${cmd}) that started the ${service} has ` +
+            `${children.length} children (${children.map((c) => `${c.name ?? '?'} ${c.pid}`).join(', ')}); ` +
+            'none is recorded in its place.',
+        );
+      }
+      if (children.length === 1) found.set(service, children[0]!.pid);
+      else missing.push(`${service} (cmd.exe pid ${cmd})`);
+    }
+    if (missing.length === 0) return found;
+    last =
+      table.size === 0
+        ? `the process table could not be read (${lastSnapshotFailure ?? 'no reason given'})`
+        : `not yet started by: ${missing.join(', ')}`;
+    if (deadline - deps.now() <= 0) break;
+    await deps.sleep(Math.min(250, Math.max(0, deadline - deps.now())));
+  }
+  throw new Error(
+    `OUTLIVING_SERVICE_NOT_FOUND: the services were not found under the cmd.exe that started ` +
+      `them within ${budgetMs} ms; last reading: ${last}.`,
+  );
 }
 
 /**
