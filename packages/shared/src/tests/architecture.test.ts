@@ -166,6 +166,9 @@ describe('architecture invariants', () => {
       'packages/secrets/src/index.ts',
       // The one variable that moves config.json (a name, no path built).
       'packages/shared/src/nodal-home.ts',
+      // The advice of a refused folder names that variable (a message, no
+      // path built, no file read or written).
+      'packages/shared/src/private-folder.ts',
     ];
 
     const skipFiles = [
