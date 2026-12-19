@@ -692,12 +692,18 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     SAYS_PID('.pid') +
     'process.stdin.resume();' +
     "process.stdin.on('end', () => { fs.writeFileSync(process.argv[1] + '.ended', ''); process.exit(0); });";
+  // Every command this file starts ends by itself, whatever happens to the
+  // case, its launcher or the worker: WAITS when its stdin ends (the worker's
+  // end closes it too), FREEZES after 1.5 s, and the two below after
+  // HANG_CAP_MS, above every bound of the file. A command whose pid nobody
+  // ever read is then still gone within that time.
+  const HANG_CAP_MS = 120_000;
   // A command that answers nothing: neither its stdin nor a stop it could
-  // catch. Only a kill ends it.
-  const HANGS = SAYS_PID('.pid') + 'setInterval(() => {}, 1000);';
+  // catch. Only a kill ends it before its cap.
+  const HANGS = SAYS_PID('.pid') + `setTimeout(() => {}, ${HANG_CAP_MS});`;
   // The same, saying its pid where stop() does not look: what a command that
   // never got as far as writing its pid leaves stop() to deal with.
-  const HANGS_UNSAID = SAYS_PID('.elsewhere') + 'setInterval(() => {}, 1000);';
+  const HANGS_UNSAID = SAYS_PID('.elsewhere') + `setTimeout(() => {}, ${HANG_CAP_MS});`;
   // A command that does not move for 1.5 s (the whole thread blocked), then
   // leaves its end mark and exits.
   const FREEZES =
@@ -821,17 +827,22 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const exit = join(dir, 'left.txt');
     const mark = join(dir, 'left-command');
     const l = startLauncher(exit, mark, HANGS);
-    const command = await l.holdCommand();
-    // What a failed assertion leaves: both running, nothing ended.
-    expect({ launcherRuns: l.ended() === null, commandRuns: command.alive() }).toEqual({
-      launcherRuns: true,
-      commandRuns: true,
-    });
-    await l.stop();
-    expect({ launcherRuns: l.ended() === null, commandRuns: command.alive() }).toEqual({
-      launcherRuns: false,
-      commandRuns: false,
-    });
+    try {
+      const command = await l.holdCommand();
+      // What a failed assertion leaves: both running, nothing ended.
+      expect({ launcherRuns: l.ended() === null, commandRuns: command.alive() }).toEqual({
+        launcherRuns: true,
+        commandRuns: true,
+      });
+      await l.stop();
+      expect({ launcherRuns: l.ended() === null, commandRuns: command.alive() }).toEqual({
+        launcherRuns: false,
+        commandRuns: false,
+      });
+    } finally {
+      // A second stop() after the first: it has nothing left to do, and returns.
+      await l.stop();
+    }
   });
 
   it('stop() when the command never said its pid where stop() looks: the launcher is ended within the bound', async () => {
@@ -839,14 +850,21 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const mark = join(dir, 'unsaid-command');
     const l = startLauncher(exit, mark, HANGS_UNSAID);
     // The case holds the command itself, stop() does not know it, and the
-    // case ends it in the finally.
-    const command = await holdCommand(mark, '.elsewhere');
+    // case ends it in the finally, after the launcher.
+    let command = null;
     try {
+      command = await holdCommand(mark, '.elsewhere');
       await l.stop();
       expect(l.ended()).not.toBeNull();
     } finally {
-      command.kill('SIGKILL');
-      await until(() => !command.alive());
+      try {
+        await l.stop();
+      } finally {
+        if (command !== null) {
+          command.kill('SIGKILL');
+          await until(() => !command.alive());
+        }
+      }
     }
   });
 
