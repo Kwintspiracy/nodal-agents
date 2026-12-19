@@ -9,6 +9,10 @@
 // (`autostart.ts`, the comment above `process.exit(0)` in `up`'s `shutdown`).
 // A signal that comes DURING the database's start ends the start, which stops
 // what it launched; `up` says what the database was left as, and exits 0.
+// A DETACHED `up` stopped the same way, before it hands the terminal back,
+// exits 1 and says the start was stopped: `up` exits 0 when it did what it was
+// asked (`shutdownReport`). That pair runs `up`'s database stage
+// (fixtures/database-stage.fixture.ts) and signals it once it holds.
 //
 // Since #1263 the database is started by `pg_ctl`, not as a child of `up`:
 // nothing stops it if `up` leaves without its `shutdown`. That is what this
@@ -53,9 +57,14 @@ import { describe, expect, it } from 'vitest';
 import { pickFreePort } from '@nodal-agents/test-kit';
 import { processState } from '@nodal-agents/shared/process-state';
 import { livePostmasterPid, stopCluster } from '../lib/postgres.ts';
+import { DETACHED_START_STOPPED_LINE } from '../lib/stop-signals.ts';
 import { stopTestCluster } from './cluster-probe.ts';
+import { HELD_LINE } from './database-stage-gate.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
+const stageFixture = fileURLToPath(
+  new URL('./fixtures/database-stage.fixture.ts', import.meta.url),
+);
 const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
 const WEB_BUILD = join(repoRoot, 'apps', 'web', '.next', 'BUILD_ID');
 
@@ -212,6 +221,29 @@ function launchUp(install: Install): RunningUp {
   );
   void exited.then(() => (upEnded = true));
   return { child, exited, ended: () => upEnded, output: () => output };
+}
+
+/**
+ * `up`'s database stage (`withStartedDatabase`, fixtures/database-stage.fixture.ts),
+ * `detach` given as `up` is given it. The stage says `HELD_LINE` once it is
+ * over, and then holds while its standard input stays open: this test never
+ * closes it, so the stage ends only through `up`'s `shutdown`.
+ */
+function launchStage(install: Install, detach: boolean): RunningUp {
+  let output = '';
+  let ended = false;
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', stageFixture, ...(detach ? ['--detach'] : [])],
+    { cwd: cliDir, env: install.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+  );
+  child.stdout!.on('data', (b: Buffer) => (output += b.toString()));
+  child.stderr!.on('data', (b: Buffer) => (output += b.toString()));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    child.once('exit', (code, sig) => resolve({ code, signal: sig })),
+  );
+  void exited.then(() => (ended = true));
+  return { child, exited, ended: () => ended, output: () => output };
 }
 
 const startedLines = (install: Install): number =>
@@ -383,6 +415,63 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
         await cleanUp(install, up?.child ?? null);
       }
     }, 900_000);
+
+    // `up` exits 0 when it did what it was asked (`shutdownReport`). The signal
+    // is sent once the database stage says it holds: where it lands is decided
+    // by the test, never by which side is faster.
+    for (const mode of ['detached', 'foreground'] as const) {
+      it(`${mode}: a signal once the database stage is over: everything is stopped, exit ${mode === 'detached' ? '1, the start said stopped' : '0'}`, async () => {
+        const install = await freshInstall();
+        let stage: RunningUp | null = null;
+        try {
+          stage = launchStage(install, mode === 'detached');
+          const held = await within(
+            240_000,
+            () => stage!.ended() || stage!.output().includes(HELD_LINE),
+          );
+          expect(held && !stage.ended(), `the stage never said it holds:\n${stage.output()}`).toBe(
+            true,
+          );
+          const postmaster = livePostmasterPid(install.dataDir);
+          expect(postmaster, stage.output()).toEqual(expect.any(Number));
+
+          expect(stage.child.kill('SIGTERM')).toBe(true);
+          const end = await Promise.race([stage.exited, sleep(180_000).then(() => null)]);
+          expect(end, `the stage did not end within 180 s:\n${stage.output()}`).not.toBeNull();
+
+          const log = lines(install.launcherLog);
+          expect(
+            {
+              exit: end,
+              postmaster: processState(postmaster!).state,
+              postgresLeft: postgresWorkingIn(install.dataDir),
+              saidStopped: stage.output().includes(DETACHED_START_STOPPED_LINE),
+              lastLine: /Stopped\. Goodbye!\s*$/.test(
+                stage.output().replace(DETACHED_START_STOPPED_LINE, ''),
+              ),
+              database: log
+                .filter((l) => / shutdown-database /.test(l))
+                .at(-1)
+                ?.replace(/.* shutdown-database /, ''),
+            },
+            `${stage.output()}\n${log.join('\n')}`,
+          ).toEqual({
+            exit: { code: mode === 'detached' ? 1 : 0, signal: null },
+            postmaster: 'gone',
+            postgresLeft: [],
+            saidStopped: mode === 'detached',
+            lastLine: true,
+            database: expect.stringMatching(
+              mode === 'detached'
+                ? /^state=stopped budgetMs=\d+ DETACHED_START_STOPPED: .* start=returned$/
+                : /^state=stopped budgetMs=\d+ start=returned$/,
+            ),
+          });
+        } finally {
+          await cleanUp(install, stage?.child ?? null);
+        }
+      }, 900_000);
+    }
 
     it('a signal while the server is starting: what it launched is stopped, nothing is left', async () => {
       requireBuild();

@@ -21,6 +21,7 @@ import {
   scanForFsWritesOutsideGuard,
   scanForOwnServerByName,
   scanForEmbeddedDbClientNames,
+  scanForWindowsDetachedSpawns,
   type Violation,
 } from '../index';
 import { mkdtempSourceTree } from '../source-files';
@@ -599,5 +600,33 @@ describe('the three repository-wide scanners read every kind of source the repos
       scanForEmbeddedDbClientNames: all,
       scanForMcpToolPrefixCopies: all,
     });
+  });
+});
+
+describe('scanForWindowsDetachedSpawns (#1274: nothing Nodal starts is detached on Windows)', () => {
+  let tree: string;
+  beforeAll(() => {
+    tree = mkdtempSourceTree('archi-detached-');
+    writeFileSync(
+      join(tree, 'spawns.ts'),
+      [
+        'spawn(a, b, { detached: true });',
+        'spawn(a, b, { detached: keep });',
+        "spawn(a, b, { detached: process.platform === 'linux' });",
+        'spawn(a, b, { detached:false });',
+        "spawn(a, b, { detached: process.platform !== 'win32' });",
+        "spawn(a, b, { detached: this.platform !== 'win32' });",
+        'spawn(a, b, { detached: platform !== "win32" });',
+        '// a comment saying `detached: true` is not code',
+        ' * nor is a doc line with detached: true',
+      ].join('\n'),
+    );
+  });
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+
+  it('reports true, a variable and any other condition; not false, the Windows-false expression or a comment', () => {
+    const v = scanForWindowsDetachedSpawns({ srcDir: tree });
+    expect(v.map((x) => x.line)).toEqual([1, 2, 3]);
+    expect(v.every((x) => x.rule === 'windows-detached-spawn')).toBe(true);
   });
 });

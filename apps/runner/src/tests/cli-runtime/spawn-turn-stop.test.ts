@@ -32,15 +32,6 @@ const NEVER_SETTLED = Symbol('never-settled');
 const FAILURE_BOUND_MS = 10_000;
 const CHILD_SOURCE = 'console.log(process.pid); setInterval(() => {}, 1000)';
 
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 describe('spawnCliTurn — Stop @cap:parler-a-un-agent/moteur', () => {
   it('tue un processus qui ne finirait jamais, dès le Stop', async () => {
     const stop = new AbortController();
@@ -63,6 +54,10 @@ describe('spawnCliTurn — Stop @cap:parler-a-un-agent/moteur', () => {
       finish: (o) => o,
     });
     await ready;
+    // Tenu dès que son pid est lu (#834) : `alive()` lit le code de sortie de CE
+    // processus, jamais le numéro, qu'un autre processus peut avoir reçu une
+    // fois celui-ci mort.
+    const watch = await watchProcess(pid!);
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -79,9 +74,11 @@ describe('spawnCliTurn — Stop @cap:parler-a-un-agent/moteur', () => {
       if (outcome === NEVER_SETTLED) return;
       // Rendu par le Stop, pas par l'expiration du délai de 10 min.
       expect(outcome.timedOut).toBe(false);
-      expect(isAlive(pid ?? -1), 'le processus tourne encore').toBe(false);
+      expect(watch.alive(), 'le processus tourne encore').toBe(false);
     } finally {
       vi.useRealTimers();
+      watch.kill();
+      watch.release();
     }
   }, 20_000);
 

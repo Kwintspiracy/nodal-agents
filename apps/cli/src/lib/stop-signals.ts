@@ -9,6 +9,14 @@
 // clock. On POSIX, SIGHUP is the terminal hanging up, and SIGTERM is what a
 // supervisor sends (launchd, systemd).
 //
+// `up` exits 0 when it did what it was asked (`shutdownReport`). In the
+// foreground it was asked to run until it is stopped: a stop it was asked for
+// is a 0, which is what launchd and systemd read (`autostart.ts` never
+// registers `--detach`). With `--detach` it was asked to start the stack, then
+// hand the terminal back: a stop before the hand-over is a start that did not
+// happen, so its exit is 1, and the report says so. Whoever runs `up --detach`
+// (`update`, a script, `&&`) reads that code.
+//
 // Every signal stops `up` the same way (`shutdown` in `up`), with the same
 // budget (`CLUSTER_STOP_BUDGET_MS`, counted from the signal), from before the
 // database's start: a signal during the start ends the start, which stops
@@ -36,14 +44,29 @@ export const STOPPED_LINE = 'Stopped. Goodbye!';
 export const DATABASE_LEFT_LINE =
   'Nodal-Agents stopped, but not its database: run `nodal-agents down` to stop it.';
 
-/** What a stopping `up` writes, once its database's stop has answered. */
+/**
+ * Said by a detached `up` stopped before it handed the terminal back, on
+ * standard error and in the launcher log.
+ */
+export const DETACHED_START_STOPPED_LINE =
+  'DETACHED_START_STOPPED: the start was stopped before it handed the terminal back, so Nodal-Agents is not running.';
+
+/** How `up` was asked to run: until it is stopped, or until it hands the terminal back. */
+export type UpMode = 'foreground' | 'detached';
+
+/** What a stopping `up` writes, once its database's stop has answered, and how it exits. */
 export interface ShutdownReport {
   /** The launcher log's `shutdown-database` detail. */
   log: string;
   /** Standard output, in order: the database's state, then the last line. */
   stdout: { tone: 'gray' | 'yellow' | 'green'; text: string }[];
-  /** Standard error: empty when nothing was left running. */
+  /**
+   * Standard error: what was left running, and a detached start that did not
+   * happen. Empty for a foreground stop that left nothing running.
+   */
   stderr: string[];
+  /** `up`'s exit code: 0 when it did what it was asked, 1 when it did not. */
+  exitCode: 0 | 1;
 }
 
 /**
@@ -53,35 +76,41 @@ export interface ShutdownReport {
  * says so and names the command that stops it, on stdout and on stderr, with
  * the data directory and the pid when it was read.
  *
- * `up` exits 0 whatever this says (a supervisor restarts `up` on a non-zero
- * exit, `autostart.ts`): what is left is SAID, not signalled by the code.
+ * The exit code depends on `mode` alone, never on what the database was left
+ * as: what is left is SAID. In the foreground the stop was asked for, so `up`
+ * did what it was asked and exits 0 (a supervisor restarts `up` on a non-zero
+ * exit, `autostart.ts`). Detached, `up` stops only before it hands the
+ * terminal back (it exits right after the hand-over): the start it was asked
+ * for did not happen, `DETACHED_START_STOPPED_LINE` says so, and it exits 1.
  */
 export function shutdownReport(
   dataDir: string,
   result: StopResult,
   budgetMs: number,
+  mode: UpMode,
 ): ShutdownReport {
   const facts = `state=${result.state} budgetMs=${budgetMs}`;
   const state = describeStopResult(result);
-  if (result.state === 'stopped' || result.state === 'absent') {
-    return {
-      log: facts,
-      stdout: [
-        { tone: 'gray', text: state },
-        { tone: 'green', text: STOPPED_LINE },
-      ],
-      stderr: [],
-    };
-  }
-  const pid = result.pid === null ? 'unread' : String(result.pid);
-  const left = `DATABASE_LEFT_RUNNING dataDir=${dataDir} pid=${pid}: ${state} ${DATABASE_LEFT_LINE}`;
+  const settled = result.state === 'stopped' || result.state === 'absent';
+  const pid = 'pid' in result && result.pid !== null ? String(result.pid) : 'unread';
+  const left = settled
+    ? []
+    : [`DATABASE_LEFT_RUNNING dataDir=${dataDir} pid=${pid}: ${state} ${DATABASE_LEFT_LINE}`];
+  const notStarted = mode === 'detached' ? [DETACHED_START_STOPPED_LINE] : [];
+  const stderr = [...left, ...notStarted];
   return {
-    log: `${facts} ${left}`,
-    stdout: [
-      { tone: 'yellow', text: state },
-      { tone: 'yellow', text: DATABASE_LEFT_LINE },
-    ],
-    stderr: [left],
+    log: [facts, ...stderr].join(' '),
+    stdout: settled
+      ? [
+          { tone: 'gray', text: state },
+          { tone: 'green', text: STOPPED_LINE },
+        ]
+      : [
+          { tone: 'yellow', text: state },
+          { tone: 'yellow', text: DATABASE_LEFT_LINE },
+        ],
+    stderr,
+    exitCode: mode === 'detached' ? 1 : 0,
   };
 }
 

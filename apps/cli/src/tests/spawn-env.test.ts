@@ -51,6 +51,7 @@ vi.mock('../lib/version.ts', async (importOriginal) => {
 
 import { buildEnvForRunner, buildEnvForWeb } from '../lib/env.ts';
 import { spawnRunner, spawnWeb } from '../lib/processes.ts';
+import { OUTLIVING_ARG_ENV_PREFIX, OUTLIVING_FILE_ENV } from '../lib/outliving.ts';
 import type { Config } from '../lib/config.ts';
 
 const CONFIG: Config = {
@@ -116,4 +117,33 @@ describe('the address the dashboard is TOLD to listen on, in every launch form @
       });
     }
   }
+});
+
+describe('a detached service is started by startOutliving (#1274) @cap:installer-et-demarrer/moteur', () => {
+  it('runner and web: the same environment, through the launch startOutliving builds on this platform', () => {
+    version.value = '0.9.4';
+    spawnRunner(buildEnvForRunner(CONFIG, DB), { detach: true });
+    spawnWeb(buildEnvForWeb(CONFIG, DB), { detach: true, dev: true });
+    expect(execaCalls).toHaveLength(2);
+    for (const call of execaCalls) {
+      expect(call.extendEnv).toBe(false);
+      expect(call.env?.['NODAL_VERSION']).toBe('0.9.4');
+    }
+    const [runner, web] = execaCalls;
+    if (process.platform === 'win32') {
+      // cmd.exe, with the program and its arguments in the environment.
+      for (const call of execaCalls) expect(call.bin).toMatch(/cmd\.exe$/i);
+      expect(runner?.env?.[OUTLIVING_FILE_ENV]).toMatch(/tsx\.CMD$/);
+      expect(runner?.env?.[`${OUTLIVING_ARG_ENV_PREFIX}1`]).toBe('src/server.ts');
+      expect(web?.env?.[OUTLIVING_FILE_ENV]).toMatch(/next\.CMD$/);
+      expect([1, 2, 3].map((i) => web?.env?.[`${OUTLIVING_ARG_ENV_PREFIX}${i}`])).toEqual([
+        'dev',
+        '-H',
+        '127.0.0.1',
+      ]);
+    } else {
+      expect(runner?.args).toEqual(['src/server.ts']);
+      expect(web?.args).toEqual(['dev', '-H', '127.0.0.1']);
+    }
+  });
 });

@@ -227,3 +227,53 @@ jobs:
           name: vitest-reports-windows-${{ matrix.shard }}
           path: ${{ runner.temp }}/vitest-reports
           if-no-files-found: warn
+
+  # ── Nothing Nodal starts opens a console window (#1274) ───────────────────
+  # What must outlive its launcher (the runner and the web of `up --detach`,
+  # the restart of `update`, Postgres through pg_ctl) gives no program a
+  # console of its own. The file OPENS windows while the defect is there: it
+  # runs only in this job, which declares it (`NODAL_CONSOLE_PROBE=1`), never
+  # on a developer machine; without it the cases skip, so the last step makes
+  # a skipped case red (--no-skip).
+  console-windows:
+    runs-on: windows-2025-vs2026
+    # Install 10 + console host 1 + measure 20 + check 1 + 5 of setup.
+    timeout-minutes: 37
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      # On this image a new console is handed to the default terminal (windows
+      # of class CASCADIA_HOSTING_WINDOW_CLASS), and `conhost.exe <command>`
+      # returned without starting the command (run 50388179678). The handover
+      # goes back to conhost itself for the job.
+      - name: Consoles hosted by conhost, not handed to a terminal
+        timeout-minutes: 1
+        run: |
+          reg add 'HKCU\Console\%%Startup' /v DelegationConsole /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+          reg add 'HKCU\Console\%%Startup' /v DelegationTerminal /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+
+      - name: Consoles and windows of what outlives its launcher
+        timeout-minutes: 20
+        env:
+          NODAL_CONSOLE_PROBE: '1'
+        run: >
+          pnpm --filter nodal-agents exec vitest run src/tests/console-window-windows.test.ts
+          --maxWorkers=1 --reporter=verbose --reporter=json
+          --outputFile=${{ runner.temp }}/console-windows.json
+
+      - name: Every case of the console file ran
+        timeout-minutes: 1
+        run: >
+          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/console-windows.json
+          apps/cli/src/tests/console-window-windows.test.ts

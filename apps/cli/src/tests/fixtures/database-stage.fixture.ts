@@ -4,7 +4,7 @@
 // Runs `withStartedDatabase`, the function `nodal-agents up` itself calls for
 // everything before its services (start lock, config.json, the cluster and its
 // password, migrations, journal, master key, seed), with `up`'s options left
-// at their defaults. Then, inside the stage, the start lock still held: says
+// at their defaults, but for `--detach`, given as `up` is given it. Then, inside the stage, the start lock still held: says
 // `DATABASE_STAGE_HELD <pid>`, waits until its standard input is closed, stops
 // the database by the handle the stage handed back, and exits 0
 // (database-stage-gate.ts). It never reaches the runner or the web.
@@ -25,7 +25,7 @@ const released = inputClosed(process.stdin);
 
 try {
   await holdThenStop<StartedDatabase>(
-    (then) => withStartedDatabase({}, then),
+    (then) => withStartedDatabase({ detach: process.argv.includes('--detach') }, then),
     (database) => database.pg.stop(CLUSTER_STOP_BUDGET_MS),
     { released, write: (line) => process.stdout.write(`${line}\n`) },
   );
