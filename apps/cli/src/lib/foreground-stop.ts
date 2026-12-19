@@ -1,23 +1,25 @@
 // foreground-stop.ts — what `up` in the foreground does when it is stopped
-// (Ctrl+C, SIGTERM, a service that died): everything it started is stopped,
-// in reverse order, whatever the record of the processes says.
+// (Ctrl+C, SIGTERM, a service that died): everything it started is asked to
+// stop, in reverse order, whatever the record of the processes says.
 //
 // The record (`processes.json`) is read first, to find the workers a service
 // left behind, and cleared last. Neither may cut the teardown short: a record
 // that cannot be read is said, and what this process holds is still stopped,
 // database included; a record that cannot be cleared is said, on stderr and in
-// the launcher's log, with what this stop established and nothing more: what
-// this process started was stopped, the record was not cleared and still
-// lists the processes of this run (its path), and what to do. It does not say
-// that every process the record names is stopped: a record that could not be
-// read was not swept, and the sweep leaves alone a process it cannot confirm.
+// the launcher's log, with what this stop established and nothing more: Nodal
+// asked what this process started to stop, the record was not cleared and
+// still lists the processes of this run (its path), and what to do. It does
+// not say that anything is stopped: the runner and the dashboard are stopped
+// by `stopHeld`, whose result is not read (up.ts: `Promise.allSettled`); a
+// record that could not be read was not swept, and the sweep leaves alone a
+// process it cannot confirm.
 //
 // THE EXIT CODE IS 0 on that path too, and the reason is the supervisors. The
 // starts Nodal installs restart `up` when it exits with a failure (systemd
 // `Restart=on-failure`, launchd `KeepAlive` / `SuccessfulExit`, autostart.ts):
-// a 1 here, after a stop that was asked for and that stopped everything, would
-// start the stack again ten seconds later, and the next start would likely
-// meet the same folder it could not write. The code says what the supervisor
+// a 1 here, after a stop that was asked for, would start the stack again ten
+// seconds later, and the next start would likely meet the same folder it could
+// not write. The code says what the supervisor
 // needs to know, "stopped as asked"; what went wrong is said where a person
 // reads it, under a supervisor too: stderr and the launcher's log.
 
@@ -69,7 +71,7 @@ export async function stopForeground(steps: ForegroundStopSteps): Promise<0> {
     steps.clearRecord();
   } catch (err) {
     const next =
-      `What this process started was stopped, but ${steps.recordPath} still lists the ` +
+      `Nodal asked what this process started to stop, but ${steps.recordPath} still lists the ` +
       'processes of this run. Delete it once none of them is running.';
     console.error(chalk.red(`  ${messageOf(err)}`));
     console.error(chalk.yellow(`  The record of the processes was not cleared. ${next}`));
