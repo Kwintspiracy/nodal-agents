@@ -17,6 +17,7 @@ import {
   OwnedLockError,
   birthMark,
   birthMarkSync,
+  isPidRunning,
   judgeHolder,
   linuxBirthMark,
   ownBirthMark,
@@ -125,6 +126,9 @@ describe('judgeHolder: a holder is gone only on a proof @cap:installer-et-demarr
   it('a pid that no longer runs is gone', () => {
     expect(judgeHolder(holder(), { running: false, birth: null }).state).toBe('gone');
   });
+  it('a pid that no longer runs is gone even while its ended process can still be read with the recorded mark', () => {
+    expect(judgeHolder(holder(), { running: false, birth: 'test:holder' }).state).toBe('gone');
+  });
   it('a running pid carrying another birth mark is gone (a recycled pid)', () => {
     for (const other of ['test:other', 'test:holder ', 'test:holde', 'TEST:HOLDER']) {
       expect(judgeHolder(holder(), { running: true, birth: other }).state).toBe('gone');
@@ -182,7 +186,7 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
   });
 
   it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
-    'on this system: one process one mark, by both forms; another process another; none once ended',
+    'on this system: one process one mark, by both forms; another process another; once ended, its number no longer answers running with its mark, and the lock never judges it alive',
     async () => {
       const mine = birthMarkSync(process.pid);
       expect(mine).not.toBeNull();
@@ -195,8 +199,9 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
         windowsHide: true,
       });
       const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      let theirs: string | null = null;
       try {
-        const theirs = await birthMark(child.pid!);
+        theirs = await birthMark(child.pid!);
         expect(theirs).not.toBeNull();
         expect(theirs).not.toBe(mine);
         expect(birthMarkSync(child.pid!)).toBe(theirs);
@@ -204,7 +209,13 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
         child.kill('SIGKILL');
         await exited;
       }
-      expect(await birthMark(child.pid!)).toBeNull();
+      // Once ended, its number may name nothing, or another process (which
+      // has another mark), or still read as the ended process: no system
+      // promises which, nor how soon. What the lock needs holds in every
+      // case: the number no longer answers "running, with ITS mark".
+      const live = { running: isPidRunning(child.pid!), birth: await birthMark(child.pid!) };
+      expect(live.running && live.birth === theirs).toBe(false);
+      expect(judgeHolder(holder({ pid: child.pid!, birth: theirs }), live).state).not.toBe('alive');
     },
     60_000,
   );

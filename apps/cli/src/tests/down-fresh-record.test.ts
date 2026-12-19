@@ -27,13 +27,13 @@ const home = await vi.hoisted(async () => {
 import { spawn, type ChildProcess } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { waitForDeath, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import { runDown } from '../commands/down.ts';
 import {
   isPidAlive,
   lastSnapshotFailure,
   readPids,
   recordServiceTree,
-  waitForPidDead,
   type PidFile,
 } from '../lib/processes.ts';
 
@@ -47,6 +47,16 @@ const onWindows = process.platform === 'win32';
 // there is nothing to confirm with, which is a different, documented branch.
 
 const spawned: ChildProcess[] = [];
+// A stopped stand-in is read on the process the case holds, never on its
+// number (#1284): once it has ended, its number may already name another
+// process, which a reading by number would take for it, still running.
+const held: ProcessWatch[] = [];
+
+async function hold(child: ChildProcess): Promise<ProcessWatch> {
+  const watch = await watchProcess(child.pid!);
+  held.push(watch);
+  return watch;
+}
 
 function spawnIdle(): ChildProcess {
   const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
@@ -140,6 +150,7 @@ afterEach(() => {
     // when its pid may already belong to a stranger.
     child.kill('SIGKILL');
   }
+  for (const watch of held.splice(0)) watch.release();
 }, 60_000);
 
 afterAll(() => {
@@ -150,6 +161,8 @@ describe('down after a fresh start @cap:installer-et-demarrer/moteur', () => {
   it('stops runner and web recorded at the spawn, before any health check', async (ctx) => {
     const runner = spawnIdle();
     const web = spawnIdle();
+    const runnerHeld = await hold(runner);
+    const webHeld = await hold(web);
     // What `up` does right after spawning the two services — nothing else has
     // happened yet: no health check, no render check.
     // Off Windows there is no table and nothing to identify: nothing to skip.
@@ -160,8 +173,8 @@ describe('down after a fresh start @cap:installer-et-demarrer/moteur', () => {
 
     await runDownCaptured(ctx, [runner.pid!, web.pid!]);
 
-    expect(await waitForPidDead(runner.pid!, 15_000)).toBe(true);
-    expect(await waitForPidDead(web.pid!, 15_000)).toBe(true);
+    expect((await waitForDeath(runnerHeld, 15_000)).dead).toBe(true);
+    expect((await waitForDeath(webHeld, 15_000)).dead).toBe(true);
     // Everything stopped: nothing is kept on record.
     expect(readPids()).toEqual({});
   }, 120_000);
@@ -196,6 +209,7 @@ describe('down after a fresh start @cap:installer-et-demarrer/moteur', () => {
     async (ctx) => {
       const runner = spawnIdle();
       const web = spawnIdle();
+      const runnerHeld = await hold(runner);
       // Runner recorded with its identity; web as a bare number.
       await recordOrSkip(ctx, { runner: runner.pid!, web: web.pid! });
       const full = readPids()!;
@@ -207,7 +221,7 @@ describe('down after a fresh start @cap:installer-et-demarrer/moteur', () => {
 
       await runDownCaptured(ctx, [runner.pid!, web.pid!]);
 
-      expect(await waitForPidDead(runner.pid!, 15_000)).toBe(true);
+      expect((await waitForDeath(runnerHeld, 15_000)).dead).toBe(true);
       expect(isPidAlive(web.pid!)).toBe(true);
       const kept = readPids();
       expect(kept?.runner).toBeUndefined();
