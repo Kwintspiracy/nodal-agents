@@ -32,6 +32,7 @@ import {
 } from '@nodal-agents/test-kit';
 import { resolvePgCtl, startEmbeddedPostgres, livePostmasterPid } from '../lib/postgres.ts';
 import { findFreePort } from '../lib/ports.ts';
+import { stopTestCluster } from './cluster-probe.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-auth-'));
 const dataDir = join(root, 'pg-data');
@@ -83,7 +84,7 @@ const setup = await (async (): Promise<{ ok: boolean; reason: string }> => {
   try {
     await underClusterLock('cli/postgres-auth-stop:probe', async () => {
       const handle = await startEmbeddedPostgres(dataDir, port, RIGHT, logDir);
-      await handle.stop();
+      await stopTestCluster(handle);
     });
     return { ok: true, reason: '' };
   } catch (err) {
@@ -133,7 +134,7 @@ describe('a refused password leaves nothing running @cap:installer-et-demarrer/m
       // "pre-existing shared memory block is still in use".
       await underClusterLock('cli/postgres-auth-stop:right', async () => {
         const handle = await startEmbeddedPostgres(dataDir, port, RIGHT, logDir);
-        await handle.stop();
+        await stopTestCluster(handle);
       });
       expect(livePostmasterPid(dataDir)).toBeNull();
     },

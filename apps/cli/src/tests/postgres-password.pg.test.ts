@@ -54,10 +54,10 @@ import {
   livePostmasterPid,
   resolvePgCtl,
   startEmbeddedPostgres,
-  stopOrphanPostgres,
+  stopCluster as stopTheCluster,
 } from '../lib/postgres.ts';
 import { isPortBindable } from '../lib/ports.ts';
-import { waitForPidDead } from '../lib/processes.ts';
+import { stopTestCluster } from './cluster-probe.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const lockFixture = fileURLToPath(
@@ -117,15 +117,14 @@ afterAll(async () => {
 }, 120_000);
 
 /**
- * Stop the postmaster its lockfile names, if any, through `pg_ctl stop`; true
- * when none is left running. Never a kill by number (#841): a postmaster that
- * outlives `pg_ctl` is reported, and its folder kept, by the callers.
+ * Stop the postmaster its lockfile names, if any, through the one stop
+ * (`stopCluster`); true when none is left running. Never a kill by number
+ * (#841): a postmaster that outlives it is reported, and its folder kept, by
+ * the callers.
  */
 async function stopCluster(install: Install): Promise<boolean> {
-  const pid = livePostmasterPid(install.dataDir);
-  if (pid === null) return true;
-  await stopOrphanPostgres(pid, install.dataDir);
-  return waitForPidDead(pid, 30_000);
+  const result = await stopTheCluster(install.dataDir, 60_000);
+  return result.state === 'stopped' || result.state === 'absent';
 }
 
 // Ports drawn by the test kit (`pickFreePort`, `test-ports.ts`): out of the
@@ -302,7 +301,7 @@ async function makeShippedCluster(install: Install, prepare?: string): Promise<v
       try {
         if (prepare) expect(await login(port, LEGACY_PG_PASSWORD, prepare)).toBe('in');
       } finally {
-        await handle.stop();
+        await stopTestCluster(handle);
       }
     });
   } finally {
@@ -1063,7 +1062,7 @@ async function withClusterAgain(
     try {
       await read(port);
     } finally {
-      await handle.stop();
+      await stopTestCluster(handle);
     }
   } finally {
     unregisterTestCluster(entry);

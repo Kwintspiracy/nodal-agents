@@ -1,0 +1,430 @@
+// stop-cluster.test.ts — THE stop of the cluster (#1263, #1281): it reads the
+// state, acts only on a postmaster proven to be this install's, reads the
+// state again, and says what it found. Five results, each from a real
+// lockfile in a temp data directory; the process table, root and `pg_ctl stop`
+// are injected, so nothing is launched and every case runs on every system.
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  describeStopResult,
+  stopCluster,
+  withDatabaseState,
+  type StopDeps,
+  type StopResult,
+} from '../lib/postgres.ts';
+import type { LaunchOutcome } from '../lib/postgres-launch.ts';
+import type { ClaimVerdict } from '../lib/orphans.ts';
+
+const OURS: ClaimVerdict = { verdict: 'ours', reason: 'matches the lockfile' };
+const NOT_OURS: ClaimVerdict = { verdict: 'not-ours', reason: 'started after the lockfile' };
+const UNKNOWN: ClaimVerdict = { verdict: 'unknown', reason: 'a date is missing' };
+const PID = 777_001;
+
+let dataDir: string;
+beforeEach(() => {
+  dataDir = join(mkdtempSync(join(tmpdir(), 'nodal-stop-cluster-')), 'pg-data');
+  mkdirSync(dataDir);
+});
+afterEach(() => {
+  rmSync(join(dataDir, '..'), { recursive: true, force: true });
+});
+
+const writeLockfile = (pid: number, dir = dataDir): void =>
+  writeFileSync(join(dataDir, 'postmaster.pid'), `${pid}\n${dir}\n1734567890\n25432\n`);
+
+const outcome = (o: Partial<LaunchOutcome>): LaunchOutcome => ({
+  exitCode: 0,
+  text: '',
+  stdout: '',
+  boundReached: false,
+  startError: null,
+  ms: 0,
+  ...o,
+});
+
+/**
+ * A world with one postmaster, PID, alive until `pg_ctl stop` ends it (or
+ * not). What `pg_ctl stop` was asked is recorded, with the timeout and bound.
+ */
+function world(opts: {
+  claim?: ClaimVerdict;
+  owned?: number[];
+  root?: boolean;
+  stop?: (asked: { timeoutS: number; boundMs: number }) => Promise<LaunchOutcome>;
+  /** Whether pg_ctl's run ends the postmaster. */
+  stopEnds?: boolean;
+}): { deps: StopDeps; asked: { timeoutS: number; boundMs: number }[]; alive: Set<number> } {
+  const alive = new Set([PID]);
+  const asked: { timeoutS: number; boundMs: number }[] = [];
+  return {
+    alive,
+    asked,
+    deps: {
+      ownership: async () => ({ owned: new Set(opts.owned ?? [PID]), claim: opts.claim ?? OURS }),
+      isRunning: (pid) => alive.has(pid),
+      isRoot: () => opts.root ?? false,
+      runStop: async (_dir, timeoutS, boundMs) => {
+        asked.push({ timeoutS, boundMs });
+        const r = opts.stop ? await opts.stop({ timeoutS, boundMs }) : outcome({});
+        if (opts.stopEnds ?? true) alive.delete(PID);
+        return r;
+      },
+    },
+  };
+}
+
+describe('stopCluster @cap:installer-et-demarrer/moteur', () => {
+  it('absent: no lockfile; nothing is asked of pg_ctl', async () => {
+    const w = world({});
+    expect(await stopCluster(dataDir, 60_000, w.deps)).toEqual({
+      state: 'absent',
+      detail: `no postmaster claims ${dataDir}`,
+    });
+    expect(w.asked).toEqual([]);
+  });
+
+  it('absent: a lockfile whose pid has exited, said as that and not as a stop', async () => {
+    writeLockfile(PID);
+    const w = world({});
+    w.alive.clear();
+    const r = await stopCluster(dataDir, 60_000, w.deps);
+    expect(r).toEqual({
+      state: 'absent',
+      detail: `postmaster.pid in ${dataDir} names pid ${PID}, which has exited`,
+    });
+    expect(describeStopResult(r)).not.toMatch(/stopped/);
+    expect(w.asked).toEqual([]);
+  });
+
+  it('stopped: ours, pg_ctl stop asked once, the pid read gone afterwards', async () => {
+    writeLockfile(PID);
+    const w = world({});
+    expect(await stopCluster(dataDir, 60_000, w.deps)).toEqual({ state: 'stopped', pid: PID });
+    expect(w.asked).toHaveLength(1);
+  });
+
+  it('pg_ctl gets a timeout STRICTLY above what remains of the budget, and the bound is what remains', async () => {
+    writeLockfile(PID);
+    for (const budget of [60_000, 4_321, 999]) {
+      const w = world({});
+      await stopCluster(dataDir, budget, w.deps);
+      const [{ timeoutS, boundMs }] = w.asked as [{ timeoutS: number; boundMs: number }];
+      expect(boundMs).toBeLessThanOrEqual(budget);
+      expect(timeoutS * 1000).toBeGreaterThan(boundMs);
+      expect(timeoutS * 1000).toBeLessThanOrEqual(boundMs + 1000);
+    }
+  });
+
+  it('still-running: ours, asked, still there when the budget runs out', async () => {
+    writeLockfile(PID);
+    const w = world({ stopEnds: false });
+    expect(await stopCluster(dataDir, 300, w.deps)).toEqual({
+      state: 'still-running',
+      pid: PID,
+      budgetMs: 300,
+    });
+  });
+
+  it("Nodal's bound first: the state is read again, stopped or still running, never pg_ctl's words", async () => {
+    writeLockfile(PID);
+    const ended = world({
+      stop: async () =>
+        outcome({ boundReached: true, exitCode: null, text: 'server does not shut down' }),
+    });
+    expect(await stopCluster(dataDir, 300, ended.deps)).toEqual({ state: 'stopped', pid: PID });
+    const kept = world({
+      stopEnds: false,
+      stop: async () => outcome({ boundReached: true, exitCode: null }),
+    });
+    expect((await stopCluster(dataDir, 300, kept.deps)).state).toBe('still-running');
+  });
+
+  it('refused: pg_ctl answers non-zero before the bound, with its code and its words', async () => {
+    writeLockfile(PID);
+    const w = world({
+      stopEnds: false,
+      stop: async () =>
+        outcome({
+          exitCode: 1,
+          text: 'pg_ctl: could not send stop signal (PID: 777001): Operation not permitted\n',
+        }),
+    });
+    expect(await stopCluster(dataDir, 60_000, w.deps)).toEqual({
+      state: 'refused',
+      pid: PID,
+      code: 'PG_CTL_REFUSED',
+      detail:
+        'pg_ctl stop exited 1: pg_ctl: could not send stop signal (PID: 777001): Operation not permitted',
+    });
+  });
+
+  // After every return of pg_ctl, the state read again gives the result:
+  // pg_ctl's code alone never does. One row per case.
+  const afterPgCtl: Array<{
+    case: string;
+    pgCtl: Partial<LaunchOutcome>;
+    gone: boolean;
+    expected: StopResult['state'];
+    code?: string;
+  }> = [
+    { case: 'exit 0, read gone', pgCtl: { exitCode: 0 }, gone: true, expected: 'stopped' },
+    {
+      case: 'exit 0, read still there until the budget runs out',
+      pgCtl: { exitCode: 0 },
+      gone: false,
+      expected: 'still-running',
+    },
+    {
+      case: "Nodal's bound, read gone",
+      pgCtl: { exitCode: null, boundReached: true },
+      gone: true,
+      expected: 'stopped',
+    },
+    {
+      case: "Nodal's bound, read still there",
+      pgCtl: { exitCode: null, boundReached: true },
+      gone: false,
+      expected: 'still-running',
+    },
+    {
+      case: 'non-zero before the bound, read gone (stopped by something else, #1281)',
+      pgCtl: { exitCode: 1, text: 'pg_ctl: PID file "x/postmaster.pid" does not exist\n' },
+      gone: true,
+      expected: 'absent',
+    },
+    {
+      case: 'non-zero before the bound, read still there',
+      pgCtl: { exitCode: 1, text: 'pg_ctl: could not send stop signal\n' },
+      gone: false,
+      expected: 'refused',
+      code: 'PG_CTL_REFUSED',
+    },
+  ];
+  for (const row of afterPgCtl) {
+    it(`after pg_ctl: ${row.case} → ${row.expected}${row.code ? ` ${row.code}` : ''}`, async () => {
+      writeLockfile(PID);
+      const w = world({ stopEnds: row.gone, stop: async () => outcome(row.pgCtl) });
+      const r = await stopCluster(dataDir, 300, w.deps);
+      expect(r.state).toBe(row.expected);
+      if (row.code !== undefined) expect(r).toMatchObject({ code: row.code });
+      expect(w.asked).toHaveLength(1);
+    });
+  }
+
+  it('after pg_ctl, non-zero and gone: absent, with what pg_ctl said, and never "stopped"', async () => {
+    writeLockfile(PID);
+    const w = world({
+      stop: async () =>
+        outcome({ exitCode: 1, text: 'pg_ctl: PID file "x/postmaster.pid" does not exist\n' }),
+    });
+    const r = await stopCluster(dataDir, 60_000, w.deps);
+    expect(r).toEqual({
+      state: 'absent',
+      detail:
+        `pid ${PID} had exited by the time pg_ctl ran, stopped by something else ` +
+        '(pg_ctl stop exited 1: pg_ctl: PID file "x/postmaster.pid" does not exist)',
+    });
+    expect(describeStopResult(r)).not.toMatch(/was stopped/);
+  });
+
+  it('after pg_ctl, the reading fails: unknown, the stop said as requested', async () => {
+    writeLockfile(PID);
+    for (const pgCtl of [
+      { exitCode: 0 },
+      { exitCode: 1 },
+      { exitCode: null, boundReached: true },
+    ]) {
+      const w = world({ stop: async () => outcome(pgCtl) });
+      let calls = 0;
+      w.deps.isRunning = () => {
+        calls++;
+        if (calls > 1) throw Object.assign(new Error('table unreadable'), { code: 'EPERM' });
+        return true;
+      };
+      expect(await stopCluster(dataDir, 300, w.deps)).toEqual({
+        state: 'unknown',
+        pid: PID,
+        reason: 'table unreadable (EPERM)',
+        stopRequested: true,
+      });
+    }
+  });
+
+  it('refused: pg_ctl cannot be found or started', async () => {
+    writeLockfile(PID);
+    const missing = world({
+      stopEnds: false,
+      stop: async () => {
+        throw new Error('EMBEDDED_POSTGRES_BINARY_UNKNOWN: no path for pg_ctl');
+      },
+    });
+    expect(await stopCluster(dataDir, 60_000, missing.deps)).toMatchObject({
+      state: 'refused',
+      code: 'PG_CTL_NOT_FOUND',
+    });
+    const unstartable = world({
+      stopEnds: false,
+      stop: async () => outcome({ exitCode: null, startError: new Error('spawn EACCES') }),
+    });
+    expect(await stopCluster(dataDir, 60_000, unstartable.deps)).toMatchObject({
+      state: 'refused',
+      code: 'PG_CTL_NOT_FOUND',
+      detail: 'pg_ctl could not be started (spawn EACCES)',
+    });
+  });
+
+  it('refused, nothing asked of pg_ctl: not ours, unconfirmed, no pid, another data dir, root', async () => {
+    const cases: { name: string; setup: () => void; w: ReturnType<typeof world>; code: string }[] =
+      [
+        {
+          name: 'not ours',
+          setup: () => writeLockfile(PID),
+          w: world({ claim: NOT_OURS, owned: [] }),
+          code: 'FOREIGN',
+        },
+        {
+          name: 'unconfirmed',
+          setup: () => writeLockfile(PID),
+          w: world({ claim: UNKNOWN, owned: [] }),
+          code: 'UNCONFIRMED',
+        },
+        {
+          name: 'owned under another number',
+          setup: () => writeLockfile(PID),
+          w: world({ claim: UNKNOWN, owned: [PID + 1] }),
+          code: 'UNCONFIRMED',
+        },
+        {
+          name: 'no pid',
+          setup: () => writeFileSync(join(dataDir, 'postmaster.pid'), 'garbage\n'),
+          w: world({}),
+          code: 'NO_PID',
+        },
+        {
+          name: 'another data dir',
+          setup: () => writeLockfile(PID, join(dataDir, '..', 'other')),
+          w: world({}),
+          code: 'NO_PID',
+        },
+        { name: 'root', setup: () => writeLockfile(PID), w: world({ root: true }), code: 'ROOT' },
+      ];
+    for (const c of cases) {
+      c.setup();
+      const r = await stopCluster(dataDir, 60_000, c.w.deps);
+      expect({ name: c.name, state: r.state, code: r.state === 'refused' ? r.code : null }).toEqual(
+        {
+          name: c.name,
+          state: 'refused',
+          code: c.code,
+        },
+      );
+      expect(c.w.asked).toEqual([]);
+      expect(c.w.alive.has(PID)).toBe(true);
+    }
+  });
+
+  it('refused: the lockfile names another pid by the time pg_ctl would run', async () => {
+    writeLockfile(PID);
+    const w = world({});
+    const deps: StopDeps = {
+      ...w.deps,
+      ownership: async () => {
+        writeLockfile(PID + 5);
+        return { owned: new Set([PID]), claim: OURS };
+      },
+    };
+    expect(await stopCluster(dataDir, 60_000, deps)).toMatchObject({
+      state: 'refused',
+      code: 'LOCKFILE_CHANGED',
+    });
+    expect(w.asked).toEqual([]);
+  });
+
+  it('unknown: the lockfile cannot be read; its reason, and no stop requested', async () => {
+    mkdirSync(join(dataDir, 'postmaster.pid'));
+    const w = world({});
+    const r = await stopCluster(dataDir, 60_000, w.deps);
+    expect(r).toMatchObject({ state: 'unknown', pid: null, stopRequested: false });
+    expect((r as Extract<StopResult, { state: 'unknown' }>).reason).toMatch(/\(EISDIR\)$/);
+    expect(w.asked).toEqual([]);
+  });
+
+  it('unknown: the ownership cannot be read', async () => {
+    writeLockfile(PID);
+    const w = world({});
+    const r = await stopCluster(dataDir, 60_000, {
+      ...w.deps,
+      ownership: async () => {
+        throw Object.assign(new Error('the process table did not answer'), { code: 'ETIMEDOUT' });
+      },
+    });
+    expect(r).toEqual({
+      state: 'unknown',
+      pid: PID,
+      reason: 'the process table did not answer (ETIMEDOUT)',
+      stopRequested: false,
+    });
+  });
+
+  it('unknown: the state cannot be read AFTER the stop; the stop is said as requested', async () => {
+    writeLockfile(PID);
+    const w = world({ stopEnds: false });
+    let asks = 0;
+    const r = await stopCluster(dataDir, 60_000, {
+      ...w.deps,
+      isRunning: () => {
+        asks += 1;
+        if (asks > 1) throw new Error('EPERM reading the process');
+        return true;
+      },
+    });
+    expect(r).toMatchObject({ state: 'unknown', pid: PID, stopRequested: true });
+  });
+});
+
+describe('the state, added to the error that stopped a start @cap:installer-et-demarrer/moteur', () => {
+  it('the same error object, its text word for word, then one line of state', () => {
+    class MigrationError extends Error {
+      code = 'MIGRATION_FAILED';
+    }
+    const original = new MigrationError('relation "x" does not exist');
+    const results: StopResult[] = [
+      { state: 'stopped', pid: 1 },
+      { state: 'absent', detail: 'no postmaster claims /d' },
+      { state: 'still-running', pid: 1, budgetMs: 60_000 },
+      { state: 'refused', pid: 1, code: 'ROOT', detail: 'pg_ctl refuses to run as root' },
+      { state: 'unknown', pid: null, reason: 'EISDIR', stopRequested: false },
+    ];
+    for (const r of results) {
+      const e = new MigrationError(original.message);
+      const out = withDatabaseState(e, r);
+      expect(out).toBe(e);
+      expect(out).toBeInstanceOf(MigrationError);
+      expect((out as MigrationError).code).toBe('MIGRATION_FAILED');
+      expect(out.message).toBe(`relation "x" does not exist\n  ${describeStopResult(r)}`);
+    }
+  });
+
+  it('each result is said for what it is', () => {
+    expect(describeStopResult({ state: 'stopped', pid: 12 })).toBe(
+      'The database (pid 12) was stopped.',
+    );
+    expect(describeStopResult({ state: 'still-running', pid: 12, budgetMs: 60_000 })).toBe(
+      'The database (pid 12) is still running 60 s after it was asked to stop; `nodal-agents down` stops it.',
+    );
+    expect(
+      describeStopResult({ state: 'unknown', pid: 12, reason: 'EPERM', stopRequested: true }),
+    ).toBe('The state of the database could not be read: EPERM. A stop had been requested.');
+    expect(
+      describeStopResult({
+        state: 'refused',
+        pid: 12,
+        code: 'FOREIGN',
+        detail: 'not this install’s',
+      }),
+    ).toBe('The database (pid 12) was not stopped: not this install’s. Nothing was signalled.');
+  });
+});

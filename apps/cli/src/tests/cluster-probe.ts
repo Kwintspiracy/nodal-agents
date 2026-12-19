@@ -16,12 +16,26 @@
 //     instead of skipping the proof. Elsewhere a failed start is a skip, with
 //     that reason in it (CI Windows today, #1260; a contributor's machine).
 
+import { describeStopResult, type StopResult } from '../lib/postgres.ts';
+
 /** The variable that says a real cluster is required on this machine. */
 export const REAL_POSTGRES_REQUIRED_ENV = 'NODAL_REAL_POSTGRES';
 
-/** The part of a started cluster the probe acts on. */
+/** The part of a started cluster the probe acts on: its one stop, which says what it found. */
 export interface StartedCluster {
-  stop: () => Promise<void>;
+  stop: () => Promise<StopResult>;
+}
+
+/**
+ * Stop a cluster a test started, and throw unless it is gone. The stop never
+ * throws: it says what it found (`stopCluster`), so a caller that dropped its
+ * result would leave a running postmaster unseen.
+ */
+export async function stopTestCluster(handle: StartedCluster): Promise<void> {
+  const result = await handle.stop();
+  if (result.state !== 'stopped' && result.state !== 'absent') {
+    throw new Error(describeStopResult(result));
+  }
 }
 
 /** What the probe acts on, passed in. */
@@ -69,7 +83,7 @@ export async function probeCluster<H extends StartedCluster>(
     const reason = messageOf(err);
     if (started.handle !== null) {
       try {
-        await started.handle.stop();
+        await stopTestCluster(started.handle);
       } catch (stopErr) {
         throw new Error(
           `the probe started a cluster, then failed (${reason}), and could not stop it ` +

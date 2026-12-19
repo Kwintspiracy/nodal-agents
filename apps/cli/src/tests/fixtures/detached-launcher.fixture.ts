@@ -1,36 +1,70 @@
-// detached-launcher.fixture.ts — a stand-in for the tail of `nodal-agents up`.
+// detached-launcher.fixture.ts — a stand-in for `nodal-agents up` around its
+// database, and for the version before #1263.
 //
-// It starts the embedded cluster the way `up` does (`startEmbeddedPostgres`),
-// says READY, waits for the test's GO on stdin, then ends the way `up` ends: `--detach` releases the cluster from
-// the package's stop-at-exit and calls `process.exit(0)`; a foreground launcher
-// just exits. The test runs it as a child process and looks at what is left of
-// the cluster once this process is gone.
+// It starts the embedded cluster, says READY, waits for the test's GO on stdin,
+// then ends the way it is told:
+//   · `exits`: `process.exit(0)` and nothing else, the way `up --detach` ends;
+//   · `stops`: the database's one stop (`pg.stop`, i.e. `stopCluster`), then
+//     `STOPPED state=<result>`, then `process.exit(0)`: a foreground `up` on
+//     Ctrl+C;
+//   · `waits`: waits forever, for the test to kill it: a launcher that is killed;
+//   · `package`: the cluster is created and started by the embedded-postgres
+//     package itself, the way every version before #1263 did (a CHILD of this
+//     process), then waits forever.
+// The test runs it as a child process and looks at what is left of the cluster.
 //
-//   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <detached|foreground>
+//   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <mode>
 
+import { importEmbeddedPostgres } from '../../lib/embedded-postgres-module.ts';
 import { readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
 
-const [dataDir, port, mode] = process.argv.slice(2);
-if (dataDir === undefined || port === undefined || (mode !== 'detached' && mode !== 'foreground')) {
-  console.error('usage: <dataDir> <port> <detached|foreground>');
+// The same in the test file: importing this script would run it.
+const FIXTURE_PASSWORD = 'detached-launcher-password-0123456789';
+const MODES = ['exits', 'stops', 'waits', 'package'] as const;
+type Mode = (typeof MODES)[number];
+
+const [dataDir, port, mode] = process.argv.slice(2) as [string?, string?, Mode?];
+if (dataDir === undefined || port === undefined || mode === undefined || !MODES.includes(mode)) {
+  console.error(`usage: <dataDir> <port> <${MODES.join('|')}>`);
   process.exit(2);
 }
 
-const detached = mode === 'detached';
-const pg = await startEmbeddedPostgres(
-  dataDir,
-  Number(port),
-  'detached-launcher-password-0123456789',
-  `${dataDir}-logs`,
-  { detached },
-);
-console.log(`READY pid=${readPostmasterPid(dataDir)}`);
+const forever = (): Promise<never> => new Promise<never>(() => setInterval(() => {}, 60_000));
+const go = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    process.stdin.once('data', () => resolve());
+    process.stdin.once('end', () => resolve());
+  });
+
+if (mode === 'package') {
+  // The start of every version before #1263, word for word in what it asks the
+  // package: create, then start; the postmaster is this process's child.
+  const EmbeddedPostgres = await importEmbeddedPostgres();
+  const pg = new EmbeddedPostgres({
+    databaseDir: dataDir,
+    user: 'nodalai',
+    password: FIXTURE_PASSWORD,
+    port: Number(port),
+    persistent: true,
+    initdbFlags: ['--encoding=UTF8', '--locale=C'],
+    onLog: () => {},
+    onError: () => {},
+  });
+  await pg.initialise();
+  await pg.start();
+  console.log(`READY pid=${readPostmasterPid(dataDir)}`);
+  await forever();
+}
+
+const pg = await startEmbeddedPostgres(dataDir, Number(port), FIXTURE_PASSWORD, `${dataDir}-logs`);
 // The test holds the postmaster while this launcher, hence the cluster, is
 // surely alive, then says GO (or closes stdin): from then on its cleanup can
 // only reach this postmaster, never a process that later got its pid (#841).
-await new Promise<void>((resolve) => {
-  process.stdin.once('data', () => resolve());
-  process.stdin.once('end', () => resolve());
-});
-if (detached) pg.outliveLauncher();
+console.log(`READY pid=${readPostmasterPid(dataDir)}`);
+if (mode === 'waits') await forever();
+await go();
+if (mode === 'stops') {
+  const result = await pg.stop();
+  console.log(`STOPPED state=${result.state}`);
+}
 process.exit(0);
