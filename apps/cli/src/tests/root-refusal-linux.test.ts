@@ -26,6 +26,8 @@ import { findFreePort } from '../lib/ports.ts';
 import { isPidRunning, livePostmasterPid } from '../lib/postgres.ts';
 
 const PROBE = process.env['NODAL_ROOT_PROBE'] === '1';
+// The `down` case creates a system account (useradd): only in GitHub Actions.
+const IN_CI = process.env['GITHUB_ACTIONS'] === 'true';
 const AS_ROOT =
   process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0;
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
@@ -65,7 +67,9 @@ async function cli(
 ): Promise<{ exitCode: number | undefined; stdout: string; stderr: string }> {
   const r = await execa(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], {
     cwd: cliDir,
-    env: { NODALAI_HOME: home, NODALAI_NO_BROWSER: '1' },
+    // A profile of its own: `up` declares its home in the per-user registry of
+    // installs (`nodal-instances.ts`), which is not this test's to write.
+    env: { NODALAI_HOME: home, NODALAI_NO_BROWSER: '1', HOME: join(home, 'user') },
     extendEnv: true,
     reject: false,
     timeout: 240_000,
@@ -100,63 +104,69 @@ describe.runIf(PROBE && AS_ROOT)(
       expect(existsSync(join(home, 'pg-data'))).toBe(false);
     }, 300_000);
 
-    it('`down` as root on a stack an ordinary account started: nothing signalled, said, non-zero, the database still running', async () => {
-      execFileSync('useradd', ['--create-home', USER], { stdio: 'ignore' });
-      const home = mkdtempSync(join(tmpdir(), 'nodal-root-down-'));
-      homes.push(home);
-      chmodSync(home, 0o777);
-      execFileSync('chown', [`${USER}:${USER}`, home]);
-      const dataDir = join(home, 'pg-data');
-      const port = await findFreePort('postgres', 26400);
+    (IN_CI ? it : it.skip)(
+      IN_CI
+        ? '`down` as root on a stack an ordinary account started: nothing signalled, said, non-zero, the database still running'
+        : "`down` as root on an ordinary account's stack: skipped, it creates a system account and runs only in CI (GITHUB_ACTIONS=true)",
+      async () => {
+        execFileSync('useradd', ['--create-home', USER], { stdio: 'ignore' });
+        const home = mkdtempSync(join(tmpdir(), 'nodal-root-down-'));
+        homes.push(home);
+        chmodSync(home, 0o777);
+        execFileSync('chown', [`${USER}:${USER}`, home]);
+        const dataDir = join(home, 'pg-data');
+        const port = await findFreePort('postgres', 26400);
 
-      // The ordinary account starts its database, the way `up` does, and its
-      // launcher leaves it running (`up --detach`).
-      const launcher = spawn(
-        'runuser',
-        [
-          '-u',
-          USER,
-          '--',
-          process.execPath,
-          '--import',
-          'tsx',
-          fixture,
-          dataDir,
-          String(port),
-          'exits',
-        ],
-        {
-          cwd: cliDir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...process.env, NODALAI_HOME: home },
-        },
-      );
-      let said = '';
-      launcher.stdout.on('data', (b: Buffer) => (said += b.toString()));
-      launcher.stderr.on('data', (b: Buffer) => (said += b.toString()));
-      const exited = new Promise<number | null>((resolve) => launcher.once('exit', resolve));
-      const deadline = Date.now() + 240_000;
-      while (!/READY pid=\d+/.test(said) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 250));
-      }
-      const pid = Number(/READY pid=(\d+)/.exec(said)?.[1]);
-      expect(Number.isInteger(pid), said).toBe(true);
-      launcher.stdin.end('GO\n');
-      expect(await exited).toBe(0);
+        // The ordinary account starts its database, the way `up` does, and its
+        // launcher leaves it running (`up --detach`).
+        const launcher = spawn(
+          'runuser',
+          [
+            '-u',
+            USER,
+            '--',
+            process.execPath,
+            '--import',
+            'tsx',
+            fixture,
+            dataDir,
+            String(port),
+            'exits',
+          ],
+          {
+            cwd: cliDir,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: { ...process.env, NODALAI_HOME: home },
+          },
+        );
+        let said = '';
+        launcher.stdout.on('data', (b: Buffer) => (said += b.toString()));
+        launcher.stderr.on('data', (b: Buffer) => (said += b.toString()));
+        const exited = new Promise<number | null>((resolve) => launcher.once('exit', resolve));
+        const deadline = Date.now() + 240_000;
+        while (!/READY pid=\d+/.test(said) && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        const pid = Number(/READY pid=(\d+)/.exec(said)?.[1]);
+        expect(Number.isInteger(pid), said).toBe(true);
+        launcher.stdin.end('GO\n');
+        expect(await exited).toBe(0);
 
-      const r = await cli(home, 'down');
+        const r = await cli(home, 'down');
 
-      expect(r.exitCode).toBe(1);
-      expect(r.stderr).toContain('PG_CTL_SKIPPED_ROOT');
-      expect(r.stdout).toContain(
-        `postgres (pid ${pid}) was NOT stopped — pg_ctl refuses to run as root.`,
-      );
-      expect(r.stdout).toContain(
-        `postgres (pid ${pid}): pg_ctl refuses to run as root; not signalled`,
-      );
-      expect(r.stderr).not.toContain('PG_CTL_STOP_FAILED');
-      expect(isPidRunning(pid)).toBe(true);
-      expect(livePostmasterPid(dataDir)).toBe(pid);
-    }, 300_000);
+        expect(r.exitCode).toBe(1);
+        expect(r.stderr).toContain('PG_CTL_SKIPPED_ROOT');
+        expect(r.stdout).toContain(
+          `postgres (pid ${pid}) was NOT stopped — pg_ctl refuses to run as root.`,
+        );
+        expect(r.stdout).toContain(
+          `postgres (pid ${pid}): pg_ctl refuses to run as root; not signalled`,
+        );
+        expect(r.stderr).not.toContain('PG_CTL_STOP_FAILED');
+        expect(isPidRunning(pid)).toBe(true);
+        expect(livePostmasterPid(dataDir)).toBe(pid);
+      },
+      300_000,
+    );
   },
 );

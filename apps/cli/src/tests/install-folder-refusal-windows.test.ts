@@ -15,10 +15,16 @@
 // and the real `node`. Only where the binaries are is replaced (the module
 // that reads the package's `binary.js`).
 //
-// It changes this account's `cmd` settings (delayed expansion) for one case and
-// puts them back; it runs only where the job declares it
-// (`NODAL_INSTALL_FOLDER_PROBE=1`, the `windows-install-folder-refusals` job of
-// `ci-windows.yml`), never on a developer machine.
+// The file runs only where the job declares it (`NODAL_INSTALL_FOLDER_PROBE=1`,
+// the `windows-install-folder-refusals` job of `ci-windows.yml`). Everything it
+// creates is its own (copies of the binaries, data directories, the clusters it
+// starts and stops), except ONE thing: the `!NAME!` case turns on delayed
+// expansion in this account's `cmd` settings (HKCU\Software\Microsoft\Command
+// Processor, DelayedExpansion). That case runs only under its own variable
+// (`NODAL_CMD_SETTINGS_PROBE=1`) AND in GitHub Actions (`GITHUB_ACTIONS=true`),
+// and is skipped otherwise, the reason in its title. It puts back the value it
+// found (absent, or its type and data) in a `finally` and reads it again; the
+// job's `always()` step deletes the value whatever happened.
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,6 +59,20 @@ const ON_WINDOWS = process.platform === 'win32';
 const PASSWORD = 'install-folder-refusal-0123456789';
 const VAR = 'NODAL_FOLDER_PROBE_VAR';
 const CMD_KEY = 'HKCU\\Software\\Microsoft\\Command Processor';
+/** The one case that changes an account setting runs only in CI, under its own variable. */
+const CMD_SETTINGS =
+  process.env['NODAL_CMD_SETTINGS_PROBE'] === '1' && process.env['GITHUB_ACTIONS'] === 'true';
+
+/** `DelayedExpansion` of this account's cmd settings as `reg` reads it, or null when absent. */
+async function readDelayedExpansion(): Promise<{ type: string; data: string } | null> {
+  const r = await execa('reg', ['query', CMD_KEY, '/v', 'DelayedExpansion'], { reject: false });
+  const found = /DelayedExpansion\s+(REG_\w+)\s+(.*)$/im.exec(r.stdout);
+  if (found) return { type: found[1]!, data: found[2]!.trim() };
+  if (r.exitCode === 1 && /unable to find/i.test(r.stderr)) return null;
+  throw new Error(
+    `could not read ${CMD_KEY}\\DelayedExpansion (exit ${String(r.exitCode)}): ${r.stderr}`,
+  );
+}
 
 const root = PROBE && ON_WINDOWS ? mkdtempSync(join(tmpdir(), 'nodal-folder-')) : '';
 let n = 0;
@@ -140,44 +160,53 @@ describe.runIf(PROBE && ON_WINDOWS)(
       expect(existsSync(dataDir)).toBe(false);
     }, 300_000);
 
-    it("`!NAME!` with delayed expansion on in this account's cmd settings: refused", async () => {
-      const before = await execa('reg', ['query', CMD_KEY, '/v', 'DelayedExpansion'], {
-        reject: false,
-      });
-      await execa('reg', [
-        'add',
-        CMD_KEY,
-        '/v',
-        'DelayedExpansion',
-        '/t',
-        'REG_DWORD',
-        '/d',
-        '1',
-        '/f',
-      ]);
-      try {
-        const { bin, home } = await installIn(`a!${VAR}!b`);
-        process.env[VAR] = 'x';
-        const { dataDir, result } = await startFrom(home);
-        await expect(result).rejects.toThrow(refusal(bin));
-        expect(existsSync(dataDir)).toBe(false);
-      } finally {
-        const was = /DelayedExpansion\s+REG_DWORD\s+(0x[0-9a-f]+)/i.exec(before.stdout)?.[1];
-        await (was === undefined
-          ? execa('reg', ['delete', CMD_KEY, '/v', 'DelayedExpansion', '/f'], { reject: false })
-          : execa('reg', [
-              'add',
-              CMD_KEY,
-              '/v',
-              'DelayedExpansion',
-              '/t',
-              'REG_DWORD',
-              '/d',
-              String(Number(was)),
-              '/f',
-            ]));
-      }
-    }, 300_000);
+    // The one case that changes something outside its own files and processes:
+    // this account's `cmd` setting `DelayedExpansion`. It runs only under its
+    // own variable AND in GitHub Actions, never on a person's machine, and
+    // puts back the value it found (absent, or its type and data) in a
+    // `finally`; the job's `always()` step is the second net.
+    (CMD_SETTINGS ? it : it.skip)(
+      CMD_SETTINGS
+        ? "`!NAME!` with delayed expansion on in this account's cmd settings: refused"
+        : "`!NAME!` with delayed expansion on: skipped, it changes this account's cmd settings and runs only in CI (NODAL_CMD_SETTINGS_PROBE=1 and GITHUB_ACTIONS=true)",
+      async () => {
+        const before = await readDelayedExpansion();
+        await execa('reg', [
+          'add',
+          CMD_KEY,
+          '/v',
+          'DelayedExpansion',
+          '/t',
+          'REG_DWORD',
+          '/d',
+          '1',
+          '/f',
+        ]);
+        try {
+          const { bin, home } = await installIn(`a!${VAR}!b`);
+          process.env[VAR] = 'x';
+          const { dataDir, result } = await startFrom(home);
+          await expect(result).rejects.toThrow(refusal(bin));
+          expect(existsSync(dataDir)).toBe(false);
+        } finally {
+          await (before === null
+            ? execa('reg', ['delete', CMD_KEY, '/v', 'DelayedExpansion', '/f'])
+            : execa('reg', [
+                'add',
+                CMD_KEY,
+                '/v',
+                'DelayedExpansion',
+                '/t',
+                before.type,
+                '/d',
+                before.type === 'REG_DWORD' ? String(Number(before.data)) : before.data,
+                '/f',
+              ]));
+          expect(await readDelayedExpansion()).toEqual(before);
+        }
+      },
+      300_000,
+    );
 
     for (const name of ['a b', 'a&b', "a'b", 'a(b)', 'a;b,c', 'a^b']) {
       it(`a name the shell leaves as it is (${name}): created, started, stopped`, async () => {

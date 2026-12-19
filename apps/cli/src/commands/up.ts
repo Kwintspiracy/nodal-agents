@@ -89,6 +89,7 @@ import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
 import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
 import { installServerUrl } from '@nodal-agents/shared/own-server';
+import { reportShutdownDatabase, STOP_SIGNALS, stopBudgetFor } from '../lib/stop-signals.ts';
 
 async function killSilent(child: SpawnResult): Promise<void> {
   // Kill the whole process tree — see killProcessTree for the Windows
@@ -901,7 +902,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
    * Tear down whatever is up, in reverse order of start. Idempotent.
    * `stopDeadline` is when the database's stop must be over, counted from the
    * event that asked for the shutdown: the stop gets what REMAINS of it once
-   * the runner and the web are down.
+   * the runner and the web are down (see `stop-signals.ts`).
    */
   const shutdown = async (
     cause = 'signal',
@@ -931,8 +932,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     const stopBudgetMs = Math.max(0, stopDeadline - Date.now());
     const database = await pg.stop(stopBudgetMs);
     // The budget is said with the state: a `still-running` here is the bound
-    // reached, the one line left of it once the launcher is gone.
-    logLauncherEvent('shutdown-database', `state=${database.state} budgetMs=${stopBudgetMs}`);
+    // reached, the one line left of it once the launcher is gone. A database
+    // that may be left running is said on stderr too, with what stops it.
+    reportShutdownDatabase(PG_DATA_DIR, database, stopBudgetMs);
     clearPids();
     const settled = database.state === 'stopped' || database.state === 'absent';
     console.log((settled ? chalk.gray : chalk.yellow)(`  ${describeStopResult(database)}`));
@@ -945,8 +947,12 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     process.exit(0);
   };
 
-  process.on('SIGINT', () => void shutdown('SIGINT'));
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  for (const signal of STOP_SIGNALS[process.platform === 'win32' ? 'win32' : 'posix']) {
+    process.on(signal, () => {
+      const at = Date.now();
+      void shutdown(signal, at + stopBudgetFor(signal, process.platform));
+    });
+  }
 
   const databaseUrl = buildDatabaseUrl(config.ports.postgres, pgPassword);
 
@@ -1380,9 +1386,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   });
 
   // ── 10. Stay up until a child exits ───────────────────────────────────────
-  // SIGINT/SIGTERM are already handled — the handlers were registered back at
-  // step 2b, as soon as Postgres came up, so the whole startup window is
-  // covered and not just this point onwards.
+  // The stop signals (`stop-signals.ts`) are already handled: the handlers
+  // were registered back at step 2b, as soon as Postgres came up, so the whole
+  // startup window is covered and not just this point onwards.
 
   // Keep process alive until a child exits, then shut down
   // WHICH child exited is the question `%TEMP%\nodal-dev.log` could not answer
