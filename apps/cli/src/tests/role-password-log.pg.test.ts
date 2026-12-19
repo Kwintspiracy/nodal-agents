@@ -1,6 +1,6 @@
 // role-password-log.pg.test.ts — the password `up` gives an existing
-// database never reaches the server's log, and a change the server refuses
-// leaves the database on the password it had (#1282).
+// database never reaches the server's log, and a password Nodal cannot answer
+// for is refused before the role is touched (#1282).
 //
 // On a REAL cluster, started by the CLI's own function (`startEmbeddedPostgres`,
 // which runs `ensureRolePassword`), never through `nodal-agents up`: each case
@@ -15,8 +15,9 @@
 //   2. the move succeeds: the new password opens, the shipped one is refused,
 //      pg_authid holds a SCRAM-SHA-256 verifier, and the log has no password;
 //   3. a password the server normalises before it checks it (SASLprep, in
-//      `scram_verify_plain_password`): the change is refused at read-back and
-//      undone, the start fails NOT_SET, and the shipped password still opens.
+//      `scram_verify_plain_password`), outside printable ASCII: refused BEFORE
+//      the role is touched, the start fails NOT_SET, no ALTER ROLE reaches the
+//      log, pg_authid is unchanged, and the shipped password still opens.
 //
 // Skipped only where a real cluster cannot start AND none is required
 // (`embedded-postgres-available.ts`); in the CI (NODAL_REAL_POSTGRES=1) a
@@ -179,7 +180,7 @@ function mintedPassword(): string {
 }
 
 describe.skipIf(SKIP_REASON !== '')(
-  `the install password never reaches the database log, and a refused change is undone${SKIP_REASON} @cap:installer-et-demarrer/moteur`,
+  `the install password never reaches the database log, and a password Nodal cannot answer for is refused before the role is touched${SKIP_REASON} @cap:installer-et-demarrer/moteur`,
   () => {
     it('1. the ALTER ROLE that moves the role fails: the log holds that failed statement, with the verifier, and the password in none of its files', async () => {
       const install = await newInstall('alter-fails');
@@ -239,29 +240,49 @@ describe.skipIf(SKIP_REASON !== '')(
       expect(await startOnce(install, password, async (h) => h.passwordReplaced)).toBe(false);
     }, 300_000);
 
-    it('3. a password the server normalises (SASLprep) before it checks it: refused at read-back, undone, NOT_SET, and the shipped password still opens', async () => {
+    it('3. a password the server normalises (SASLprep), outside printable ASCII: refused BEFORE the role is touched, no ALTER ROLE in the log, pg_authid unchanged, and the shipped password still opens', async () => {
       const install = await newInstall('normalised');
       // e + U+0301 (combining acute): NFKC, in pg_saslprep, composes it.
       const tail = mintedPassword();
       const password = `cafe\u0301-${tail}`;
-      await startOnce(install, LEGACY_PG_PASSWORD, async () => undefined);
+      const READ = "SELECT rolpassword FROM pg_authid WHERE rolname = 'nodalai'";
+      const storedBefore = await startOnce(
+        install,
+        LEGACY_PG_PASSWORD,
+        async () =>
+          (
+            (await asRole(install.port, LEGACY_PG_PASSWORD, READ)) as Array<{ rolpassword: string }>
+          )[0]?.rolpassword,
+      );
+      expect(storedBefore).toMatch(/^SCRAM-SHA-256\$/);
 
       const err = await failedStart(install, password);
       expect(err.code).toBe('EMBEDDED_POSTGRES_PASSWORD_NOT_SET');
-      expect(err.message).toContain('SQLSTATE 28P01');
-      expect(err.message).toContain('put back on the password it had');
-      expect(err.message).not.toContain(password);
+      expect(err.message).toContain('outside printable ASCII');
+      expect(err.message).toContain('nothing was changed');
+      expect(err.message).not.toContain(tail);
 
-      // The database is as the start found it: the shipped password opens,
-      // the refused one does not.
+      // Nothing reached the role: no ALTER ROLE was sent, so none is in the log.
+      expect(filesHolding(install.logDir, 'ALTER ROLE')).toEqual([]);
+      // Searched by its ASCII part: the log's encoding is the server's.
+      expect(filesHolding(install.logDir, tail)).toEqual([]);
+
+      // The database is as the start found it: the same stored form, the
+      // shipped password opens, the refused one does not.
       const seen = await startOnce(install, LEGACY_PG_PASSWORD, async (handle) => ({
         passwordReplaced: handle.passwordReplaced,
         withShipped: await login(install.port, LEGACY_PG_PASSWORD),
         withRefused: await login(install.port, password),
+        stored: (
+          (await asRole(install.port, LEGACY_PG_PASSWORD, READ)) as Array<{ rolpassword: string }>
+        )[0]?.rolpassword,
       }));
-      expect(seen).toEqual({ passwordReplaced: false, withShipped: 'in', withRefused: '28P01' });
-      // Searched by its ASCII part: the log's encoding is the server's.
-      expect(filesHolding(install.logDir, tail)).toEqual([]);
+      expect(seen).toEqual({
+        passwordReplaced: false,
+        withShipped: 'in',
+        withRefused: '28P01',
+        stored: storedBefore,
+      });
     }, 300_000);
   },
 );

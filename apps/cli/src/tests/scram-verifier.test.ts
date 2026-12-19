@@ -10,7 +10,11 @@
 
 import { describe, expect, it } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
-import { isStoredPasswordForm, scramSha256Verifier } from '../lib/scram-verifier.ts';
+import {
+  isPrintableAscii,
+  isScramSha256Verifier,
+  scramSha256Verifier,
+} from '../lib/scram-verifier.ts';
 
 // RFC 7677 section 3, user 'user', password 'pencil'.
 const RFC_SALT = 'W22ZaJ0SNY7soEsUEjb6gQ==';
@@ -42,7 +46,7 @@ function parts(verifier: string): {
 
 describe('scramSha256Verifier @cap:installer-et-demarrer/moteur', () => {
   it("RFC 7677's exchange: the verifier's ServerKey signs it as the RFC's server did, and its StoredKey checks the RFC's client proof", () => {
-    const v = parts(scramSha256Verifier('pencil', Buffer.from(RFC_SALT, 'base64'), 4096));
+    const v = parts(scramSha256Verifier('pencil', Buffer.from(RFC_SALT, 'base64')));
     expect({ iterations: v.iterations, salt: v.salt }).toEqual({
       iterations: 4096,
       salt: RFC_SALT,
@@ -60,7 +64,7 @@ describe('scramSha256Verifier @cap:installer-et-demarrer/moteur', () => {
   });
 
   it("a password other than the RFC's gives keys that do not check the RFC's exchange", () => {
-    const v = parts(scramSha256Verifier('pencil2', Buffer.from(RFC_SALT, 'base64'), 4096));
+    const v = parts(scramSha256Verifier('pencil2', Buffer.from(RFC_SALT, 'base64')));
     expect(createHmac('sha256', v.serverKey).update(AUTH_MESSAGE).digest('base64')).not.toBe(
       RFC_SERVER_SIGNATURE,
     );
@@ -81,26 +85,66 @@ describe('scramSha256Verifier @cap:installer-et-demarrer/moteur', () => {
       expect(pa.serverKey).toHaveLength(32);
       expect(a).not.toBe(b);
       expect(a).not.toContain(password);
-      expect(isStoredPasswordForm(a)).toBe(true);
+      expect(isScramSha256Verifier(a)).toBe(true);
     }
   });
 });
 
-describe('isStoredPasswordForm @cap:installer-et-demarrer/moteur', () => {
-  it('accepts the two forms PostgreSQL stores as they are, and nothing else', () => {
-    expect(isStoredPasswordForm(scramSha256Verifier('x'))).toBe(true);
-    expect(isStoredPasswordForm(`md5${'0123456789abcdef'.repeat(2)}`)).toBe(true);
-    for (const other of [
-      '',
-      'pencil',
-      'SCRAM-SHA-256$4096:salt',
-      `md5${'0'.repeat(31)}`,
-      `SCRAM-SHA-256$4096:${RFC_SALT}$a:b'; DROP ROLE nodalai; --`,
-      null,
-      undefined,
-      42,
+describe('isScramSha256Verifier @cap:installer-et-demarrer/moteur', () => {
+  const SALT = Buffer.alloc(16, 1).toString('base64');
+  const KEY = Buffer.alloc(32, 2).toString('base64');
+
+  it('accepts exactly what scramSha256Verifier produces, and nothing else', () => {
+    expect(isScramSha256Verifier(scramSha256Verifier('x'))).toBe(true);
+    expect(isScramSha256Verifier(`SCRAM-SHA-256$4096:${SALT}$${KEY}:${KEY}`)).toBe(true);
+    for (const [label, other] of [
+      ['empty', ''],
+      ['a password', 'pencil'],
+      ['an MD5 form', `md5${'0123456789abcdef'.repeat(2)}`],
+      ['the shape PostgreSQL would not parse', 'SCRAM-SHA-256$1:A$A:A'],
+      ['another iteration count', `SCRAM-SHA-256$4097:${SALT}$${KEY}:${KEY}`],
+      [
+        'a 15-byte salt',
+        `SCRAM-SHA-256$4096:${Buffer.alloc(15, 1).toString('base64')}$${KEY}:${KEY}`,
+      ],
+      [
+        'a 31-byte key',
+        `SCRAM-SHA-256$4096:${SALT}$${Buffer.alloc(31, 2).toString('base64')}:${KEY}`,
+      ],
+      ['non-canonical base64', `SCRAM-SHA-256$4096:${SALT.slice(0, 21)}B==$${KEY}:${KEY}`],
+      ['a quote after it', `SCRAM-SHA-256$4096:${SALT}$${KEY}:${KEY}'; DROP ROLE nodalai; --`],
+      ['null', null],
+      ['a number', 42],
+    ] as const) {
+      expect(isScramSha256Verifier(other), label).toBe(false);
+    }
+  });
+
+  it('a salt of another length is refused, never used', () => {
+    expect(() => scramSha256Verifier('x', Buffer.alloc(15))).toThrow(/^SCRAM_SALT_LENGTH: /);
+  });
+});
+
+describe('isPrintableAscii @cap:installer-et-demarrer/moteur', () => {
+  it('printable ASCII only: U+0020 to U+007E', () => {
+    for (const ok of [
+      'K7c-u2bO6s_hY0q1Wm3xZp9TnLd4eRfA',
+      "it's a ~hand-edited~ password!",
+      ' ',
+      '\\$"',
     ]) {
-      expect(isStoredPasswordForm(other), String(other)).toBe(false);
+      expect(isPrintableAscii(ok), ok).toBe(true);
+    }
+    for (const no of [
+      'pässwörd',
+      'cafe\u0301',
+      '密码',
+      'tab\there',
+      'nul\u0000',
+      'del\u007f',
+      'nbsp\u00a0',
+    ]) {
+      expect(isPrintableAscii(no), JSON.stringify(no)).toBe(false);
     }
   });
 });
