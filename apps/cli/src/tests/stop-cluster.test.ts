@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  databaseStateOf,
   describeStopResult,
   startedIdentity,
   startFailureHint,
@@ -49,18 +50,18 @@ const outcome = (o: Partial<LaunchOutcome>): LaunchOutcome => ({
 
 /**
  * A world with one postmaster, PID, alive until `pg_ctl stop` ends it (or
- * not). What `pg_ctl stop` was asked is recorded, with the timeout and bound.
+ * not). Each `pg_ctl stop` asked is recorded with its data directory.
  */
 function world(opts: {
   claim?: ClaimVerdict;
   owned?: number[];
   root?: boolean;
-  stop?: (asked: { timeoutS: number; boundMs: number }) => Promise<LaunchOutcome>;
+  stop?: () => Promise<LaunchOutcome>;
   /** Whether pg_ctl's run ends the postmaster. */
   stopEnds?: boolean;
-}): { deps: StopDeps; asked: { timeoutS: number; boundMs: number }[]; alive: Set<number> } {
+}): { deps: StopDeps; asked: string[]; alive: Set<number> } {
   const alive = new Set([PID]);
-  const asked: { timeoutS: number; boundMs: number }[] = [];
+  const asked: string[] = [];
   return {
     alive,
     asked,
@@ -68,9 +69,9 @@ function world(opts: {
       ownership: async () => ({ owned: new Set(opts.owned ?? [PID]), claim: opts.claim ?? OURS }),
       isRunning: (pid) => alive.has(pid),
       isRoot: () => opts.root ?? false,
-      runStop: async (_dir, timeoutS, boundMs) => {
-        asked.push({ timeoutS, boundMs });
-        const r = opts.stop ? await opts.stop({ timeoutS, boundMs }) : outcome({});
+      runStop: async (dir) => {
+        asked.push(dir);
+        const r = opts.stop ? await opts.stop() : outcome({});
         if (opts.stopEnds ?? true) alive.delete(PID);
         return r;
       },
@@ -108,15 +109,17 @@ describe('stopCluster @cap:installer-et-demarrer/moteur', () => {
     expect(w.asked).toHaveLength(1);
   });
 
-  it('pg_ctl gets a timeout STRICTLY above what remains of the budget, and the bound is what remains', async () => {
+  it('the request goes out whatever the budget, zero included; the budget bounds only the wait', async () => {
     writeLockfile(PID);
-    for (const budget of [60_000, 4_321, 999]) {
-      const w = world({});
-      await stopCluster(dataDir, budget, w.deps);
-      const [{ timeoutS, boundMs }] = w.asked as [{ timeoutS: number; boundMs: number }];
-      expect(boundMs).toBeLessThanOrEqual(budget);
-      expect(timeoutS * 1000).toBeGreaterThan(boundMs);
-      expect(timeoutS * 1000).toBeLessThanOrEqual(boundMs + 1000);
+    for (const budget of [300, 0]) {
+      const w = world({ stopEnds: false });
+      const began = Date.now();
+      const r = await stopCluster(dataDir, budget, w.deps);
+      expect({ asked: w.asked, r }).toEqual({
+        asked: [dataDir],
+        r: { state: 'still-running', pid: PID, budgetMs: budget },
+      });
+      expect(Date.now() - began).toBeLessThan(budget + 2_000);
     }
   });
 
@@ -407,7 +410,11 @@ describe('the state, added to the error that stopped a start @cap:installer-et-d
       expect(out).toBeInstanceOf(MigrationError);
       expect((out as MigrationError).code).toBe('MIGRATION_FAILED');
       expect(out.message).toBe(`relation "x" does not exist\n  ${describeStopResult(r)}`);
+      // The state travels with the error, for a caller that has to act on it.
+      expect(databaseStateOf(out)).toEqual(r);
     }
+    expect(databaseStateOf(new Error('before any launch'))).toBeNull();
+    expect(databaseStateOf('not an error')).toBeNull();
   });
 
   it('each result is said for what it is', () => {

@@ -28,6 +28,7 @@ import {
   initCluster,
   launch,
   launchOptions,
+  PG_CTL_STOP_REQUEST_BOUND_MS,
   READ_BOUND_BYTES,
   runPgCtlStop,
   START_FAILURE_TEXT_MAX_BYTES,
@@ -158,7 +159,7 @@ describe('every launch of a Postgres program @cap:installer-et-demarrer/moteur',
         env,
         spawner: fake.spawner,
       });
-      await runPgCtlStop(bins, env, 61, 60_000, fake.spawner);
+      await runPgCtlStop(bins, env, fake.spawner);
       expect(fake.calls).toHaveLength(3);
       for (const call of fake.calls) expectContained(call, system === 'win32' ? 'win32' : 'posix');
     }
@@ -210,6 +211,56 @@ describe("launch: to the exit, or to Nodal's bound @cap:installer-et-demarrer/mo
     expect(r.boundReached).toBe(true);
     expect(r.exitCode).toBeNull();
     expect(fake.children[0]!.killedByHandle).toBe(true);
+  });
+
+  it("on the caller's request, ends the program through ITS handle, before the bound", async () => {
+    const fake = fakeSpawner(() => {
+      /* never exits by itself */
+    });
+    const request = new AbortController();
+    const outcome = launch(
+      {
+        file: 'x',
+        args: [],
+        cwd: root,
+        env: {},
+        output: { kind: 'pipes' },
+        boundMs: 60_000,
+        end: request.signal,
+      },
+      fake.spawner,
+    );
+    await new Promise((r) => setImmediate(r));
+    expect(fake.children[0]!.killedByHandle).toBe(false);
+    request.abort();
+    const r = await outcome;
+    expect({ killed: fake.children[0]!.killedByHandle, exitCode: r.exitCode }).toEqual({
+      killed: true,
+      exitCode: null,
+    });
+    expect(r.boundReached).toBe(false);
+  });
+
+  it('a request made before the launch ends the program at once', async () => {
+    const fake = fakeSpawner(() => {
+      /* never exits by itself */
+    });
+    const r = await launch(
+      {
+        file: 'x',
+        args: [],
+        cwd: root,
+        env: {},
+        output: { kind: 'pipes' },
+        boundMs: 60_000,
+        end: AbortSignal.abort(),
+      },
+      fake.spawner,
+    );
+    expect({ killed: fake.children[0]!.killedByHandle, exitCode: r.exitCode }).toEqual({
+      killed: true,
+      exitCode: null,
+    });
   });
 
   it('a program that cannot be started is a startError, never a throw', async () => {
@@ -275,6 +326,31 @@ describe('pg_ctl start, in the form of each system @cap:installer-et-demarrer/mo
       expect(arg).not.toBe('-D');
     }
     expect(outputIsStartLog).toBe(true);
+  });
+
+  it('when its end signal fires, pg_ctl is ended through its handle and the start says it was stopped, on both systems', async () => {
+    for (const system of ['linux', 'win32'] as const) {
+      asPlatform(system);
+      const dataDir = join(root, `pg-data-${system}`);
+      const logDir = join(root, `logs-end-${system}`);
+      mkdirSync(logDir, { recursive: true });
+      const end = new AbortController();
+      const fake = fakeSpawner(() => end.abort());
+      await expect(
+        startCluster({
+          bins,
+          dataDir,
+          port: 25432,
+          logDirectory: logDir,
+          env: { PGDATA: dataDir },
+          end: end.signal,
+          spawner: fake.spawner,
+        }),
+      ).rejects.toThrow(
+        /^EMBEDDED_POSTGRES_START_STOPPED: a stop was asked while the database was starting; pg_ctl was ended at the stop's deadline$/,
+      );
+      expect(fake.children[0]!.killedByHandle).toBe(true);
+    }
   });
 
   it('Windows: cwd is the log folder, `-l postgres.log` constant and relative, no -D, no -p, pipes', async () => {
@@ -389,6 +465,30 @@ describe('initdb @cap:installer-et-demarrer/moteur', () => {
     expect(existsSync(pwfileSeen!.path)).toBe(false);
   });
 
+  it('a stop asked while initdb runs ends initdb through its handle, says so, and leaves no password file', async () => {
+    let pwfile = '';
+    const request = new AbortController();
+    const fake = fakeSpawner((_child, call) => {
+      pwfile = call.args.find((a) => a.startsWith('--pwfile='))!.slice('--pwfile='.length);
+      request.abort();
+    });
+    await expect(
+      initCluster({
+        bins,
+        dataDir: join(root, 's'),
+        user: 'u',
+        password: 'p',
+        env: {},
+        end: request.signal,
+        spawner: fake.spawner,
+      }),
+    ).rejects.toThrow(
+      /^EMBEDDED_POSTGRES_START_STOPPED: a stop was asked while the database was being created; initdb was ended$/,
+    );
+    expect(fake.children[0]!.killedByHandle).toBe(true);
+    expect(existsSync(pwfile)).toBe(false);
+  });
+
   it('a failed initdb says its code and its own words, and leaves no password file', async () => {
     let pwfile = '';
     const fake = fakeSpawner((child, call) => {
@@ -412,10 +512,25 @@ describe('initdb @cap:installer-et-demarrer/moteur', () => {
 });
 
 describe('pg_ctl stop @cap:installer-et-demarrer/moteur', () => {
-  it('fast mode, waits, with the timeout it is given, the cluster as PGDATA', async () => {
+  it('fast mode, the request only (-W), the cluster as PGDATA', async () => {
     const fake = fakeSpawner(exits(0));
-    await runPgCtlStop(bins, { PGDATA: '/d' }, 61, 60_000, fake.spawner);
-    expect(fake.calls[0]!.args).toEqual(['stop', '-m', 'fast', '-w', '-t', '61']);
+    await runPgCtlStop(bins, { PGDATA: '/d' }, fake.spawner);
+    expect(fake.calls[0]!.args).toEqual(['stop', '-m', 'fast', '-W']);
     expect((fake.calls[0]!.options.env as NodeJS.ProcessEnv)['PGDATA']).toBe('/d');
+  });
+
+  it('under its own bound, which no caller budget shortens', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const fake = fakeSpawner(() => {
+      /* never exits by itself */
+    });
+    const outcome = runPgCtlStop(bins, { PGDATA: '/d' }, fake.spawner);
+    await new Promise((r) => setImmediate(r));
+    await vi.advanceTimersByTimeAsync(PG_CTL_STOP_REQUEST_BOUND_MS - 1);
+    expect(fake.children[0]!.killedByHandle).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fake.children[0]!.killedByHandle).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await outcome).boundReached).toBe(true);
   });
 });
