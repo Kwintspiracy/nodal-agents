@@ -11,9 +11,11 @@
 // The command is started as given, without a shell: no quoting, no expansion,
 // and on Windows a `.cmd` (pnpm, npx) is not found; name `node` and a script.
 //
-// The file always describes THIS launch, never an earlier one on the same
-// path: it is written before the command starts, then replaced when the
-// command ends. What it holds, one line:
+// Once the launcher has written the file, it describes THIS launch, never an
+// earlier one on the same path: it is written before the command starts, then
+// replaced when the command ends. Until then, what an earlier launch left
+// there is still there (see "An earlier file", below). What it holds, one
+// line:
 //   started             the command was started and has not ended; still
 //                       there afterwards, it was cut (the launcher was killed
 //                       or timed out) before it could say how it ended
@@ -22,20 +24,29 @@
 //   error <message>     it could not be started
 // Only `0` is green for the reader. The launcher exits with the command's
 // code, or 1 when there is none. A file that cannot be written fails loud
-// BEFORE the command starts: exit 1, and the command never runs.
+// BEFORE the command starts: exit 1, the command never runs, and a file an
+// earlier launch left on that path keeps what it said.
+//
+// An earlier file. Two ways leave the file of an earlier launch in place, a
+// `0` included: a stop received before the launcher's first lines (below),
+// and a file that exists but cannot be written (measured on Windows: a
+// read-only file gives EPERM, a file another program holds open without
+// sharing it for writing gives EBUSY). The launcher cannot warn anyone in
+// either case: the job it exists for cannot read its exit code, and goes on
+// to the check. The caller answers both: it gives the launcher a path nobody
+// has written, or removes the file before the launch and stops if it cannot.
 //
 // A stop asked of the launcher is its command's to answer. The launcher
 // listens for SIGINT, SIGTERM and SIGHUP from its first lines, before the file
-// is written and the command started. From then on a stop never ends it
-// before its command: it waits for the command's end, writes how it ended
-// (`signal SIGTERM`, or the code it chose to exit with) and exits with its
-// code. It adds no delay of its own: a command that ignores the stop keeps the
+// is written and the command started. From then on a stop that reaches it as
+// a signal (which ones, by system, below) never ends it before its command:
+// it waits for the command's end, writes how it ended (`signal SIGTERM`, or
+// the code it chose to exit with) and exits with its code. It adds no delay of its own: a command that ignores the stop keeps the
 // launcher waiting as long as it runs, and ending it is up to whoever asked
 // for the stop, by asking again or by SIGKILL (below). A stop received before
 // those first lines ends the launcher by Node's default action, before
-// anything: the command never runs and the file is not touched, so a file
-// left by an earlier launch on the same path is still there; a caller that
-// reuses a path removes the file before the launch.
+// anything: the command never runs and the file is not touched ("An earlier
+// file", above).
 //
 // What reaches the launcher, and what it does with it, differs by system:
 //   · POSIX: the three signals, whatever sends them (a terminal, `kill`, a
@@ -55,12 +66,15 @@
 //     which the file says; a second stop reaches both.
 //     (Read in Node's documentation; not measured: it needs a console.)
 //   · Windows, from another process: `subprocess.kill()` and `process.kill()`
-//     are not signals there. The documentation says the signal argument is
-//     ignored and the process is killed forcefully and abruptly (similar to
-//     SIGKILL); for SIGINT, SIGTERM and SIGKILL it says "unconditional
-//     termination". No handler runs: the launcher is cut like by SIGKILL,
-//     below. Measured on the Windows runner for the names the tests send
-//     (scripts/tests/expect-tests-ran.test.mjs).
+//     are not signals there. Node 24's documentation of `subprocess.kill()`
+//     says: "'SIGKILL', 'SIGTERM', 'SIGINT' and 'SIGQUIT' terminate the
+//     process forcefully and abruptly (similar to 'SIGKILL'); any other signal
+//     whose name is known on Windows (such as 'SIGHUP') does the same." No
+//     handler runs: the launcher is cut like by SIGKILL, below. Measured with
+//     Node 26 and on the Windows runner (Node 24), for the three names it
+//     listens for: each `kill()` returns true and ends it;
+//     the end is reported as SIGINT and SIGTERM by their names, and as SIGKILL
+//     for SIGHUP (scripts/tests/expect-tests-ran.test.mjs).
 // What cannot be handled at all: SIGKILL, which no process can catch. A
 // launcher killed that way leaves `started` in the file, which the reader
 // takes as red; on POSIX its command is not stopped and runs on, orphaned,

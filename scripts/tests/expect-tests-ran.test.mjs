@@ -644,7 +644,7 @@ describe('run-recording-exit + expect-tests-ran, on a real vitest run', () => {
   });
 });
 
-describe('run-recording-exit: what it writes, and that it describes this launch', () => {
+describe('run-recording-exit: what it writes, and that once written it describes this launch', () => {
   const script = fileURLToPath(new URL('../expect-tests-ran.mjs', import.meta.url));
   const launcher = fileURLToPath(new URL('../run-recording-exit.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'run-recording-exit-'));
@@ -674,7 +674,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     });
   });
 
-  // The file describes THIS launch. The command writes its pid, waits until
+  // Once written, the file describes THIS launch. The command writes its pid, waits until
   // its stdin ends, then leaves an end mark. The test holds the other end of
   // that stdin. The command is over when the end mark is there or the process
   // the case holds has ended, whichever comes first: never concluded from a
@@ -1049,9 +1049,11 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
   );
 
   // Windows only: there a stop sent by another process is not a signal. Node
-  // documents `kill()` as killing forcefully, the signal name ignored; the
-  // launcher's handlers never run. Each name the launcher listens for is sent,
-  // and what the runner answered is printed.
+  // 24 documents `subprocess.kill()` there as: "'SIGKILL', 'SIGTERM', 'SIGINT'
+  // and 'SIGQUIT' terminate the process forcefully and abruptly (similar to
+  // 'SIGKILL'); any other signal whose name is known on Windows (such as
+  // 'SIGHUP') does the same." The launcher's handlers never run. Each name the
+  // launcher listens for is sent, and what the runner answered is printed.
   describe.runIf(process.platform === 'win32')(
     'a stop sent to the launcher by another process ends it at once, like SIGKILL (Windows: skipped on POSIX, where it is a signal, above)',
     () => {
