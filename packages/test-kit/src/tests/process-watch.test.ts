@@ -272,3 +272,41 @@ describe('watchRegistry.of: the watch a case holds on a pid, never a reading of 
     expect(() => watches.of(pid)).toThrow(`watchRegistry: pid ${String(pid)} is not held`);
   });
 });
+
+// #1322 : des tests simulent un autre système en remplaçant `process.platform`.
+// La veille regarde le VRAI : sous Linux, une veille qui se croyait sous
+// Windows chargeait kernel32 et levait ; sous Windows, une veille qui se
+// croyait sous Unix ne tenait rien, et le numéro d'un mort redevenait libre.
+describe('watchProcess reads the system it runs on, whatever process.platform says (#1322)', () => {
+  const real = process.platform;
+  const simulated = real === 'win32' ? 'linux' : 'win32';
+
+  it(`process.platform replaced by ${simulated}: the watch holds and reads the process as on ${real}`, async () => {
+    const held = await sleeperChild();
+    const witness = await sleeperChild();
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: simulated, configurable: true });
+    let watch: Awaited<ReturnType<typeof watchProcess>> | undefined;
+    try {
+      watch = await watchProcess(held.pid);
+      expect(watch.alive()).toBe(true);
+      expect(watch.kill('SIGKILL')).toBe(true);
+      expect(await untilDead(() => watch!.alive())).toBe(true);
+      // The measure below reads the system itself: the simulation ends here.
+      Object.defineProperty(process, 'platform', original);
+      if (real === 'win32') {
+        // Held as on Windows: once the unheld witness's number is free, the
+        // held one, dead at the same moment, still is reserved.
+        witness.child.kill('SIGKILL');
+        await Promise.all([held.exited, witness.exited]);
+        expect(await untilFalse(() => pidIsReserved(witness.pid))).toBe(true);
+        expect(await staysTrue(() => pidIsReserved(held.pid))).toBe(true);
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+      watch?.release();
+      held.child.kill('SIGKILL');
+      witness.child.kill('SIGKILL');
+    }
+  });
+});
