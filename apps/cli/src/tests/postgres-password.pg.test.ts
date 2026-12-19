@@ -196,8 +196,12 @@ async function newInstall(name: string): Promise<Install> {
  * a process SAID about the port: a refusal of a port that is free once our own
  * processes are gone is a defect of the product, not a collision.
  */
-async function heldByStranger(dataDir: string, port: number): Promise<boolean> {
-  return livePostmasterPid(dataDir) === null && !(await isPortBindable(port));
+async function heldByStranger(
+  dataDir: string,
+  service: keyof Ports,
+  port: number,
+): Promise<boolean> {
+  return livePostmasterPid(dataDir) === null && !(await isPortBindable(service, port));
 }
 
 /**
@@ -215,7 +219,7 @@ async function startOnFreePort<T>(
     try {
       return { value: await start(port), port };
     } catch (err) {
-      if (!(await heldByStranger(dataDir, port)) || attempt >= 3) throw err;
+      if (!(await heldByStranger(dataDir, 'postgres', port)) || attempt >= 3) throw err;
       const next = await freePort();
       console.warn(
         `[tests] ${label}: port ${port} was taken by another process when the cluster ` +
@@ -401,13 +405,20 @@ async function takenPort(install: Install, runs: readonly UpRun[]): Promise<keyo
   if (runs.some((r) => r.reached)) return null;
   for (const run of runs) {
     if (!run.output.includes('Port conflict with a process that is not ours')) continue;
-    for (const m of run.output.matchAll(/:(\d+) is held by pid \d+/g)) {
+    // The refusal's own lines, named with the pid where the system gives one
+    // and saying it does not elsewhere (`portConflictRefusal`).
+    const refusal = run.output.slice(
+      run.output.indexOf('Port conflict with a process that is not ours'),
+    );
+    for (const m of refusal.matchAll(
+      /:(\d+) is held by (?:pid \d+|a program Nodal-Agents did not start)/g,
+    )) {
       const port = Number(m[1]);
       const name = (Object.keys(install.ports) as (keyof Ports)[]).find(
         (k) => install.ports[k] === port,
       );
       if (name === undefined) continue;
-      if (await heldByStranger(install.dataDir, port)) return name;
+      if (await heldByStranger(install.dataDir, name, port)) return name;
       throw new Error(
         `\`up\` refused port ${port} (${name}) as held by another process, but nothing ` +
           "holds it once this test's own processes are stopped: not retried.\n" +

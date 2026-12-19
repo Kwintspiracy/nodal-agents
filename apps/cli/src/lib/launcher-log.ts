@@ -32,6 +32,8 @@ export type LauncherEvent =
   | 'child-exited'
   | 'shutdown'
   | 'refused-kill'
+  // This machine has no IPv6 loopback, so nobody can listen on ::1 (lib/loopback.ts).
+  | 'loopback'
   // The page renderer's start-time install (#1082): installed, ready, off, failed, busy.
   | 'page-renderer';
 

@@ -324,6 +324,10 @@ jobs:
         env:
           NODAL_VITEST_REPORT_DIR: ${{ runner.temp }}/vitest-reports
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
+          # The Linux runner starts a real embedded cluster: here a failed
+          # start is an error, never a skip (apps/cli/src/tests/cluster-probe.ts).
+          # CI Windows does not set it (#1260).
+          NODAL_REAL_POSTGRES: '1'
         run: ${{ matrix.run }}
 
       - name: Upload test reports
@@ -464,10 +468,11 @@ jobs:
     # The job bound is the SUM of its steps' bounds, so no step can be cut by
     # the job before its own bound (review of PR #516): ~2 setup, 10 install,
     # 2 Playwright version, 15 Playwright install, 8 web build (#748), 10 boot,
-    # 10 journeys, ~2 uploads = 59. Measured before
-    # #852: install 0.1 min, Playwright 0.4, boot 0.5, journeys 2.0. A JOB
-    # timeout kills everything; a step timeout still runs `if: failure()`.
-    timeout-minutes: 60
+    # 10 journeys, 3 both loopbacks of the running stack, 10 real dashboard
+    # first answer, ~2 uploads = 72. Measured before #852: install 0.1 min,
+    # Playwright 0.4, boot 0.5, journeys 2.0. A JOB timeout kills everything;
+    # a step timeout still runs `if: failure()`.
+    timeout-minutes: 73
     steps:
       - uses: actions/checkout@v5
 
@@ -525,6 +530,7 @@ jobs:
             turbo-${{ runner.os }}-build-
 
       - name: Build the web app
+        id: web-build
         timeout-minutes: 8
         run: pnpm turbo run build --filter=@nodal-agents/web
 
@@ -542,6 +548,7 @@ jobs:
       # The script's own cap is 8 min, a net under the CLI's 300 s health
       # budget; 10 here leaves it time to print before the step is cut.
       - name: Boot the stack
+        id: boot
         timeout-minutes: 10
         run: node scripts/boot-stack.mjs --log "$RUNNER_TEMP/stack.log"
 
@@ -572,6 +579,31 @@ jobs:
           tests/e2e/memory-kept.spec.ts
           tests/e2e/activity-runs.spec.ts
           tests/e2e/edrow-narrow.spec.ts
+
+      # The stack `up` started, still running after the journeys: each server
+      # with a twin (web, runner) answers its health route alike by 127.0.0.1
+      # and by [::1] of its port (#1258). Whenever the stack booted, so that a
+      # failed journey does not hide it.
+      - name: The running stack answers alike on both loopback addresses
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          NODAL_RUNNING_STACK: '1'
+        run: pnpm --filter nodal-agents exec vitest run src/tests/stack-both-loopbacks.real.test.ts --reporter=verbose
+
+      # The REAL dashboard, built above, launched three ways (`next start`, the
+      # package's standalone `server.js`, `next dev`) on ports the system
+      # gives: it answers no request before it holds both loopback addresses
+      # of its port, exits LOOPBACK_TWIN_IN_USE with another program on [::1],
+      # and listens on no other address (#1258). After the journeys, so that
+      # `next dev` cannot touch the build the stack serves; whenever the build
+      # succeeded, so that a failed journey does not hide it.
+      - name: The real dashboard answers only once it holds both loopback addresses
+        if: ${{ !cancelled() && steps.web-build.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          NODAL_REAL_WEB_BUILD: '1'
+        run: pnpm --filter @nodal-agents/web exec vitest run src/tests/loopback-twin-first-answer.real.test.ts --reporter=verbose
 
       - name: Upload the report on failure
         if: failure()
