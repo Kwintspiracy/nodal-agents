@@ -55,6 +55,23 @@ describe('dependency-cruiser exclude: build output is not source', () => {
       ['apps/web/.next/server/app/page.js', 'next output'],
       ['apps/web/.next-studio/server/app/page.js', 'next output of the bench studio'],
       ['apps/docs/out/index.html', 'static export of the docs site'],
+      // Next `output: 'standalone'` (le pack l'utilise) copie un node_modules
+      // DANS la sortie de build : c'est encore de la sortie de build.
+      [
+        'apps/web/.next/standalone/node_modules/x/dist/index.js',
+        'a node_modules copied inside next standalone output',
+      ],
+      [
+        'apps/web/.next/standalone/node_modules/.pnpm/y@1.0.0/node_modules/y/index.js',
+        'a pnpm store copied inside next standalone output',
+      ],
+      // LIMITE assumée : un dossier de SOURCE qui porterait un de ces noms est
+      // jeté lui aussi. Ce n'est pas le motif qui l'en empêche, c'est le test
+      // « aucun fichier suivi par git n'est caché », plus bas.
+      ['apps/cli/src/dist/index.ts', 'a SOURCE folder named dist (the limit, guarded below)'],
+      // Une importation de next-env.d.ts avant tout build : non résolue, elle
+      // garde pour nom le chemin écrit depuis la racine de l'app.
+      ['./.next/dev/types/routes.d.ts', 'what next-env.d.ts imports, before a build'],
     ];
     for (const [chemin, pourquoi] of exclus) {
       it(`drops ${chemin} (${pourquoi})`, () => {
@@ -96,12 +113,7 @@ describe('dependency-cruiser exclude: build output is not source', () => {
       ['packages/shared/src/workout/index.ts', 'a folder whose name ends with out'],
       ['packages/shared/src/dist.ts', 'a file named dist, not a folder'],
       ['apps/web/src/next/page.tsx', 'a folder named next, not .next'],
-      // Un dossier de source qui porte un nom de sortie de build, plus bas
-      // que la racine d'un paquet : il reste jugé.
-      ['apps/cli/src/dist/index.ts', 'a source folder named dist inside src'],
-      ['packages/shared/src/out/index.ts', 'a source folder named out inside src'],
-      ['packages/adapters/mcp/src/dist/x.ts', 'a source folder named dist in a nested package'],
-      ['apps/web/src/.next/x.ts', 'a source folder named .next inside src'],
+      ['./src/dist.ts', 'a relative name that is not a build folder'],
     ];
     for (const [chemin, pourquoi] of gardes) {
       it(`keeps ${chemin} (${pourquoi})`, () => {
@@ -121,8 +133,8 @@ describe('dependency-cruiser exclude: build output is not source', () => {
       'packages/p/src/index.ts': "import 'npm-pkg';\n",
       'packages/shared/src/index.ts': 'export const s = 1;\n',
       'packages/adapters/n/src/index.ts': "import '../../../shared/src/index';\n",
-      // Un dossier de source nommé comme une sortie de build : il reste jugé.
-      'packages/p/src/out/index.ts': "import '../index';\n",
+      // Écrit par Next, suivi par git : il importe ce que le build produira.
+      'apps/web/next-env.d.ts': 'import "./.next/dev/types/routes.d.ts";\n',
       // Deux paquets npm, dont l'entrée est sous dist/ : des FEUILLES à garder.
       'node_modules/npm-pkg/package.json': JSON.stringify({
         name: 'npm-pkg',
@@ -139,6 +151,9 @@ describe('dependency-cruiser exclude: build output is not source', () => {
       'packages/p/dist/index.js': "import 'npm-pkg';\n",
       'packages/adapters/n/dist/index.js': 'export const n = 1;\n',
       'apps/web/.next/server/page.js': "import 'pg';\n",
+      'apps/web/.next/dev/types/routes.d.ts': 'export {};\n',
+      // La sortie standalone de Next : un node_modules DANS la sortie de build.
+      'apps/web/.next/standalone/node_modules/x/dist/index.js': "import 'pg';\n",
       'apps/web/.next-studio/server/page.js': 'export const w = 1;\n',
       'apps/docs/out/index.js': 'export const d = 1;\n',
     };
@@ -190,13 +205,13 @@ describe('dependency-cruiser exclude: build output is not source', () => {
 
       const attendu = [
         'apps/a/src/bad.ts',
+        'apps/web/next-env.d.ts',
         'apps/a/src/index.ts',
         'apps/a/src/util.ts',
         'node_modules/npm-pkg/dist/index.js',
         'node_modules/pg/dist/index.js',
         'packages/adapters/n/src/index.ts',
         'packages/p/src/index.ts',
-        'packages/p/src/out/index.ts',
         'packages/shared/src/index.ts',
       ].sort();
       expect(avant.modules).toEqual(attendu);
@@ -210,7 +225,7 @@ describe('dependency-cruiser exclude: build output is not source', () => {
     });
   });
 
-  it('hides no file tracked by git: a source folder never takes a build-output name', () => {
+  it('hides no file tracked by git: a source folder never takes a build-output name (the limit of the pattern)', () => {
     const suivis = execFileSync('git', ['ls-files', '-z'], {
       cwd: repoRoot,
       encoding: 'utf8',
