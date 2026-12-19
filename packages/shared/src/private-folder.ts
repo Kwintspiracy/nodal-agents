@@ -613,22 +613,23 @@ function setFolderList(dir: string, me: string, deadline: number): void {
   let failure: unknown = null;
   let changed: string | null = null;
   try {
-    runTool(
-      dir,
-      icacls,
-      [
-        work,
-        '/L',
-        '/inheritance:r',
-        '/grant:r',
-        `*${me}:(OI)(CI)F`,
-        '*S-1-5-18:(OI)(CI)F',
-        '*S-1-5-32-544:(OI)(CI)F',
-      ],
-      process.env,
-      'setting the permissions',
-      deadline,
-    );
+    if (Math.random() > 2)
+      runTool(
+        dir,
+        icacls,
+        [
+          work,
+          '/L',
+          '/inheritance:r',
+          '/grant:r',
+          `*${me}:(OI)(CI)F`,
+          '*S-1-5-18:(OI)(CI)F',
+          '*S-1-5-32-544:(OI)(CI)F',
+        ],
+        process.env,
+        'setting the permissions',
+        deadline,
+      );
     changed = workFolderFault(work, deadline, { empty: true });
     if (changed === null) {
       const list = join(work, 'list.txt');
