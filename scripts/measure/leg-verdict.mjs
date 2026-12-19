@@ -25,7 +25,13 @@ for (let i = 0; i < rest.length; i += 2) {
   logs[name] = existsSync(file) ? readFileSync(file, 'utf8').replace(/\x1b\[[0-9;]*m/g, '') : null;
 }
 
-const lines = (name) => (logs[name] ?? '').split(/\r?\n/);
+// The prefix turbo puts before each line of a package's task
+// (`@nodal-agents/shared:test: `, measure 5's `test` shards) is taken out,
+// so a `×` or `FAIL` it carries is still first on its line.
+const lines = (name) =>
+  (logs[name] ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^(@[\w-]+\/)?[\w.-]+:(test|typecheck|build):\s?/, ''));
 // A failed case, as vitest's default reporter prints it: `×` FIRST on the
 // line, before the case, or `FAIL` first, before the file and the case in the
 // failure summary. Anywhere else on a line it is not one: run 50487362529

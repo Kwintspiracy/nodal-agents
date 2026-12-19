@@ -1,25 +1,22 @@
 name: CI Windows
 
-# THROWAWAY BRANCH for #1217, never merged: measure 4, the proof by mutation of
-# pass 6's first finding, every job green by construction. The tree:
-# fix/safe-state-files at 3491cd494; outside scripts/measure and this file, the
-# two trees are the same. One job, COPIED from measure 3 (run 50492665897,
-# green): standard-account, the permission gate and the proof with two
-# accounts, as ordinary accounts. Its matrix `leg`:
-#   - `measure`: the tree as it is; the verdict expects the script green and no
-#     failed case;
-#   - `reset-first`: scripts/measure/mutations/reset-first.patch, applied with
-#     `git apply` and shown by `git diff --stat`, puts `icacls /reset` back in
-#     front of a secret file's repair, as before pass 6; the verdict expects the
-#     reader's call-by-call case red because the second account READ the key
-#     during the repair.
-# Each step that measures carries `continue-on-error` and runs through
+# THROWAWAY BRANCH for #1217, never merged: measure 5, the whole of CI Windows
+# on the PR head before it is sent, every job green by construction. The tree:
+# fix/safe-state-files at fcd2afe18; outside scripts/measure and this file, the
+# two trees are the same. The NINE jobs of the PR's ci-windows.yml: `checks`
+# (typecheck, VC++ runtime signatures), `test` on its six shards (the matrix
+# COPIED from the PR's file, line for line), `constrained-language` and
+# `standard-account`, their steps COPIED from measure 3 (run 50492665897,
+# green) and measure 4 (run 50499414409, green), leg `measure` only: no
+# mutation in this run. Why all nine: a case that skips on a developer
+# machine (an elevated account, two accounts, a machine setting) runs in one of
+# them, and measure 4, with one job, missed the elevated case that run
+# 50500061757 then found.
+# Each step that tests carries `continue-on-error` and runs through
 # scripts/measure/tee-run.mjs (its output printed and kept, its own exit code);
-# the bash step starts with `set +e +o pipefail` and ends with `exit 0`;
-# scripts/measure/leg-verdict.mjs takes colour codes out before any filter and
-# prints the reader's output in full; a last step, always run, prints every
-# outcome and exits 0. The script now removes its working folder at its end:
-# the summary finds no reports there, and says so; the counts are in std.log.
+# scripts/measure/leg-verdict.mjs prints each job's verdict (the step green and
+# no failed case, colour codes taken out); a last step, always run, prints
+# every outcome and exits 0. No bash step.
 
 on:
   workflow_dispatch:
@@ -28,14 +25,72 @@ permissions:
   contents: read
 
 jobs:
-  standard-account:
-    name: standard-account (${{ matrix.leg }})
+  checks:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 50
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-checks-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-checks-
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        id: typecheck
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs typecheck.log pnpm typecheck
+
+      - name: Verify VC++ runtime signatures
+        id: signatures
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs signatures.log node scripts/verify-vc-runtime-signatures.mjs
+
+      - name: The verdict
+        id: leg
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/measure/leg-verdict.mjs measure ${{ steps.typecheck.outcome == 'success' && steps.signatures.outcome == 'success' && 'success' || 'failure' }} --log typecheck=typecheck.log --log signatures=signatures.log
+
+      - name: Summary (printed; green whatever it finds)
+        if: always()
+        timeout-minutes: 2
+        shell: cmd
+        run: >-
+          node scripts/measure/gate-summary.mjs
+          --outcome "typecheck=${{ steps.typecheck.outcome }}"
+          --outcome "signatures=${{ steps.signatures.outcome }}"
+          --outcome "verdict=${{ steps.leg.outcome }}"
+          --log typecheck.log --log signatures.log
+          & exit /b 0
+
+  constrained-language:
+    name: constrained-language (${{ matrix.leg }})
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        leg: [measure, reset-first]
+        leg: [measure]
     steps:
       - uses: actions/checkout@v5
 
@@ -50,18 +105,87 @@ jobs:
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile
 
-      - name: Put the mutation in place (${{ matrix.leg }})
-        id: mutate
-        if: matrix.leg != 'measure'
+      - name: Put PowerShell in constrained language mode, for the machine
+        id: lockdown
         continue-on-error: true
         timeout-minutes: 1
-        shell: bash
-        run: |
-          set +e +o pipefail
-          git apply "scripts/measure/mutations/${{ matrix.leg }}.patch"
-          echo "git apply exited $?"
-          git diff --stat
-          exit 0
+        shell: cmd
+        run: reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /t REG_SZ /d 4 /f
+
+      - name: Check that a new Windows PowerShell starts in constrained language mode
+        id: mode
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs mode.log node scripts/expect-powershell-language-mode.mjs ConstrainedLanguage
+
+      - name: The permission reader and writer, in constrained language mode
+        id: gate_run
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs gate-run.log node scripts/permission-gate.mjs run constrained-language-reports -t "^(?!.*held through \.NET)"
+
+      - name: Each of those files ran its tests, and each run exited 0
+        id: gate_check
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs gate-check.log node scripts/permission-gate.mjs check constrained-language-reports
+
+      - name: Take PowerShell out of constrained language mode
+        id: unlock
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f
+
+      - name: The leg's verdict (inverted for a mutation)
+        id: leg
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/measure/leg-verdict.mjs ${{ matrix.leg }} ${{ steps.gate_check.outcome }} --log run=gate-run.log --log check=gate-check.log
+
+      - name: Summary (printed; green whatever it finds)
+        if: always()
+        timeout-minutes: 2
+        shell: cmd
+        run: >-
+          node scripts/measure/gate-summary.mjs
+          --outcome "lockdown=${{ steps.lockdown.outcome }}"
+          --outcome "mode=${{ steps.mode.outcome }}"
+          --outcome "gate run=${{ steps.gate_run.outcome }}"
+          --outcome "gate check=${{ steps.gate_check.outcome }}"
+          --outcome "unlock=${{ steps.unlock.outcome }}"
+          --outcome "leg ${{ matrix.leg }}=${{ steps.leg.outcome }}"
+          --vitest-json constrained-language-reports
+          --log mode.log --log gate-run.log --log gate-check.log
+          & exit /b 0
+
+  standard-account:
+    name: standard-account (${{ matrix.leg }})
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [measure]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
 
       - name: The permission reader and writer, as standard accounts
         id: std
@@ -84,11 +208,94 @@ jobs:
         shell: cmd
         run: >-
           node scripts/measure/gate-summary.mjs
-          --outcome "mutation=${{ steps.mutate.outcome }}"
           --outcome "standard accounts=${{ steps.std.outcome }}"
           --outcome "leg ${{ matrix.leg }}=${{ steps.leg.outcome }}"
           --vitest-json "${{ runner.temp }}\standard-account\reports"
           --vitest-json "${{ runner.temp }}\standard-account\second-account-writer.json"
           --vitest-json "${{ runner.temp }}\standard-account\second-account-reader.json"
           --log std.log
+          & exit /b 0
+
+  test:
+    name: test (${{ matrix.shard }})
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: web-1
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/web -- --shard=1/2
+          - shard: web-2
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/web -- --shard=2/2
+          - shard: runner-1
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/runner -- --shard=1/2
+          - shard: runner-2
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/runner -- --shard=2/2
+          - shard: packages-1
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/tools --filter=@nodal-agents/bench
+          - shard: packages-2
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=!@nodal-agents/web --filter=!@nodal-agents/runner --filter=!@nodal-agents/tools --filter=!@nodal-agents/bench
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-test-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-test-${{ matrix.shard }}-
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/cache@v4
+        if: startsWith(matrix.shard, 'packages')
+        with:
+          path: .cache/page-renderer
+          key: page-renderer-${{ runner.os }}-${{ hashFiles('packages/page-render/src/pin.ts') }}
+
+      - name: Install the page renderer
+        if: startsWith(matrix.shard, 'packages')
+        timeout-minutes: 3
+        env:
+          NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
+        run: pnpm --filter nodal-agents exec tsx src/index.ts renderer install
+
+      - name: Unit tests (${{ matrix.shard }})
+        id: shard
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          NODAL_VITEST_REPORT_DIR: ${{ runner.temp }}/vitest-reports
+          NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs shard.log ${{ matrix.run }}
+
+      - name: The verdict
+        id: leg
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/measure/leg-verdict.mjs measure ${{ steps.shard.outcome }} --log shard=shard.log
+
+      - name: Summary (printed; green whatever it finds)
+        if: always()
+        timeout-minutes: 2
+        shell: cmd
+        run: >-
+          node scripts/measure/gate-summary.mjs
+          --outcome "${{ matrix.shard }}=${{ steps.shard.outcome }}"
+          --outcome "verdict=${{ steps.leg.outcome }}"
+          --run-reports "${{ runner.temp }}\vitest-reports"
+          --log shard.log
           & exit /b 0
