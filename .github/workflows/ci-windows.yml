@@ -268,7 +268,15 @@ jobs:
       - name: The permission reader and writer, in constrained language mode
         timeout-minutes: 12
         shell: cmd
-        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts src/tests/state-files.test.ts src/tests/windows-powershell.test.ts -t "^(?!.*held through \.NET)"
+        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts src/tests/state-files.test.ts src/tests/windows-powershell.test.ts -t "^(?!.*held through \.NET)" --reporter=default --reporter=json --outputFile=constrained-language-report.json
+
+      # A title filter that keeps no test leaves vitest green with every test
+      # skipped (measured, run 50427616584): the job is red unless each file
+      # above passed at least one test.
+      - name: Each of those files ran its tests
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/expect-tests-ran.mjs packages/shared/constrained-language-report.json src/tests/nodal-instances.test.ts src/tests/state-files.test.ts src/tests/windows-powershell.test.ts
 
       - name: Take PowerShell out of constrained language mode
         if: always()
