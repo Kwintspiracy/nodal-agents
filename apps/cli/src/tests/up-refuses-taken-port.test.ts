@@ -35,9 +35,9 @@
 //     gone (`processes-left.ts`: by the environment of every process, which
 //     carries this install's folder; or by the Windows process table, by
 //     descent from `up`'s pid, counting only what was created at or after a
-//     witness this test starts just before `up`; on a machine that offers
-//     neither, the title says the processes are not read, and why, and the
-//     rest is asserted: there a regression that leaves a process running,
+//     witness this test starts just before `up`; each case's title says
+//     which reader ran; on a machine that offers neither, it says the
+//     processes are not read, and why, and the rest is asserted: there a regression that leaves a process running,
 //     with no file and no listener, leaves it running, neither read nor
 //     stopped, and the case stays green).
 // The processes read are stopped before the case's verdict, whatever the
@@ -114,6 +114,15 @@ const READER = chooseProcessReader({
   procEnviron: existsSync('/proc/self/environ'),
   processTable,
 });
+/**
+ * Which reader ran, in each case's own title: a passing case prints its title
+ * and not its group's, so this is where a log says whether the processes were
+ * read, and how.
+ */
+const READER_SAID =
+  READER.kind === 'none'
+    ? ` [processes not read: ${READER.reason}]`
+    : ` [processes read from ${READER.kind === 'table' ? 'the process table' : 'their /proc environment'}]`;
 /** The pid `up` can name for this test's listeners: netstat gives it on Windows only. */
 const OUR_PID = WIN ? process.pid : null;
 
@@ -418,11 +427,9 @@ function count(text: string, part: string): number {
 }
 
 describe.skipIf(V6_ABSENT !== null)(
-  `the real \`up\`, until its refusal${V6_ABSENT === null ? '' : ` [SKIPPED: ${V6_ABSENT}]`}${
-    READER.kind === 'none' ? ` [processes not read: ${READER.reason}]` : ''
-  } @cap:installer-et-demarrer/moteur`,
+  `the real \`up\`, until its refusal${V6_ABSENT === null ? '' : ` [SKIPPED: ${V6_ABSENT}]`} @cap:installer-et-demarrer/moteur`,
   () => {
-    it('[::1] of the web port held by another program: `up` refuses it by name, exits 1, and leaves none of the traces of a service start', async () => {
+    it(`[::1] of the web port held by another program: \`up\` refuses it by name, exits 1, and leaves none of the traces of a service start${READER_SAID}`, async () => {
       const install = await newInstall('web-held');
       const release = await holdV6(install.ports.web);
       let run: Awaited<ReturnType<typeof runUp>>;
@@ -446,7 +453,7 @@ describe.skipIf(V6_ABSENT !== null)(
       ).toEqual({ exitCode: 1, refused: 1, ...nothingLeft(install) });
     }, 120_000);
 
-    it('[::1] of the database port and of the web port held: the database one is said and not refused, the web one refused, in that order, once each', async () => {
+    it(`[::1] of the database port and of the web port held: the database one is said and not refused, the web one refused, in that order, once each${READER_SAID}`, async () => {
       const install = await newInstall('database-and-web-held');
       const releaseDb = await holdV6(install.ports.postgres);
       const releaseWeb = await holdV6(install.ports.web);

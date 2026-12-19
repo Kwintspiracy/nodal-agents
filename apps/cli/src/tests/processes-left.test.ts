@@ -83,22 +83,24 @@ describe('the reader of the processes a test child left, chosen by what the mach
  * | hold on a number naming nothing        | a dead hold: `alive` false, `kill` false (l.135-142) | a hold whose `alive` is false (l.120-127) | a dead hold, the same |
  * | hold refused for another reason        | throws `watchProcess(pid): OpenProcess error N` (l.144) | never throws                          | `failHold`, Windows text |
  * | `alive()` while held                   | the exit code of the held process (l.155-163)      | `kill(pid, 0)`, EPERM counts (l.101-108)  | the identity held still runs |
- * | `alive()` after the process ended      | false; the number stays pinned while held          | false; the number may be reused           | false (no reuse while held) |
+ * | `alive()` after the process ended      | false; the number stays pinned while held          | false; the number may be reused           | false; `reuse` throws on a held number |
+ * | `alive()` that throws                  | `GetExitCodeProcess` failed: throws `watchProcess(pid): GetExitCodeProcess error N` (l.158-161) | never throws          | `failAlive`, Windows text |
  * | `kill()`                               | through `alive()`, then the signal; `true` when sent (l.150-154, 174-183) | the same (l.126)       | the same              |
  * | process ends between `alive` and signal | ESRCH, `false` (l.181)                            | the same                                  | `endBeforeSignal`     |
  * | `kill()` that throws                   | any error but ESRCH, rethrown (l.182)              | the same                                  | `failKill`, `kill EPERM` |
+ * | the signal                             | `process.kill(pid, signal)` (l.177): SIGKILL ends it forcefully (Node's `process.kill` documentation) | delivered; a process may ignore SIGTERM | every process ends on SIGKILL only (Unix's worst case) |
  * | `alive()` / `kill()` after `release()` | throw `watchProcess(pid): read after release` (l.156, 153) | still answer (`release` does nothing) | Windows: they throw   |
  * | `release()` twice                      | the second does nothing (l.166)                    | does nothing                              | the same              |
  * | `release()` that throws                | never (`CloseHandle`'s answer is not read, l.168)  | never                                     | `failRelease`, to prove the guard of `stopConfirmed` |
  *
- * Not imitated: `alive()` throwing when `GetExitCodeProcess` fails (l.158-161);
- * whether Windows answers ESRCH for a process that ended while its handle is
- * held is not measured.
+ * Not measured: whether Windows answers ESRCH for a process that ended while
+ * its handle is held.
  */
 function machine(procs: Record<number, string>) {
   const running = new Map<number, string>(Object.entries(procs).map(([k, v]) => [Number(k), v]));
   const failHold = new Set<number>();
   const failKill = new Set<number>();
+  const failAlive = new Set<number>();
   const failRelease = new Set<number>();
   /** These end on their own between `alive()` and the signal. */
   const endBeforeSignal = new Set<number>();
@@ -107,7 +109,11 @@ function machine(procs: Record<number, string>) {
   let heldAtReread: number[] | null = null;
   let rereadFails = false;
   /** Between the reading and the hold, `pid` ends and its number goes to a process `identity`. */
-  const reuse = (pid: number, identity: string) => running.set(pid, identity);
+  const reuse = (pid: number, identity: string) => {
+    // Windows keeps a held process's number from going to another one.
+    if (heldNow.has(pid)) throw new Error(`double: ${pid} is held, its number cannot be reused`);
+    running.set(pid, identity);
+  };
   const hold = async (pid: number): Promise<ProcessHold> => {
     if (failHold.has(pid)) throw new Error(`watchProcess(${pid}): OpenProcess error 5`);
     const heldIdentity = running.get(pid);
@@ -119,15 +125,21 @@ function machine(procs: Record<number, string>) {
     let open = true;
     const alive = (): boolean => {
       if (!open) throw new Error(`watchProcess(${pid}): read after release`);
+      if (failAlive.has(pid)) throw new Error(`watchProcess(${pid}): GetExitCodeProcess error 6`);
       return running.get(pid) === heldIdentity;
     };
     return {
       alive,
-      kill: () => {
+      kill: (signal) => {
         if (!alive()) return false;
         if (failKill.has(pid)) throw new Error('kill EPERM');
-        running.delete(pid);
-        return !endBeforeSignal.has(pid); // ESRCH: it ended on its own, no signal left
+        if (endBeforeSignal.has(pid)) {
+          running.delete(pid); // ESRCH: it ended on its own, no signal left
+          return false;
+        }
+        // The signal left; only SIGKILL ends a process here.
+        if (signal === 'SIGKILL') running.delete(pid);
+        return true;
       },
       release: () => {
         if (!open) return;
@@ -150,6 +162,7 @@ function machine(procs: Record<number, string>) {
     reuse,
     failHold,
     failKill,
+    failAlive,
     failRelease,
     endBeforeSignal,
     heldNow,
@@ -314,6 +327,27 @@ describe('the processes a test child left are stopped only through a hold, once 
       result: { stopped: [300, 301, 302], notStopped: [] },
       running: [],
       heldAfter: [300],
+    });
+  });
+
+  it('a hold whose state cannot be read is said; the others are stopped, and every hold is released', async () => {
+    const m = machine({ 300: '1000', 301: '1300', 302: '1400' });
+    m.failAlive.add(301);
+    const result = await stopConfirmed(
+      [
+        { pid: 300, identity: '1000' },
+        { pid: 301, identity: '1300' },
+        { pid: 302, identity: '1400' },
+      ],
+      m.deps,
+    );
+    expect({ result, running: [...m.running], heldAfter: [...m.heldNow] }).toEqual({
+      result: {
+        stopped: [300, 302],
+        notStopped: [{ pid: 301, why: 'watchProcess(301): GetExitCodeProcess error 6' }],
+      },
+      running: [[301, '1300']],
+      heldAfter: [],
     });
   });
 });
