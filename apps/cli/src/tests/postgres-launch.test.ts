@@ -495,6 +495,31 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
     );
   });
 
+  it("Windows: a ';' anywhere in the path is refused at both moments, said, before the shell is asked", async () => {
+    asPlatform('win32');
+    for (const bin of ['C:\\a;b\\bin', 'C:\\p;q\\plain\\bin', 'C:\\nodal\\bin;']) {
+      for (const [moment, said] of [
+        ['create', 'Nothing was created. '],
+        ['start', 'The database was not started. '],
+      ] as const) {
+        const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\r\n`));
+        await expect(
+          refuseBinaryFolder(bin, {}, moment, { spawner: fake.spawner, nodePath: 'node' }),
+        ).rejects.toThrow(
+          `EMBEDDED_POSTGRES_FOLDER_UNLOADABLE: Postgres is installed in ${bin}, and Windows ` +
+            "does not load a program's libraries from a folder whose path holds a ';'. " +
+            `${said}Install nodal-agents in a folder whose path holds no ';'.`,
+        );
+        expect(fake.calls).toEqual([]);
+      }
+    }
+  });
+
+  it("POSIX: a ';' is no refusal there", async () => {
+    asPlatform('linux');
+    await expect(refuseBinaryFolder('/opt/a;b/bin', {}, 'create')).resolves.toBeUndefined();
+  });
+
   it('Windows: a folder the shell leaves intact passes, at the creation and at a start', async () => {
     asPlatform('win32');
     const bin = 'C:\\Program Files\\nodal\\bin';

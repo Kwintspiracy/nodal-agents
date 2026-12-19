@@ -22,7 +22,8 @@
     "./node-version": "./src/node-version.ts",
     "./child-env": "./src/child-env.ts",
     "./internal-git": "./src/internal-git.ts",
-    "./process-state": "./src/process-state.ts"
+    "./process-state": "./src/process-state.ts",
+    "./program-folder": "./src/program-folder.ts"
   },
   "scripts": {
     "lint": "eslint src",

@@ -84,6 +84,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { programFolderProblem } from '@nodal-agents/shared/program-folder';
 import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
 
 /** The most of one program's output, or of one log file, that is ever read. */
@@ -431,8 +432,10 @@ export async function refuseFolderTheShellRewrites(
 
 /**
  * The refusal of the folder of the binaries, at the creation and at a start.
- * Windows asks the shell at both; POSIX applies the double-quotes rule at the
- * creation only (see the header).
+ * First, on every system, a folder programs cannot be launched from
+ * (`programFolderProblem`, @nodal-agents/shared/program-folder: on Windows a
+ * `;` in the path). Then Windows asks the shell, at both moments; POSIX
+ * applies the double-quotes rule at the creation only (see the header).
  */
 export async function refuseBinaryFolder(
   bin: string,
@@ -440,6 +443,14 @@ export async function refuseBinaryFolder(
   moment: 'create' | 'start',
   deps: ShellQuestionDeps = {},
 ): Promise<void> {
+  const problem = programFolderProblem(bin);
+  if (problem !== null) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_FOLDER_UNLOADABLE: Postgres is installed in ${bin}, and ${problem.reason}. ` +
+        (moment === 'create' ? 'Nothing was created. ' : 'The database was not started. ') +
+        `Install nodal-agents in ${problem.instead}.`,
+    );
+  }
   if (process.platform === 'win32') {
     await refuseFolderTheShellRewrites(bin, env, deps);
     return;
