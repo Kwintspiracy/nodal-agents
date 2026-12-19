@@ -283,3 +283,38 @@ jobs:
         timeout-minutes: 1
         shell: cmd
         run: reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f
+
+  # ── Un compte ordinaire (#1217) ─────────────────────────────────────────────
+  # Le runner tourne en Administrateur intégré, élevé : les tests de l'écriture
+  # des droits y passaient avec des privilèges qu'un compte ordinaire n'a pas,
+  # et l'écriture s'en servait (icacls.exe `/restore` refusé, 1300, sous un
+  # compte standard ; mesuré, run 50441519109). Nodal tourne sous des comptes
+  # ordinaires : ce job crée un compte standard, vérifie que son jeton en est
+  # un (aucun privilège qui passe une liste d'accès, intégrité Medium,
+  # Administrateurs non actif : sinon ROUGE, aucun test lancé), y lance les
+  # fichiers de tests qui posent des droits pour de vrai, et juge sur le
+  # rapport JSON : un processus lancé avec -Credential ne rend aucun code de
+  # sortie (même mesure). Les autres fichiers qui lisent les droits ne les
+  # posent jamais sous un compte standard (son dossier temporaire est déjà
+  # privé, même mesure) : ils ne prouveraient rien de plus ici.
+  standard-account:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: The permission reader and writer, as a standard account
+        timeout-minutes: 20
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-tests-as-standard-account.ps1 -Package packages/shared -Files "src/tests/nodal-instances.test.ts,src/tests/state-files.test.ts,src/tests/windows-powershell.test.ts"
