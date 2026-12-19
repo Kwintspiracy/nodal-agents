@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { endConnections } from './connection-end.ts';
 
 export interface RunMigrationsOptions {
   /**
@@ -57,8 +58,12 @@ export async function runMigrations(
 
   const migrationsFolder = effectiveMigrationsFolder(opts);
 
-  await migrate(db, { migrationsFolder });
-  await sql.end();
+  // Closed however the migrations end, within its bound (`endConnections`).
+  try {
+    await migrate(db, { migrationsFolder });
+  } finally {
+    await endConnections(sql);
+  }
 }
 
 /**
@@ -225,7 +230,7 @@ export async function findMigrationGaps(
     if (applique === null) return [];
     return gapsBetween(readJournal(effectiveMigrationsFolder(opts)), applique);
   } finally {
-    await sql.end();
+    await endConnections(sql);
   }
 }
 
@@ -274,6 +279,6 @@ export async function repairMigrations(
     }
     return trous;
   } finally {
-    await sql.end();
+    await endConnections(sql);
   }
 }
