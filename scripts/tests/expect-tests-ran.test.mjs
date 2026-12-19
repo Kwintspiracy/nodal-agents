@@ -695,8 +695,11 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
   // Every command this file starts ends by itself, whatever happens to the
   // case, its launcher or the worker: WAITS when its stdin ends (the worker's
   // end closes it too), FREEZES after 1.5 s, and the two below after
-  // HANG_CAP_MS, above every bound of the file. A command whose pid nobody
-  // ever read is then still gone within that time.
+  // HANG_CAP_MS. The cap is above what a case that starts one of them can
+  // wait: a 20 s wait of `until`, two stop() in a row (40 s, measured under a
+  // mutation), and the 60 s each case is given (TEST_TIMEOUT_MS,
+  // vitest.base.ts). A command whose pid nobody ever read is then still gone
+  // within that time.
   const HANG_CAP_MS = 120_000;
   // A command that answers nothing: neither its stdin nor a stop it could
   // catch. Only a kill ends it before its cap.
