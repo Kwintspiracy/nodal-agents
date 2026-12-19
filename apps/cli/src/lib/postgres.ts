@@ -27,7 +27,6 @@ import {
   initCluster,
   launchEnv,
   refuseBinaryFolder,
-  refuseRoot,
   runPgCtlStop,
   runsAsRoot,
   startCluster,
@@ -729,6 +728,20 @@ export async function stopCluster(
     };
   }
 
+  // pg_ctl refuses to run as root, before any signal is sent: asked before
+  // whose postmaster it is, since root can stop none. Root often cannot read
+  // another account's process (/proc/<pid>/cwd without CAP_SYS_PTRACE in a
+  // container), and the reason given was then UNCONFIRMED (run 50441454713).
+  if (isRoot()) {
+    process.stderr.write('PG_CTL_SKIPPED_ROOT — pg_ctl refuses to run as root\n');
+    return {
+      state: 'refused',
+      pid,
+      code: 'ROOT',
+      detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
+    };
+  }
+
   let owned: { owned: ReadonlySet<number>; claim: ClaimVerdict };
   try {
     owned = await ownership(dataDir);
@@ -751,16 +764,6 @@ export async function stopCluster(
       pid,
       code: 'UNCONFIRMED',
       detail: `nothing could confirm it is this install's postmaster (${owned.claim.reason})`,
-    };
-  }
-  // pg_ctl refuses to run as root, before any signal is sent.
-  if (isRoot()) {
-    process.stderr.write('PG_CTL_SKIPPED_ROOT — pg_ctl refuses to run as root\n');
-    return {
-      state: 'refused',
-      pid,
-      code: 'ROOT',
-      detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
     };
   }
   // pg_ctl signals WHATEVER pid the lockfile names when it runs. The pid
@@ -1164,8 +1167,10 @@ async function createCluster(
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
- * In this order, and nothing is created or launched before the two refusals:
- *   1. root is refused (#1277);
+ * Root is refused by its caller, `runUp`, before anything is written
+ * (`refuseRoot`, #1277). Then, in this order, and nothing is created or
+ * launched before the refusal of the folder:
+ *   1. root: refused before this is called;
  *   2. the folder of the binaries is refused when the system shell would
  *      rewrite it (#1279; `refuseBinaryFolder`): asked once, before the first
  *      program this start launches, with the environment every launch gets;
@@ -1194,7 +1199,6 @@ export async function startEmbeddedPostgres(
   // without writing into the user's own `~/.nodalai/logs/`.
   logDirectory: string = postgresLogDirFor(dataDir),
 ): Promise<PostgresHandle> {
-  refuseRoot();
   const bins = await clusterBinaries();
   const env = launchEnv(dataDir);
   // A cluster already exists when the data directory has its PG_VERSION: this

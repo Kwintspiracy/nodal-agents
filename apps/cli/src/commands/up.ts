@@ -36,6 +36,7 @@ import {
   EmbeddedPostgresUnavailableError,
 } from '../lib/embedded-postgres-binaries.ts';
 import { ensureVcRuntime, formatVersion, shippedVcRuntimeDir } from '../lib/vc-runtime.ts';
+import { refuseRoot } from '../lib/postgres-launch.ts';
 import { seedDefaultUserEntityAgent } from '../lib/seed.ts';
 import {
   buildEnvForRunner,
@@ -203,12 +204,20 @@ export interface RunUpOptions {
 }
 
 export async function runUp(opts: RunUpOptions = {}): Promise<void> {
-  // ── 0. Are the database binaries actually there? (issue #247) ─────────────
+  // ── 0. Not as root (#1277) ────────────────────────────────────────────────
   //
-  // Demandé AVANT tout le reste, config comprise : sans binaires il n'y a rien
-  // à démarrer, et l'erreur qui sortait jusqu'ici venait du postmaster, trois
-  // couches plus bas, sans jamais nommer la porte `allowScripts` des npm
-  // récents ni la commande qui la lève. Le détail du constat est dans
+  // The database cannot run as root, and every start runs it: refused before
+  // anything is written, the binaries' links, the lock and the home included
+  // (lib/postgres-launch.ts, refuseRoot).
+  refuseRoot();
+
+  // ── 0a. Are the database binaries actually there? (issue #247) ─────────────
+  //
+  // Demandé avant tout le reste (le refus de root mis à part), config
+  // comprise : sans binaires il n'y a rien à démarrer, et l'erreur qui
+  // sortait jusqu'ici venait du postmaster, trois couches plus bas, sans
+  // jamais nommer la porte `allowScripts` des npm récents ni la commande
+  // qui la lève. Le détail du constat est dans
   // lib/embedded-postgres-binaries.ts.
   let binaries = await probeEmbeddedPostgres();
   // npm 11.17+ no longer runs install scripts unapproved: the library links the

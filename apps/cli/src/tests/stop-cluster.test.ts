@@ -326,6 +326,48 @@ describe('stopCluster @cap:installer-et-demarrer/moteur', () => {
     }
   });
 
+  it('root: refused as ROOT whatever the ownership reading would say, and that reading is not made', async () => {
+    // Root can stop no postmaster: the reason is root, before whose it is.
+    // Root often cannot read another account's process at all (a container
+    // without CAP_SYS_PTRACE), which used to come out as UNCONFIRMED.
+    const readings: Array<{ name: string; ownership: StopDeps['ownership'] }> = [
+      { name: 'ours', ownership: async () => ({ owned: new Set([PID]), claim: OURS }) },
+      { name: 'not ours', ownership: async () => ({ owned: new Set<number>(), claim: NOT_OURS }) },
+      {
+        name: 'unconfirmed',
+        ownership: async () => ({ owned: new Set<number>(), claim: UNKNOWN }),
+      },
+      {
+        name: 'unreadable',
+        ownership: async () => {
+          throw Object.assign(new Error('EACCES reading /proc'), { code: 'EACCES' });
+        },
+      },
+    ];
+    for (const reading of readings) {
+      writeLockfile(PID);
+      const w = world({ root: true });
+      let asked = 0;
+      const ownership: StopDeps['ownership'] = async (dir) => {
+        asked++;
+        return reading.ownership!(dir);
+      };
+      const r = await stopCluster(dataDir, 60_000, { ...w.deps, ownership });
+      expect({ name: reading.name, r, ownershipAsked: asked }).toEqual({
+        name: reading.name,
+        r: {
+          state: 'refused',
+          pid: PID,
+          code: 'ROOT',
+          detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
+        },
+        ownershipAsked: 0,
+      });
+      expect(w.asked).toEqual([]);
+      expect(w.alive.has(PID)).toBe(true);
+    }
+  });
+
   it('refused: the lockfile names another pid by the time pg_ctl would run', async () => {
     writeLockfile(PID);
     const w = world({});

@@ -317,9 +317,15 @@ export function runsAsRoot(): boolean {
 }
 
 /**
- * Refuse root before anything is created (#1277). Postgres's programs refuse
+ * Refuse root before anything is written (#1277). Postgres's programs refuse
  * root themselves; the package used to create a system account for the server
  * instead (`createPostgresUser`), which Nodal no longer does.
+ *
+ * Called once, first thing in `runUp` (commands/up.ts), the one start of
+ * the database: before the probe of the binaries (which may link their
+ * libraries), the start lock and the instance's home. Called inside
+ * `startEmbeddedPostgres` it came after `up` had created the home, a
+ * config and an empty `pg-data` owned by root (run 50441454713).
  */
 export function refuseRoot(isRoot: () => boolean = runsAsRoot): void {
   if (!isRoot()) return;
