@@ -17,6 +17,32 @@ import {
   whatFailed,
 } from '../expect-tests-ran.mjs';
 
+/**
+ * A pid written by a command, or null while there is none: a strictly
+ * positive integer, written whole. Anything else (an empty file caught between
+ * its creation and its write, 0, a negative or a text) is "not written yet",
+ * never a pid: `process.kill(0)` would reach this very process group.
+ */
+function pidIn(text) {
+  return typeof text === 'string' && /^[1-9][0-9]*$/.test(text) ? Number(text) : null;
+}
+
+describe('pidIn: what the launcher cases take as a pid', () => {
+  it('a strictly positive integer is a pid; empty, 0, negative, text, a fraction or nothing is not yet one', () => {
+    expect(['4141', '', '0', '-3', '12x', 'abc', '1.5', ' 42', null].map(pidIn)).toEqual([
+      4141,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+});
+
 const file = (name, ...statuses) => ({
   name: `D:\\a\\repo\\packages\\shared\\${name.replace(/\//g, '\\')}`,
   assertionResults: statuses.map((status) => ({ status })),
@@ -55,6 +81,16 @@ describe('expect-tests-ran: a filtered job is red when a named file ran no test'
   it('a report with no results: every file named', () => {
     expect(filesThatRanNothing({}, ['src/tests/a.test.ts'])).toEqual([
       'src/tests/a.test.ts: not in the report',
+    ]);
+  });
+
+  it('a name written with another case or with ".." matches nothing: "not in the report", red, never green by mistake', () => {
+    const report = { testResults: [file('src/tests/a.test.ts', 'passed')] };
+    expect(
+      filesThatRanNothing(report, ['SRC/Tests/a.test.ts', 'src/other/../tests/a.test.ts']),
+    ).toEqual([
+      'SRC/Tests/a.test.ts: not in the report',
+      'src/other/../tests/a.test.ts: not in the report',
     ]);
   });
 
@@ -641,21 +677,30 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
   // its stdin ends, then leaves an end mark. The test holds the other end of
   // that stdin. The command is over when the end mark is there or its pid no
   // longer exists, whichever comes first: never concluded from a duration.
+  // A pid is written whole or not at all: into a file of its own, renamed into
+  // place (SAYS_PID), and read as a strictly positive integer (`pidIn`).
+  const SAYS_PID = (where) =>
+    "{ const f = process.argv[1] + '" +
+    where +
+    "';" +
+    " require('fs').writeFileSync(f + '.tmp', String(process.pid));" +
+    " require('fs').renameSync(f + '.tmp', f); }";
   const WAITS =
     "const fs = require('fs');" +
-    "fs.writeFileSync(process.argv[1] + '.pid', String(process.pid));" +
+    SAYS_PID('.pid') +
     'process.stdin.resume();' +
     "process.stdin.on('end', () => { fs.writeFileSync(process.argv[1] + '.ended', ''); process.exit(0); });";
   // A command that answers nothing: neither its stdin nor a stop it could
   // catch. Only a kill ends it.
-  const HANGS =
-    "require('fs').writeFileSync(process.argv[1] + '.pid', String(process.pid));" +
-    'setInterval(() => {}, 1000);';
+  const HANGS = SAYS_PID('.pid') + 'setInterval(() => {}, 1000);';
+  // The same, saying its pid where stop() does not look: what a command that
+  // never got as far as writing its pid leaves stop() to deal with.
+  const HANGS_UNSAID = SAYS_PID('.elsewhere') + 'setInterval(() => {}, 1000);';
   // A command that does not move for 1.5 s (the whole thread blocked), then
   // leaves its end mark and exits.
   const FREEZES =
     "const fs = require('fs');" +
-    "fs.writeFileSync(process.argv[1] + '.pid', String(process.pid));" +
+    SAYS_PID('.pid') +
     'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);' +
     "fs.writeFileSync(process.argv[1] + '.ended', '');";
   const until = async (what, ms = 20_000) => {
@@ -673,10 +718,17 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       return err.code === 'EPERM';
     }
   };
-  const commandPid = (mark) => Number(readFileSync(`${mark}.pid`, 'utf8'));
+  /** The pid a command wrote at `file`, or null while it has not. */
+  const pidAt = (file) => pidIn(existsSync(file) ? readFileSync(file, 'utf8') : null);
+  const readPid = (mark) => pidAt(`${mark}.pid`);
+  /** The command's pid, once it has said it (bounded wait). */
+  const commandPid = async (mark, where = '.pid') => {
+    await until(() => pidAt(`${mark}${where}`) !== null);
+    return pidAt(`${mark}${where}`);
+  };
   /** How the command ended: by its own end mark, or its pid is gone. */
   const commandOver = async (mark) => {
-    const pid = commandPid(mark);
+    const pid = await commandPid(mark);
     let how = null;
     await until(() => {
       if (existsSync(`${mark}.ended`)) how = 'its end mark';
@@ -711,8 +763,8 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       stop: async () => {
         child.stdin.end();
         if (ended === null) child.kill('SIGKILL');
-        if (existsSync(`${mark}.pid`)) {
-          const pid = commandPid(mark);
+        const pid = readPid(mark);
+        if (pid !== null) {
           if (alive(pid)) process.kill(pid, 'SIGKILL');
           await until(() => !alive(pid));
         }
@@ -728,7 +780,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       windowsHide: true,
     });
     try {
-      await until(() => existsSync(`${mark}.pid`));
+      await commandPid(mark);
       const started = Date.now();
       const how = await commandOver(mark);
       expect({ how, waitedPastTheFreeze: Date.now() - started >= 1_000 }).toEqual({
@@ -744,8 +796,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const exit = join(dir, 'left.txt');
     const mark = join(dir, 'left-command');
     const l = startLauncher(exit, mark, HANGS);
-    await until(() => existsSync(`${mark}.pid`));
-    const pids = { launcher: l.child.pid, command: commandPid(mark) };
+    const pids = { launcher: l.child.pid, command: await commandPid(mark) };
     // What a failed assertion leaves: both running, nothing ended.
     expect({ launcher: alive(pids.launcher), command: alive(pids.command) }).toEqual({
       launcher: true,
@@ -758,13 +809,32 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     });
   });
 
+  it('stop() when the command never said its pid where stop() looks: the launcher is ended within the bound', async () => {
+    const exit = join(dir, 'unsaid.txt');
+    const mark = join(dir, 'unsaid-command');
+    const l = startLauncher(exit, mark, HANGS_UNSAID);
+    // The case finds the command itself, and ends it in the finally.
+    const command = await commandPid(mark, '.elsewhere');
+    try {
+      const launcherPid = l.child.pid;
+      await l.stop();
+      expect({ launcher: alive(launcherPid), ended: l.ended() !== null }).toEqual({
+        launcher: false,
+        ended: true,
+      });
+    } finally {
+      if (alive(command)) process.kill(command, 'SIGKILL');
+      await until(() => !alive(command));
+    }
+  });
+
   it('while the command runs, the file holds the start state; when it ends, its code', async () => {
     const exit = join(dir, 'running.txt');
     writeFileSync(exit, '7\n'); // what an earlier launch on the same path left
     const mark = join(dir, 'running-command');
     const l = startLauncher(exit, mark);
     try {
-      await until(() => existsSync(`${mark}.pid`));
+      await commandPid(mark);
       expect(readFileSync(exit, 'utf8')).toBe('started\n');
       l.child.stdin.end();
       expect(await l.waitEnd()).toEqual({ code: 0, signal: null });
@@ -780,7 +850,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const mark = join(dir, 'cut-command');
     const l = startLauncher(exit, mark);
     try {
-      await until(() => existsSync(`${mark}.pid`));
+      await commandPid(mark);
 
       // The launcher is cut (a time bound, a cancellation), not the command.
       l.child.kill('SIGKILL');
@@ -831,8 +901,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
           const mark = join(dir, `passed-${signal}-command`);
           const l = startLauncher(exit, mark);
           try {
-            await until(() => existsSync(`${mark}.pid`));
-            const pid = commandPid(mark);
+            const pid = await commandPid(mark);
             l.child.kill(signal);
             const end = await l.waitEnd();
             expect({

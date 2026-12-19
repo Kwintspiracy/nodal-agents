@@ -24,13 +24,24 @@
 // code, or 1 when there is none. A file that cannot be written fails loud
 // BEFORE the command starts: exit 1, and the command never runs.
 //
-// A stop asked of the launcher is passed to the command: SIGINT, SIGTERM and
-// SIGHUP are sent on to it, the launcher waits for its end, writes how it
-// ended (`signal SIGTERM`, or the code it chose to exit with) and exits with
-// its code. What cannot be passed on: SIGKILL, which no process can catch.
-// A launcher killed that way leaves `started` in the file, which the reader
+// A stop asked of the launcher (SIGINT, SIGTERM, SIGHUP) never ends it before
+// its command: it waits for the command's end, writes how it ended (`signal
+// SIGTERM`, or the code it chose to exit with) and exits with its code. How
+// the stop reaches the command differs by system:
+//   · POSIX: the launcher sends the same signal on to the command, which
+//     answers it as it would have answered the launcher;
+//   · Windows: the launcher sends nothing. A console's Ctrl+C or close
+//     already reaches every program of the console, the command included, and
+//     Node's `kill()` there is not a signal but TerminateProcess: sending it
+//     on would cut short a command that was stopping in order. SIGTERM is never
+//     delivered to a Windows process. (Read in the code and in Node's
+//     documentation of signal events and `subprocess.kill`; not measured:
+//     it needs a console.)
+// What cannot be handled at all: SIGKILL, which no process can catch. A
+// launcher killed that way leaves `started` in the file, which the reader
 // takes as red; on POSIX its command is not stopped and runs on, orphaned,
-// until it ends by itself or is stopped by whoever killed the launcher.
+// until it ends by itself or is stopped by whoever killed the launcher; on
+// Windows it ends with the launcher (measured: the libuv job object).
 //
 // Usage: node scripts/run-recording-exit.mjs <file> <command> [arguments...]
 
@@ -61,12 +72,14 @@ child.on('error', (err) => {
   console.error(`run-recording-exit: ${command} could not be started: ${err.message}`);
   process.exit(1);
 });
-// A stop asked of the launcher is the command's to answer: passed on, never
-// acted on here. The launcher stays until the command has ended, so the file
-// says how it did.
+// A stop asked of the launcher is the command's to answer. The handler keeps
+// the launcher alive until the command has ended, so the file says how it
+// did. On POSIX it sends the signal on; on Windows the command already got
+// what the console sent, and `kill` would terminate it (header).
+const passesSignals = process.platform !== 'win32';
 for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(name, () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill(name);
+    if (passesSignals && child.exitCode === null && child.signalCode === null) child.kill(name);
   });
 }
 child.on('exit', (code, signal) => {
