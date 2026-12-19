@@ -149,12 +149,15 @@ async function within(ms: number, what: () => boolean): Promise<boolean> {
 
 const gone = (pid: number): boolean => processState(pid).state === 'gone';
 
-describe.runIf(!ENABLED && process.platform !== 'win32')(
-  'a foreground up stopped by a signal (not enabled here)',
-  () => {
+// The skipped case that says why is registered only where the file is not
+// enabled: registered and skipped everywhere, it would be a case that did not
+// run in the very job that enables the file, and `expect-tests-ran --no-skip`
+// (ci.yml, `build` job) would make that job red.
+if (!ENABLED && process.platform !== 'win32') {
+  describe('a foreground up stopped by a signal (not enabled here)', () => {
     it.skip(SKIPPED_WHY, () => {});
-  },
-);
+  });
+}
 
 describe.runIf(ENABLED && process.platform !== 'win32')(
   'a foreground up stopped by a signal stops the runner, the web and the database (#1263) @cap:installer-et-demarrer/moteur',
