@@ -20,6 +20,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
+          # No pnpm in this job: without this, setup-node v5 looks for it to
+          # cache its store and fails the step (run 50439819027).
+          package-manager-cache: false
 
       - name: Measure (printed; the step is green whatever it finds)
         timeout-minutes: 35
