@@ -6,7 +6,7 @@
 // qu'il protège, et c'est ce qui le rend éprouvable en millisecondes.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { endedProcess } from '../process-watch';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,13 +41,6 @@ function forgeLock(lockDir: string, holder: Partial<LockHolder> & { pid: number 
     JSON.stringify({ label: 'forged', at: Date.now(), ...holder }),
     'utf-8',
   );
-}
-
-/** Un pid dont on SAIT qu'il a disparu : celui d'un processus déjà terminé. */
-function aDeadPid(): number {
-  const child = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
-  expect(child.pid, 'aucun pid rendu par le processus témoin').toBeGreaterThan(0);
-  return child.pid as number;
 }
 
 describe('lockIsAbandoned — la décision, sans système de fichiers', () => {
@@ -156,14 +149,21 @@ describe('withPostgresClusterStart — l’exclusion', () => {
 
   it('REPREND le verrou d’un processus mort, sans attendre', async () => {
     const lockDir = aLockDir();
-    forgeLock(lockDir, { pid: aDeadPid(), label: 'un run tué' });
+    // Terminé, son numéro tenu pendant tout le cas (#1319) : il ne nomme aucun
+    // autre processus quand le verrou le lit, c'est bien la reprise qui joue.
+    const dead = await endedProcess();
+    try {
+      forgeLock(lockDir, { pid: dead.pid, label: 'un run tué' });
 
-    const began = Date.now();
-    await expect(
-      withPostgresClusterStart('reprise', () => Promise.resolve('repris'), lockDir),
-    ).resolves.toBe('repris');
-    // Sans la reprise, l'appel aurait attendu tout le budget.
-    expect(Date.now() - began).toBeLessThan(5_000);
+      const began = Date.now();
+      await expect(
+        withPostgresClusterStart('reprise', () => Promise.resolve('repris'), lockDir),
+      ).resolves.toBe('repris');
+      // Sans la reprise, l'appel aurait attendu tout le budget.
+      expect(Date.now() - began).toBeLessThan(5_000);
+    } finally {
+      dead.release();
+    }
   });
 
   it('RENONCE au verrou passé le budget, et démarre quand même', async () => {

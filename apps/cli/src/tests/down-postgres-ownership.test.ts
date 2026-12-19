@@ -93,7 +93,8 @@ import { findWorkingDirectoryHolders, runReset, type ResetDisk } from '../comman
 import { CONFIG_DIR, PG_DATA_DIR } from '../lib/config.ts';
 import { acquireStartLock } from '../lib/start-lock.ts';
 import type { ClaimVerdict } from '../lib/orphans.ts';
-import { isPidAlive, ProcessReading, waitForPidDead } from '../lib/processes.ts';
+import { endedProcess, mustDie, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
+import { isPidAlive, ProcessReading } from '../lib/processes.ts';
 import { processTable } from './process-table-available.ts';
 
 const lockfile = join(home, 'pg-data', 'postmaster.pid');
@@ -106,6 +107,10 @@ const OURS: ClaimVerdict = { verdict: 'ours', reason: 'matches the lockfile' };
 const psq = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 
 let stranger: ChildProcess;
+// Held from its spawn (#1319): what the stop ended is read on the process held,
+// never on its number, and while held the number names no one else, so the
+// "still alive" readings by number are exact too.
+let strangerHeld: ProcessWatch;
 let said: string[];
 let printed: string[];
 
@@ -125,7 +130,7 @@ function writeLockfile(pid: number): void {
   writeFileSync(lockfile, `${pid}\n${join(home, 'pg-data')}\n${Date.now()}\n`, 'utf-8');
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   stops.pids.length = 0;
   // A `reset` case deletes the whole home: lay the data dir down again.
   mkdirSync(join(home, 'pg-data'), { recursive: true });
@@ -136,6 +141,7 @@ beforeEach(() => {
     windowsHide: true,
   });
   stops.held = stranger;
+  strangerHeld = await watchProcess(stranger.pid!);
   vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string) => {
     said.push(String(chunk));
     return true;
@@ -150,6 +156,7 @@ afterEach(async () => {
   // A lone process with no children: a direct kill is enough, and it skips the
   // process-table enumeration `killPidTree` pays for (tens of seconds on CI).
   if (stranger.pid && isPidAlive(stranger.pid)) stranger.kill();
+  strangerHeld.release();
   rmSync(lockfile, { force: true });
 });
 
@@ -208,16 +215,20 @@ describe('down and the postmaster named by the lockfile @cap:installer-et-demarr
   });
 
   it('leaves a stale lockfile whose pid is gone alone, and claims nothing', async () => {
-    const dead = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore', windowsHide: true });
-    await new Promise((resolve) => dead.once('exit', resolve));
-    expect(await waitForPidDead(dead.pid!, 5_000)).toBe(true);
-    writeLockfile(dead.pid!);
+    // Ended, its number held for the whole case: it names no other process
+    // while `down` reads it, so this is the stale-lockfile path and no other.
+    const dead = await endedProcess();
+    try {
+      writeLockfile(dead.pid);
 
-    const stopped = await stopPostgresGracefully(context({}));
+      const stopped = await stopPostgresGracefully(context({}));
 
-    expect(stopped).toBe('none');
-    expect(stops.pids).toEqual([]);
-    expect(existsSync(lockfile)).toBe(true);
+      expect(stopped).toBe('none');
+      expect(stops.pids).toEqual([]);
+      expect(existsSync(lockfile)).toBe(true);
+    } finally {
+      dead.release();
+    }
   });
 
   it('stops a pid the probe OWNS', async () => {
@@ -229,7 +240,7 @@ describe('down and the postmaster named by the lockfile @cap:installer-et-demarr
 
     expect(stopped).toBe('stopped');
     expect(stops.pids).toEqual([stranger.pid]);
-    expect(await waitForPidDead(stranger.pid!, 10_000)).toBe(true);
+    await mustDie(strangerHeld, 'the owned postmaster', 'stopPostgresGracefully', 10_000);
   });
 
   it('names the command to stop it by hand, with the REAL data dir, and says it will keep refusing', async () => {

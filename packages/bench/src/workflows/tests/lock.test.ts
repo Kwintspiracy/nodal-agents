@@ -7,20 +7,28 @@
 // vérifient, c'est qui tient le verrou, le message du refus et les arbres
 // réellement annulés.
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { endedProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import { acquireBenchLock, BenchStop, claimStack, isProcessAlive, stopOwnTrials } from '../lock';
 
 const lockPath = (): string => join(mkdtempSync(join(tmpdir(), 'wf-lock-')), 'workflows.lock');
 
-/** Le PID d'un processus qui a existé et qui est terminé. */
-function deadPid(): number {
-  const r = spawnSync(process.execPath, ['-e', '']);
-  if (typeof r.pid !== 'number') throw new Error('could not spawn a short-lived process');
-  return r.pid;
+// Les processus terminés des cas, leur numéro TENU jusqu'à la fin du cas
+// (#1319) : un numéro pris à un processus terminé sans veille peut déjà nommer
+// un autre processus quand le verrou le lit, et le cas ne teste plus ce qu'il dit.
+const ended: ProcessWatch[] = [];
+afterEach(() => {
+  for (const w of ended.splice(0)) w.release();
+});
+
+/** Le PID d'un processus qui a existé et qui est terminé, tenu jusqu'à la fin du cas. */
+async function deadPid(): Promise<number> {
+  const watch = await endedProcess();
+  ended.push(watch);
+  return watch.pid;
 }
 
 function holdBy(path: string, pid: number): void {
@@ -41,9 +49,9 @@ const ROOTS = [
 ];
 
 describe('one bench per stack', () => {
-  it('reads a process as alive or finished, on this system', () => {
+  it('reads a process as alive or finished, on this system', async () => {
     expect(isProcessAlive(process.pid)).toBe(true);
-    expect(isProcessAlive(deadPid())).toBe(false);
+    expect(isProcessAlive(await deadPid())).toBe(false);
   });
 
   it('a second bench refuses to start while the first one is alive, and says who holds the lock', () => {
@@ -60,9 +68,9 @@ describe('one bench per stack', () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it('a lock left by a bench that died is taken over, and says so', () => {
+  it('a lock left by a bench that died is taken over, and says so', async () => {
     const path = lockPath();
-    const dead = deadPid();
+    const dead = await deadPid();
     holdBy(path, dead);
     const said: string[] = [];
     const lock = acquireBenchLock(path, { pid: process.pid, log: (l) => said.push(l) });
@@ -111,7 +119,7 @@ describe('claiming the stack before cleaning up', () => {
 
   it('once the lock is ours, a trial still alive is an orphan of a dead bench: it is cancelled', async () => {
     const path = lockPath();
-    holdBy(path, deadPid());
+    holdBy(path, await deadPid());
     const cancelled: string[] = [];
     const said: string[] = [];
     const lock = await claimStack({
