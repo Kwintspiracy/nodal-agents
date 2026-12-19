@@ -5,7 +5,16 @@ import {
   loopbackTwinExitReason,
   type LoopbackTwinExitReason,
 } from '@nodal-agents/shared/loopback-twin';
-import { createWriteStream, writeFileSync, readFileSync, existsSync } from 'fs';
+import {
+  closeSync,
+  createWriteStream,
+  existsSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  writeSync,
+  type WriteStream,
+} from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'node:url';
 import { processNotGone } from '@nodal-agents/shared/process-state';
@@ -898,6 +907,59 @@ export interface SpawnServiceOptions {
 const ATTACHED_STDIO: Partial<Options> = { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' };
 
 /**
+ * A service's log, opened for one start: rotated when too large, then this
+ * start's header appended, synchronously, BEFORE the service starts. Returns
+ * the open descriptor.
+ *
+ * While a service started by `up --detach` runs on Windows, its log is held
+ * by the `cmd.exe` that redirects its output (`startOutliving`), which lets
+ * others read it but not write it: that cmd is the one writer of the log for
+ * the service's life. Every write Nodal makes itself (rotation, header) is
+ * therefore made before the service starts, and synchronously: an
+ * asynchronous open would race the redirection and fail after the service
+ * had started. A log that cannot be opened stops the start here, with its
+ * reason.
+ */
+export function openServiceLog(logFile: string, header: string): number {
+  rotateLogIfNeeded(logFile);
+  let fd: number;
+  try {
+    fd = openSync(logFile, 'a');
+  } catch (err) {
+    throw new Error(
+      `SERVICE_LOG_UNAVAILABLE: ${logFile} cannot be opened for appending: ` +
+        `${err instanceof Error ? err.message : String(err)}. Another program still writes ` +
+        'it (on Windows, a service of an earlier start that is still running).',
+      { cause: err },
+    );
+  }
+  try {
+    writeSync(fd, header);
+  } catch (err) {
+    closeSync(fd);
+    throw new Error(
+      `SERVICE_LOG_UNAVAILABLE: ${logFile} cannot be written: ` +
+        `${err instanceof Error ? err.message : String(err)}.`,
+      { cause: err },
+    );
+  }
+  return fd;
+}
+
+/**
+ * The stream a foreground start pipes its service's output into, on the
+ * descriptor `openServiceLog` opened. A write that fails later is said on
+ * standard error, never left to crash `up`.
+ */
+export function serviceLogStream(logFile: string, fd: number): WriteStream {
+  const stream = createWriteStream(logFile, { fd });
+  stream.on('error', (err) => {
+    process.stderr.write(`SERVICE_LOG_WRITE_FAILED ${logFile}: ${err.message}\n`);
+  });
+  return stream;
+}
+
+/**
  * Spawn the runner as a child process.
  *
  * - Bundled mode: `node <pack>/runner.js` (single-file esbuild bundle).
@@ -907,8 +969,6 @@ const ATTACHED_STDIO: Partial<Options> = { stdin: 'ignore', stdout: 'pipe', stde
  */
 export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): ResultPromise {
   const logFile = join(LOG_DIR, 'runner.log');
-  rotateLogIfNeeded(logFile);
-  const outStream = createWriteStream(logFile, { flags: 'a' });
 
   let bin: string;
   let args: string[];
@@ -925,7 +985,8 @@ export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): Resu
     cwd = runnerDir;
   }
 
-  outStream.write(
+  const log = openServiceLog(
+    logFile,
     `\n--- spawnRunner ${new Date().toISOString()} ---\n` +
       `mode: ${BUNDLED_ROOT ? 'bundled' : 'dev'}\n` +
       `cwd: ${cwd}\n` +
@@ -938,9 +999,10 @@ export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): Resu
   // underneath and a removed key would reappear.
   const childEnv = childProcessEnv(process.env, env);
   if (opts.detach) {
-    outStream.end();
+    closeSync(log);
     return startOutliving({ file: bin, args, cwd, env: childEnv, logFile });
   }
+  const outStream = serviceLogStream(logFile, log);
   const child = execa(bin, args, {
     cwd,
     env: childEnv,
@@ -979,8 +1041,6 @@ export interface SpawnWebOptions extends SpawnServiceOptions {
  */
 export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromise {
   const logFile = join(LOG_DIR, 'web.log');
-  rotateLogIfNeeded(logFile);
-  const outStream = createWriteStream(logFile, { flags: 'a' });
 
   let bin: string;
   let args: string[];
@@ -1018,7 +1078,8 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
     modeLabel = subcommand;
   }
 
-  outStream.write(
+  const log = openServiceLog(
+    logFile,
     `\n--- spawnWeb ${new Date().toISOString()} ---\n` +
       `cwd: ${cwd}\n` +
       `bin: ${bin}\n` +
@@ -1029,9 +1090,10 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
   // The child's WHOLE environment, removals applied (#454), as for the runner.
   const childEnv = childProcessEnv(process.env, env);
   if (opts.detach) {
-    outStream.end();
+    closeSync(log);
     return startOutliving({ file: bin, args, cwd, env: childEnv, logFile });
   }
+  const outStream = serviceLogStream(logFile, log);
   const child = execa(bin, args, {
     cwd,
     env: childEnv,
