@@ -30,6 +30,11 @@ const lines = (name) => (logs[name] ?? '').split(/\r?\n/);
 // line, before the case, or `FAIL` first, before the file and the case in the
 // failure summary. Anywhere else on a line it is not one: run 50487362529
 // took "✓ 12 relecteurs × 50 constats", a case that passed, for a failure.
+// In std.log (the standard-account legs) only the `FAIL` lines count: the
+// script prints what the accounts wrote through Get-Content and Write-Host
+// of Windows PowerShell 5.1, which decode vitest's UTF-8 signs wrongly (`✓`
+// reads `�o"` there), so a `×` is never recognised in that log. That is
+// enough: vitest writes a `FAIL` line for each failed case.
 const failedCase = (l) => /^\s*(×|FAIL)\s/.test(l);
 const failed = (name) => lines(name).filter(failedCase);
 const holding = (name, text) => lines(name).filter((l) => l.includes(text));
