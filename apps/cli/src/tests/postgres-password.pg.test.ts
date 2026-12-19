@@ -514,10 +514,16 @@ async function runUpsOnce(
         const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
         while (launched.some((l) => l.exitCode() === undefined) && Date.now() < deadline) {
           await opts.watch?.();
-          if (opts.until && (await opts.until(launched.map((l) => l.output())))) {
+          // The case's condition holds: the cut comes once no `up` is still in
+          // the middle of its start, that is once one said the database is
+          // ready (its own password check is over) or all have ended. The
+          // condition is the TEST's login; holding it does not mean `up` has
+          // finished its own: a cluster stopped during `up`'s authentication
+          // ends that session without a word, and `up` reports a failed
+          // start the case did not cause.
+          if (!reached && opts.until && (await opts.until(launched.map((l) => l.output()))))
             reached = true;
-            break;
-          }
+          if (reached && launched.some((l) => l.output().includes('Postgres ready on port'))) break;
           if (
             readyAt === null &&
             launched.some((l) => l.output().includes('Postgres ready on port'))
