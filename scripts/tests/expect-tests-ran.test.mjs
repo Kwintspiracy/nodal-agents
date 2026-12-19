@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   casesThatDidNotRun,
   filesThatRanNothing,
@@ -16,6 +16,7 @@ import {
   reportVerdict,
   whatFailed,
 } from '../expect-tests-ran.mjs';
+import { watchRegistry } from '../../packages/test-kit/src/process-watch.ts';
 
 /**
  * A pid written by a command, or null while there is none: a strictly
@@ -675,8 +676,9 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
 
   // The file describes THIS launch. The command writes its pid, waits until
   // its stdin ends, then leaves an end mark. The test holds the other end of
-  // that stdin. The command is over when the end mark is there or its pid no
-  // longer exists, whichever comes first: never concluded from a duration.
+  // that stdin. The command is over when the end mark is there or the process
+  // the case holds has ended, whichever comes first: never concluded from a
+  // duration.
   // A pid is written whole or not at all: into a file of its own, renamed into
   // place (SAYS_PID), and read as a strictly positive integer (`pidIn`).
   const SAYS_PID = (where) =>
@@ -710,38 +712,41 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       await new Promise((r) => setTimeout(r, 50));
     }
   };
-  const alive = (pid) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (err) {
-      return err.code === 'EPERM';
-    }
-  };
+  // A command is held by a watch (packages/test-kit/src/process-watch.ts),
+  // opened as soon as the case reads its pid, while its launcher still runs:
+  // it is read and killed through what holds it, never by its number. On
+  // Windows the command ends with its launcher and its pid is free at once,
+  // handed to another process after a few hundred creations; a number read or
+  // killed later could be somebody else's (#841). The launcher is held by its
+  // ChildProcess.
+  const watches = watchRegistry();
+  afterEach(() => watches.releaseAll());
   /** The pid a command wrote at `file`, or null while it has not. */
   const pidAt = (file) => pidIn(existsSync(file) ? readFileSync(file, 'utf8') : null);
-  const readPid = (mark) => pidAt(`${mark}.pid`);
-  /** The command's pid, once it has said it (bounded wait). */
-  const commandPid = async (mark, where = '.pid') => {
+  /** The command, held, once it has said its pid (bounded wait). */
+  const holdCommand = async (mark, where = '.pid') => {
     await until(() => pidAt(`${mark}${where}`) !== null);
-    return pidAt(`${mark}${where}`);
+    return watches.hold(pidAt(`${mark}${where}`));
   };
-  /** How the command ended: by its own end mark, or its pid is gone. */
-  const commandOver = async (mark) => {
-    const pid = await commandPid(mark);
+  /** How the held command ended: by its own end mark, or the process is gone. */
+  const commandOver = async (mark, command) => {
     let how = null;
     await until(() => {
       if (existsSync(`${mark}.ended`)) how = 'its end mark';
-      else if (!alive(pid)) how = 'its pid gone';
+      else if (!command.alive()) how = 'its pid gone';
       return how !== null;
     });
     return how;
   };
 
   /**
-   * The launcher, started on WAITS. `stop()` leaves nothing behind whatever
-   * the case did: it ends the command's stdin, kills the launcher and the
-   * command where they still run, and waits, bounded, for the launcher's end.
+   * The launcher, started on WAITS. `holdCommand()` holds its command and
+   * tells `stop()` about it. `stop()` leaves nothing behind whatever the case
+   * did: it ends the command's stdin, kills the launcher if it still runs, kills
+   * the held command and waits for its end, then waits, bounded, for the
+   * launcher's end. A command never held (it never said its pid, or the case
+   * failed first): on Windows it ends with its launcher (measured, the
+   * `[measure]` line); on POSIX it outlives it and is killed by its number.
    */
   const startLauncher = (exit, mark, command = WAITS) => {
     const child = spawn(process.execPath, [launcher, exit, process.execPath, '-e', command, mark], {
@@ -749,6 +754,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       windowsHide: true,
     });
     let ended = null;
+    let held = null;
     child.once('exit', (code, signal) => {
       ended = { code, signal };
     });
@@ -756,6 +762,10 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     return {
       child,
       ended: () => ended,
+      holdCommand: async () => {
+        held = await holdCommand(mark);
+        return held;
+      },
       waitEnd: async () => {
         await until(() => ended !== null);
         return ended;
@@ -763,14 +773,29 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       stop: async () => {
         child.stdin.end();
         if (ended === null) child.kill('SIGKILL');
-        const pid = readPid(mark);
-        if (pid !== null) {
-          if (alive(pid)) process.kill(pid, 'SIGKILL');
-          await until(() => !alive(pid));
+        if (held !== null) {
+          held.kill('SIGKILL');
+          await until(() => !held.alive());
+        } else if (process.platform !== 'win32') {
+          const pid = pidAt(`${mark}.pid`);
+          if (pid !== null && probe(pid)) {
+            // kill-by-pid: POSIX only, where a pid is handed out again only after the whole range (process-watch.ts); the command was never held
+            process.kill(pid, 'SIGKILL');
+            await until(() => !probe(pid));
+          }
         }
         await until(() => ended !== null);
       },
     };
+  };
+  /** POSIX only, for a command never held: does its number still name a process. */
+  const probe = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err.code === 'EPERM';
+    }
   };
 
   it('a command frozen longer than a second is not taken as over: it is over at its end mark', async () => {
@@ -780,9 +805,9 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       windowsHide: true,
     });
     try {
-      await commandPid(mark);
+      const command = await holdCommand(mark);
       const started = Date.now();
-      const how = await commandOver(mark);
+      const how = await commandOver(mark, command);
       expect({ how, waitedPastTheFreeze: Date.now() - started >= 1_000 }).toEqual({
         how: 'its end mark',
         waitedPastTheFreeze: true,
@@ -796,16 +821,16 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const exit = join(dir, 'left.txt');
     const mark = join(dir, 'left-command');
     const l = startLauncher(exit, mark, HANGS);
-    const pids = { launcher: l.child.pid, command: await commandPid(mark) };
+    const command = await l.holdCommand();
     // What a failed assertion leaves: both running, nothing ended.
-    expect({ launcher: alive(pids.launcher), command: alive(pids.command) }).toEqual({
-      launcher: true,
-      command: true,
+    expect({ launcherRuns: l.ended() === null, commandRuns: command.alive() }).toEqual({
+      launcherRuns: true,
+      commandRuns: true,
     });
     await l.stop();
-    expect({ launcher: alive(pids.launcher), command: alive(pids.command) }).toEqual({
-      launcher: false,
-      command: false,
+    expect({ launcherRuns: l.ended() === null, commandRuns: command.alive() }).toEqual({
+      launcherRuns: false,
+      commandRuns: false,
     });
   });
 
@@ -813,18 +838,15 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const exit = join(dir, 'unsaid.txt');
     const mark = join(dir, 'unsaid-command');
     const l = startLauncher(exit, mark, HANGS_UNSAID);
-    // The case finds the command itself, and ends it in the finally.
-    const command = await commandPid(mark, '.elsewhere');
+    // The case holds the command itself, stop() does not know it, and the
+    // case ends it in the finally.
+    const command = await holdCommand(mark, '.elsewhere');
     try {
-      const launcherPid = l.child.pid;
       await l.stop();
-      expect({ launcher: alive(launcherPid), ended: l.ended() !== null }).toEqual({
-        launcher: false,
-        ended: true,
-      });
+      expect(l.ended()).not.toBeNull();
     } finally {
-      if (alive(command)) process.kill(command, 'SIGKILL');
-      await until(() => !alive(command));
+      command.kill('SIGKILL');
+      await until(() => !command.alive());
     }
   });
 
@@ -834,7 +856,7 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const mark = join(dir, 'running-command');
     const l = startLauncher(exit, mark);
     try {
-      await commandPid(mark);
+      await l.holdCommand();
       expect(readFileSync(exit, 'utf8')).toBe('started\n');
       l.child.stdin.end();
       expect(await l.waitEnd()).toEqual({ code: 0, signal: null });
@@ -850,13 +872,13 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     const mark = join(dir, 'cut-command');
     const l = startLauncher(exit, mark);
     try {
-      await commandPid(mark);
+      const command = await l.holdCommand();
 
       // The launcher is cut (a time bound, a cancellation), not the command.
       l.child.kill('SIGKILL');
       await l.waitEnd();
       l.child.stdin.end();
-      const how = await commandOver(mark);
+      const how = await commandOver(mark, command);
       // A measure, not a verdict: on POSIX the command outlives its launcher
       // and ends when its stdin does; on Windows it is expected to end with
       // the launcher (libuv's job object). Printed for the record.
@@ -901,13 +923,13 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
           const mark = join(dir, `passed-${signal}-command`);
           const l = startLauncher(exit, mark);
           try {
-            const pid = await commandPid(mark);
+            const command = await l.holdCommand();
             l.child.kill(signal);
             const end = await l.waitEnd();
             expect({
               launcher: end,
               written: readFileSync(exit, 'utf8'),
-              commandAlive: alive(pid),
+              commandAlive: command.alive(),
             }).toEqual({
               launcher: { code: 1, signal: null },
               written: `signal ${signal}\n`,
