@@ -36,7 +36,8 @@ export interface PrivacyAnswer {
   code?:
     | 'PRIVATE_FOLDER_NOT_PRIVATE'
     | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-    | 'PRIVATE_FOLDER_TOOL_FAILED';
+    | 'PRIVATE_FOLDER_TOOL_FAILED'
+    | 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED';
 }
 
 /** The parts of the real module the fake replaces, and the error it throws. */
@@ -45,7 +46,8 @@ interface PrivateFolderModuleLike {
     code:
       | 'PRIVATE_FOLDER_NOT_PRIVATE'
       | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-      | 'PRIVATE_FOLDER_TOOL_FAILED',
+      | 'PRIVATE_FOLDER_TOOL_FAILED'
+      | 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
     folder: string,
     reason: string,
   ) => Error;

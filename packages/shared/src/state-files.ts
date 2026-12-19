@@ -155,6 +155,7 @@ export type StateFileErrorCode =
   | 'STATE_FILE_NOT_PRIVATE'
   | 'STATE_FILE_TOOL_TIMEOUT'
   | 'STATE_FILE_TOOL_FAILED'
+  | 'STATE_FILE_WORK_FOLDER_REFUSED'
   | 'STATE_FILE_EXISTS';
 
 /**
@@ -322,6 +323,15 @@ export function secretStateFiles(
 
 /** The refusal of a secret write: its folder is not private, or could not be checked. */
 function notPrivate(target: string, err: PrivateFolderError): StateFileError {
+  if (err.code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED') {
+    return new StateFileError(
+      'STATE_FILE_WORK_FOLDER_REFUSED',
+      target,
+      `Refused to write ${target}: ${err.message}\n` +
+        'Nothing secret was written, and the file on disk is the one that was there before. ' +
+        `Remove the working folder named above if it is still there, check which other accounts can write in ${err.folder}, then try again.`,
+    );
+  }
   if (err.code !== 'PRIVATE_FOLDER_NOT_PRIVATE') {
     const late = err.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT';
     return new StateFileError(

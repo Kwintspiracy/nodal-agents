@@ -269,16 +269,22 @@ export class NodalHomeNotPrivateError extends Error {
         (cause.code === 'PRIVATE_FOLDER_NOT_PRIVATE'
           ? 'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
             PRIVATE_FOLDER_ADVICE
-          : // Nodal could not read or set the permissions: nothing is said of
-            // the folder, and moving it would change nothing.
-            (cause.phase === 'setting'
-              ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
-              : 'Nodal did not start: it does not run from a folder it could not check.\n') +
-            (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-              ? 'Try again once the machine is less busy. '
-              : 'What the tool answered is quoted above. ') +
-            'If every start stops here, check that the tool named above starts and answers ' +
-            "in a terminal: Nodal reads and sets the folder's permissions with it."),
+          : cause.code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED'
+            ? // The working folder, not the Nodal folder: moving the Nodal
+              // folder is not the remedy, and is not said.
+              'Nodal did not start: it does not use a working folder it cannot trust. ' +
+              'Remove the one named above if it is still there, check which other accounts ' +
+              'can write in the Nodal folder, then start again.'
+            : // Nodal could not read or set the permissions: nothing is said of
+              // the folder, and moving it would change nothing.
+              (cause.phase === 'setting'
+                ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
+                : 'Nodal did not start: it does not run from a folder it could not check.\n') +
+              (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+                ? 'Try again once the machine is less busy. '
+                : 'What the tool answered is quoted above. ') +
+              'If every start stops here, check that the tool named above starts and answers ' +
+              "in a terminal: Nodal reads and sets the folder's permissions with it."),
       { cause },
     );
     this.name = 'NodalHomeNotPrivateError';

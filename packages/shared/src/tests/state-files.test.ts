@@ -39,6 +39,8 @@ import {
   planPrivacy,
   privateFileFault,
   privateFolderFault,
+  PRIVATE_FOLDER_ADVICE,
+  WORK_FOLDER_PREFIX,
 } from '../private-folder';
 import { interruptPermissionWrite } from './fixtures/interrupted-permission-write';
 
@@ -551,6 +553,45 @@ describe('a file that carries a secret is written only into a private folder @ca
       expect(err.message).toContain('Nodal was setting the permissions of');
       expect(err.message).toContain('Nothing secret was written');
       expect(existsSync(target)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a secret written in a new folder whose working folder was changed before Nodal made it private: its own refusal, nothing written',
+    () => {
+      const parent = join(dir, 'open parent');
+      mkdirSync(parent);
+      openToOthers(parent);
+      const target = join(parent, 'new', 'config.json');
+      // What another account that can write in the folder could do between
+      // the creation of the working folder and the call that makes it private.
+      const exec = vi.mocked(execFileSync);
+      const real = exec.getMockImplementation()!;
+      exec.mockImplementation(((file: string, args: readonly string[], options: unknown) => {
+        if (
+          /(^|[\\/])icacls\.exe$/i.test(file) &&
+          args[1] === '/L' &&
+          (args[0] ?? '').includes(WORK_FOLDER_PREFIX)
+        ) {
+          writeFileSync(join(args[0]!, 'planted.txt'), 'x');
+        }
+        return real(file, args, options as never);
+      }) as typeof execFileSync);
+      let err: StateFileError;
+      try {
+        err = catchError(() => replaceStateFile(target, '{"n":1}', SECRET));
+      } finally {
+        exec.mockImplementation(real);
+      }
+      expect(err.code).toBe('STATE_FILE_WORK_FOLDER_REFUSED');
+      expect(err.message).toContain(
+        `Refused to write ${target}: Nodal did not set the permissions of the folder ${join(parent, 'new')}`,
+      );
+      expect(err.message).toContain('is not empty (it holds planted.txt)');
+      expect(err.message).toContain('Nothing secret was written');
+      expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
+      expect(existsSync(target)).toBe(false);
+      expect(readdirSync(join(parent, 'new'))).toEqual([]);
     },
   );
 

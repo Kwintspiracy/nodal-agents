@@ -547,10 +547,18 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
 
   function expectRefusedNamingIt(err: NodalHomeNotPrivateError, dir: string, fault: string): void {
     expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
-    expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
-    expect(err.message).toContain(`the working folder ${join(dir, WORK_FOLDER_PREFIX)}`);
+    expect(err.code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
+    expect(err.message).toContain(
+      `Nodal did not set the permissions of the folder ${dir}: the working folder ${join(dir, WORK_FOLDER_PREFIX)}`,
+    );
     expect(err.message).toContain(fault);
     expect(err.message).toContain('Nothing was written in it; it was removed');
+    expect(err.message).toContain(
+      'Remove the one named above if it is still there, check which other accounts can write in the Nodal folder, then start again.',
+    );
+    // The remedy for a folder that is not private (move it) is not said.
+    expect(err.message).not.toContain('is not private to the account running Nodal:');
+    expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
     // The Nodal folder's own list was not touched: still open.
     expect(folderSddl(dir)).not.toMatch(PRIVATE_FOLDER_SDDL);
     expect(readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX))).toEqual([]);
@@ -647,10 +655,11 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
       err = e;
     }
     expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
-    expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+    expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
     expect((err as Error).message).toContain(
       `${left}, a working folder an earlier start of Nodal left in it, is not private`,
     );
+    expect((err as Error).message).not.toContain(PRIVATE_FOLDER_ADVICE);
     expect((err as Error).message).toContain(
       'Nothing was changed in it: remove it, then start again',
     );

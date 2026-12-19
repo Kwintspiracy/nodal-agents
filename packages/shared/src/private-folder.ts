@@ -101,12 +101,16 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
  * Why a folder is refused: it is not private (the folder's fault: another
  * owner, another account let in, a disk that keeps no per-user permissions),
  * or Nodal could not read or set its permissions (a tool past its bound, a
- * tool that failed), which says nothing of the folder.
+ * tool that failed), which says nothing of the folder, or the working folder
+ * Nodal uses to set them is not one it can use (`workFolderFault`), which
+ * says that another account can write in the folder, not that the folder
+ * must move.
  */
 export type PrivateFolderErrorCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
   | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-  | 'PRIVATE_FOLDER_TOOL_FAILED';
+  | 'PRIVATE_FOLDER_TOOL_FAILED'
+  | 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED';
 
 /** Whether a tool that failed or ran past its bound was reading the permissions, or setting them. */
 export type PrivateFolderPhase = 'checking' | 'setting';
@@ -127,9 +131,11 @@ export class PrivateFolderError extends Error {
     super(
       code === 'PRIVATE_FOLDER_NOT_PRIVATE'
         ? `The folder ${folder} is not private to the account running Nodal: ${reason}.`
-        : phase === 'setting'
-          ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
-          : `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`,
+        : code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED'
+          ? `Nodal did not set the permissions of the folder ${folder}: ${reason}.`
+          : phase === 'setting'
+            ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
+            : `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`,
     );
     this.name = 'PrivateFolderError';
     this.code = code;
@@ -650,7 +656,7 @@ function setFolderList(dir: string, me: string, deadline: number): void {
   if (failure !== null) throw failure;
   if (changed !== null) {
     throw new PrivateFolderError(
-      'PRIVATE_FOLDER_NOT_PRIVATE',
+      'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
       dir,
       `the working folder ${work}, which Nodal created in it to set its permissions, ${changed}: ` +
         'another account can write in this folder and changed it before Nodal made it private. ' +
@@ -710,7 +716,7 @@ function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
     const fault = workFolderFault(work, boundFromNow(), { empty: false });
     if (fault !== null) {
       throw new PrivateFolderError(
-        'PRIVATE_FOLDER_NOT_PRIVATE',
+        'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
         dir,
         `${work}, a working folder an earlier start of Nodal left in it, ${fault}. ` +
           'Nothing was changed in it: remove it, then start again',
