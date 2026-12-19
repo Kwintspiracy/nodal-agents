@@ -284,3 +284,77 @@ jobs:
           Remove-ItemProperty -Path $key -Name DelayedExpansion -ErrorAction SilentlyContinue
           $saved = "$env:RUNNER_TEMP\delayed-expansion.txt"
           if (Test-Path $saved) { New-ItemProperty -Path $key -Name DelayedExpansion -PropertyType DWord -Value ([int](Get-Content $saved)) -Force | Out-Null }
+
+  # ── La base embarquée n'ouvre aucune fenêtre (#1263) ──────────────────────
+  # Ce que Nodal lance de Postgres (initdb, `pg_ctl start`, `pg_ctl stop`) l'est
+  # caché, jamais détaché, sans la sortie de Nodal (`postgres-launch.ts`) : le
+  # serveur et ses processus partagent la console sans fenêtre de `pg_ctl`.
+  # Mesuré sur la VRAIE base, depuis la table des processus et le bureau : aucune
+  # console créée pour un processus de la base, aucune nouvelle fenêtre, que le
+  # lanceur ait une console ou aucune ; la base démarre sous ce compte
+  # administrateur. Et le `up` RÉEL au premier plan, pile entière : fermer sa
+  # console arrête la base ; un `up` tué la laisse, et le suivant la reprend.
+  # Ces fichiers OUVRENT des consoles : ils ne tournent que dans ce job, qui le
+  # déclare (`NODAL_CONSOLE_PROBE=1`), jamais sur un poste.
+  console-windows:
+    runs-on: windows-2025-vs2026
+    # Installation 10 + console 1 + build du web 25 + les cas 60 + remise en
+    # état 1 + 5 de mise en place = 102.
+    timeout-minutes: 102
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      # Une console neuve est confiée, sur cette image, au terminal par défaut
+      # (fenêtres de classe CASCADIA_HOSTING_WINDOW_CLASS), et
+      # `conhost.exe <commande>` y rendait la main sans lancer la commande (run
+      # 50388179678). La délégation est ramenée à conhost lui-même, le temps du
+      # job : la console du `up` au premier plan a alors une fenêtre à fermer.
+      # Les valeurs de l'image sont lues d'abord, et l'étape `always()` en fin
+      # de job les remet telles quelles (absentes, ou leur donnée).
+      - name: Consoles hosted by conhost, not handed to a terminal
+        timeout-minutes: 1
+        run: |
+          $key = 'HKCU:\Console\%%Startup'
+          foreach ($name in 'DelegationConsole', 'DelegationTerminal') {
+            $v = Get-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue
+            if ($null -ne $v) { [string]$v.$name | Out-File -Encoding ascii "$env:RUNNER_TEMP\console-$name.txt" }
+            "image value of ${name}: $(if ($null -ne $v) { $v.$name } else { 'absent' })"
+          }
+          reg add 'HKCU\Console\%%Startup' /v DelegationConsole /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+          reg add 'HKCU\Console\%%Startup' /v DelegationTerminal /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
+
+      # La pile que les gens font tourner : le web CONSTRUIT (`next start`),
+      # jamais `next dev` (scripts/boot-stack.mjs dit pourquoi).
+      - name: Build the web app
+        timeout-minutes: 25
+        run: pnpm turbo run build --filter=@nodal-agents/web
+
+      - name: No window from the database, and a foreground up on Windows
+        timeout-minutes: 60
+        env:
+          NODAL_CONSOLE_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/postgres-console-windows.test.ts src/tests/up-foreground-windows.test.ts
+
+      - name: Console delegation put back as the image has it
+        if: always()
+        timeout-minutes: 1
+        run: |
+          $key = 'HKCU:\Console\%%Startup'
+          foreach ($name in 'DelegationConsole', 'DelegationTerminal') {
+            Remove-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue
+            $saved = "$env:RUNNER_TEMP\console-$name.txt"
+            if (Test-Path $saved) { New-ItemProperty -Path $key -Name $name -PropertyType String -Value (Get-Content $saved) -Force | Out-Null }
+          }
