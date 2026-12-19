@@ -98,7 +98,6 @@ export async function upInAConsole(install: Install, budgetMs = 480_000): Promis
   const status = join(dir, 'status.txt');
   writeFileSync(status, '');
   startInItsOwnConsole(
-    dir,
     'nodal-fg',
     WRAPPER,
     { status, cliDir, args: ['up', '--skip-renderer-install'] },

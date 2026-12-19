@@ -151,7 +151,7 @@ async function withAConsole(root: string, dataDir: string, port: number): Promis
   const startFile = join(root, 'START');
   const goFile = join(root, 'GO');
   writeFileSync(status, '');
-  startInItsOwnConsole(root, 'nodal-console-probe', CONSOLE_WRAPPER, {
+  startInItsOwnConsole('nodal-console-probe', CONSOLE_WRAPPER, {
     status,
     startFile,
     goFile,

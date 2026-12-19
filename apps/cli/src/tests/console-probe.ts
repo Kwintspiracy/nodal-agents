@@ -14,42 +14,54 @@
 //     a machine without one is not taken for proof.
 
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { runWindowsPowerShell } from '../lib/windows-powershell.ts';
+
+const SCRIPT_VAR = 'NODAL_CONSOLE_SCRIPT';
+const SPEC_VAR = 'NODAL_CONSOLE_SPEC';
 
 /**
  * Runs `script` (CommonJS) with node in a console of its own, minimised, as a
- * person's terminal would: `cmd /c start`. The script gets ONE argument, the
- * path of a JSON file holding `spec`, and reads everything else from it.
+ * person's terminal would: `cmd /c start`. The script and `spec` reach it
+ * through the ENVIRONMENT, which `start` hands down and nothing parses as a
+ * command; the script begins with `READ_SPEC`, which takes both out again so
+ * that its own children do not inherit them.
  *
- * No other value crosses a command line. The first measurement passed the CLI
- * folder there, quoted: it ends with `\`, and `\"` is read as a quote kept
- * inside the argument, so the folder swallowed the arguments after it and the
- * spawn in the wrapper got a folder that does not exist (run 50440366480).
- * A file path written into `dir` by this function never ends with `\`.
+ * The command line holds fixed text and node's own path, nothing else. The
+ * first measurement passed the CLI folder there, quoted: it ends with `\`,
+ * `\"` is read as a quote kept inside the argument, so the folder swallowed
+ * the arguments after it and the wrapper's spawn got a folder that does not
+ * exist (run 50440366480). Node's path is refused here when `cmd` could
+ * read it as anything but a name.
  */
 export function startInItsOwnConsole(
-  dir: string,
   title: string,
   script: string,
   spec: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  const wrapper = join(dir, 'wrapper.cjs');
-  const specFile = join(dir, 'spec.json');
-  writeFileSync(wrapper, script);
-  writeFileSync(specFile, JSON.stringify(spec));
+  const node = process.execPath;
+  // Inside quotes cmd still expands `%NAME%` (and `!NAME!` with delayed
+  // expansion on), and a `"` ends the quoted name.
+  if (/["%!]/.test(node) || node.endsWith('\\')) {
+    throw new Error(`CONSOLE_PROBE_NODE_PATH: cmd would not read node's path as a name: ${node}`);
+  }
   spawn(
     env['ComSpec'] ?? 'cmd.exe',
-    ['/d', '/s', '/c', `"start "${title}" /min "${process.execPath}" "${wrapper}" "${specFile}""`],
-    { env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true },
+    ['/d', '/s', '/c', `"start "${title}" /min "${node}" -e "eval(process.env.${SCRIPT_VAR})""`],
+    {
+      env: { ...env, [SCRIPT_VAR]: script, [SPEC_VAR]: JSON.stringify(spec) },
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    },
   );
 }
 
-/** The first lines of a wrapper script: `spec`, read from its one argument. */
+/** The first lines of a wrapper script: `spec`, taken out of the environment. */
 export const READ_SPEC =
-  "const spec = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));\n";
+  `const spec = JSON.parse(process.env.${SPEC_VAR});\n` +
+  `delete process.env.${SPEC_VAR};\n` +
+  `delete process.env.${SCRIPT_VAR};\n`;
 
 export const PROBE = process.env['NODAL_CONSOLE_PROBE'] === '1';
 export const IN_CI = process.env['GITHUB_ACTIONS'] === 'true';
