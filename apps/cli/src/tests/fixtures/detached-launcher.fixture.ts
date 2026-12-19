@@ -21,7 +21,7 @@
 //
 //   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <mode>
 
-import { importEmbeddedPostgres } from '../../lib/embedded-postgres-module.ts';
+import { loadEmbeddedPostgres } from '@nodal-agents/test-kit';
 import { installSession, readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
 
 // The same in the test file: importing this script would run it.
@@ -45,7 +45,9 @@ const go = (): Promise<void> =>
 if (mode === 'package') {
   // The start of every version before #1263, word for word in what it asks the
   // package: create, then start; the postmaster is this process's child.
-  const EmbeddedPostgres = await importEmbeddedPostgres();
+  // The package's module, which the product no longer loads (#1297): through
+  // test-kit, its exit hook repaired.
+  const { ctor: EmbeddedPostgres } = await loadEmbeddedPostgres();
   const pg = new EmbeddedPostgres({
     databaseDir: dataDir,
     user: 'nodalai',
