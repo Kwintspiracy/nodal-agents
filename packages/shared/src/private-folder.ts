@@ -650,6 +650,7 @@ function setFolderList(dir: string, me: string, deadline: number): void {
   }
   let removal: string | null = null;
   try {
+    rmFollowingLinks(work);
     rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch (err) {
     removal = toolOutput(err);
@@ -676,6 +677,14 @@ function setFolderList(dir: string, me: string, deadline: number): void {
         `could not be removed: ${removal}`,
       'setting',
     );
+  }
+}
+
+function rmFollowingLinks(p: string): void {
+  if (statSync(p, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const n of readdirSync(p)) rmFollowingLinks(join(p, n));
+  } else {
+    rmSync(p, { force: true });
   }
 }
 
@@ -769,6 +778,7 @@ function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
       );
     }
     try {
+      rmFollowingLinks(work);
       rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch (err) {
       throw failed(`removing ${work}, a working folder a start that did not finish left`, err);
