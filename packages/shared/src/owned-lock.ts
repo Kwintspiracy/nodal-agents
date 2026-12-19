@@ -42,13 +42,19 @@
 // judged by the same rule. Of two processes that find the same dead holder,
 // one removes it and the other is told the lock is held.
 //
+// ONE ATTEMPT, ONE VERDICT. A take makes one attempt: the lock is free, or its
+// holder is proven gone, and it is taken; or a holder is running, and the take
+// says so at once, naming it. It never waits for a live holder: whoever asked
+// decides what to do with a held lock. (Within the attempt, a holder that
+// releases or ends while it is being looked at is looked at again: see
+// `attempt`.)
+//
 // SYNCHRONOUS OR NOT. Both forms run the same steps (`attempt` below):
 //   - `takeOwnedLock` is ASYNCHRONOUS: the marks are read by child processes
-//     it awaits, and a bounded wait (`waitMs`) sleeps on timers. For callers
-//     that can await: the CLI's start lock.
+//     it awaits. For callers that can await: the CLI's start lock.
 //   - `takeOwnedLockSync` is SYNCHRONOUS from end to end: the marks are read by
-//     child processes it blocks on, and a bounded wait blocks the thread. For
-//     a short lock around a synchronous write. It blocks for a PowerShell run
+//     child processes it blocks on. For a short lock around a synchronous
+//     write. It blocks for a PowerShell run
 //     (Windows) or a `ps` run (macOS) only the first time in a process (its
 //     own mark, kept: `ownBirthMarkSync`) and when it finds the lock held (the
 //     holder's mark); on Linux every reading is a file read.
@@ -353,33 +359,25 @@ export interface LockHooks<R> {
 }
 
 export interface OwnedLockOptions {
-  /** What the lock is held for, written in it and quoted to whoever finds it held. */
-  purpose: string;
   /**
-   * How long to keep trying while a LIVE holder has it, in ms; 0 (the default)
-   * fails at once. Never applies to an unconfirmed or unreadable lock.
+   * What the lock is held for, written in it and quoted to whoever finds it held.
    *
    * THE BOUND OF A TAKE, written here and nowhere else. A take lasts at most:
    *   1. the reading of this process's own mark (once per process: it is
    *      kept);
    *   2. one reading per holder it meets: a lock file held by a running
    *      process, the lock's own or, when a taker ended while holding it, a
-   *      takeover lock's. A holder whose mark was read in this take is not
-   *      read again (the marks read are kept by the lock's nonce);
-   *   3. `waitMs`, while a live holder has the lock, then one last try, which
-   *      may start as the wait ends;
-   *   4. on Windows only, for each takeover it makes (of its own lock or of a
+   *      takeover lock's;
+   *   3. on Windows only, for each takeover it makes (of its own lock or of a
    *      takeover lock): the removal of the ended holder's file, then the
    *      reading and the removal of the takeover lock. Each is retried under
    *      `retryTransientHold` while Windows answers EPERM, EACCES or EBUSY,
    *      so each can add up to RENAME_RETRY_MS, plus its last try.
-   * Each reading of a mark is bounded by PROBE_TIMEOUT_MS. So with no wait and
-   * one live holder met: up to PROBE_TIMEOUT_MS for its mark, plus
-   * PROBE_TIMEOUT_MS for this process's own the first time.
+   * Each reading of a mark is bounded by PROBE_TIMEOUT_MS. So with one live
+   * holder met: up to PROBE_TIMEOUT_MS for its mark, plus PROBE_TIMEOUT_MS for
+   * this process's own the first time.
    */
-  waitMs?: number;
-  /** Interval between two tries while waiting, in ms (default 20). */
-  pollMs?: number;
+  purpose: string;
 }
 
 export interface OwnedLock {
@@ -405,19 +403,6 @@ type Need = { kind: 'birth'; pid: number } | { kind: 'takeoverHeld'; holder: Loc
 type Answer = string | null | undefined;
 
 /**
- * The marks read during ONE take (across the tries of its wait), by the
- * nonce of the lock they were read for. A nonce names one taking of the lock,
- * by one process: its holder's pid, and so its mark, cannot change while that
- * file is there, unless the holder ends. What is kept can only make a take
- * wait wrongly (a holder that ended and whose pid was handed to a new process
- * in between still looks alive, until the take gives up), never give the lock
- * to two: "gone" still needs the pid to run no more, asked at every try, or a
- * mark read different, and a pid that once carried another mark can never be
- * the holder again. An unreadable mark is not kept: it is asked again.
- */
-type MarksRead = Map<string, string>;
-
-/**
  * The steps of one attempt, written once for both forms: they yield when an
  * answer must be awaited (a mark) or a test may stop them (a hook).
  */
@@ -425,7 +410,6 @@ function* attempt(
   path: string,
   me: LockHolder,
   isRunning: (pid: number) => boolean,
-  marks: MarksRead,
 ): Generator<Need, LockHolder | null, Answer> {
   let tookOver: LockHolder | null = null;
   // Three rounds cover every interleaving that ends well: the holder released
@@ -443,13 +427,7 @@ function* attempt(
     let running = isRunning(holder.pid);
     let birth: string | null = null;
     if (running) {
-      const known = marks.get(holder.nonce);
-      if (known !== undefined) {
-        birth = known;
-      } else {
-        birth = (yield { kind: 'birth', pid: holder.pid }) ?? null;
-        if (birth !== null) marks.set(holder.nonce, birth);
-      }
+      birth = (yield { kind: 'birth', pid: holder.pid }) ?? null;
       // The verdict is given on what is true AFTER the reading, which takes
       // time (a PowerShell run on Windows): the holder may have released the
       // lock meanwhile (another file, or none: the round starts again), or
@@ -480,7 +458,7 @@ function* attempt(
     // Gone. The right to remove ITS file is exclusive, keyed by its nonce.
     const takeover = `${path}.takeover-${holder.nonce}`;
     try {
-      yield* attempt(takeover, me, isRunning, marks);
+      yield* attempt(takeover, me, isRunning);
     } catch (err) {
       if (err instanceof OwnedLockError && err.code === 'LOCK_HELD') {
         throw new OwnedLockError(
@@ -533,9 +511,8 @@ function* attempt(
 }
 
 /**
- * Take the lock at `path`, SYNCHRONOUSLY, or throw `OwnedLockError`. See the
- * header for what blocks and for how long. While waiting (`waitMs`), the
- * thread sleeps between tries.
+ * Take the lock at `path`, SYNCHRONOUSLY, or throw `OwnedLockError`: one
+ * attempt. See the header for what blocks and for how long.
  */
 export function takeOwnedLockSync(
   path: string,
@@ -543,43 +520,19 @@ export function takeOwnedLockSync(
 ): OwnedLock {
   const probes = opts.probes ?? systemSyncProbes;
   const me = newHolder(opts.purpose, probes.ownBirth());
-  const deadline = Date.now() + (opts.waitMs ?? 0);
-  const marks: MarksRead = new Map();
-  for (;;) {
-    try {
-      const tookOver = runSync(attempt(path, me, probes.isRunning, marks), probes, opts.hooks);
-      return held(path, me, tookOver);
-    } catch (err) {
-      if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
-      sleepSync(Math.min(opts.pollMs ?? 20, Math.max(0, deadline - Date.now())));
-    }
-  }
+  const tookOver = runSync(attempt(path, me, probes.isRunning), probes, opts.hooks);
+  return held(path, me, tookOver);
 }
 
-/** Take the lock at `path`, without blocking the thread, or throw `OwnedLockError`. */
+/** Take the lock at `path`, without blocking the thread, or throw `OwnedLockError`: one attempt. */
 export async function takeOwnedLock(
   path: string,
   opts: OwnedLockOptions & { probes?: LockProbes; hooks?: LockHooks<void | Promise<void>> },
 ): Promise<OwnedLock> {
   const probes = opts.probes ?? systemProbes;
   const me = newHolder(opts.purpose, await probes.ownBirth());
-  const deadline = Date.now() + (opts.waitMs ?? 0);
-  const marks: MarksRead = new Map();
-  for (;;) {
-    try {
-      const tookOver = await runAsync(
-        attempt(path, me, probes.isRunning, marks),
-        probes,
-        opts.hooks,
-      );
-      return held(path, me, tookOver);
-    } catch (err) {
-      if (!retryable(err, deadline)) throw stillHeld(err, opts.waitMs);
-      await new Promise((r) =>
-        setTimeout(r, Math.min(opts.pollMs ?? 20, Math.max(0, deadline - Date.now()))),
-      );
-    }
-  }
+  const tookOver = await runAsync(attempt(path, me, probes.isRunning), probes, opts.hooks);
+  return held(path, me, tookOver);
 }
 
 function runSync(
@@ -632,25 +585,6 @@ function newHolder(purpose: string, birth: string | null): LockHolder {
     purpose,
     since: new Date().toISOString(),
   };
-}
-
-function retryable(err: unknown, deadline: number): boolean {
-  return err instanceof OwnedLockError && err.code === 'LOCK_HELD' && Date.now() < deadline;
-}
-
-/** The last refusal, saying how long it was waited for when it was. */
-function stillHeld(err: unknown, waitMs: number | undefined): unknown {
-  if (!(err instanceof OwnedLockError) || err.code !== 'LOCK_HELD' || !waitMs) return err;
-  return new OwnedLockError(
-    'LOCK_HELD',
-    err.path,
-    `${err.detail} It was still held after ${waitMs} ms.`,
-    err.holder,
-  );
-}
-
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function held(path: string, me: LockHolder, tookOver: LockHolder | null): OwnedLock {
