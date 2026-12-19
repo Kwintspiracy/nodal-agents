@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { createClient, sql } from '@nodal-agents/db';
 import { watchProcess } from '@nodal-agents/test-kit';
 import { embeddedPostgres } from './embedded-postgres-available.ts';
+import { stopTestCluster } from './cluster-probe.ts';
 
 const canStartCluster = embeddedPostgres.available;
 if (!canStartCluster) {
@@ -57,10 +58,13 @@ afterAll(async () => {
   if (handle) {
     const began = Date.now();
     const stopped = await Promise.race([
-      handle
-        .stop()
-        .then(() => true)
-        .catch(() => true),
+      stopTestCluster(handle).then(
+        () => true,
+        (err: unknown) => {
+          console.warn(`\n[tests] ${err instanceof Error ? err.message : String(err)}\n`);
+          return true;
+        },
+      ),
       new Promise<boolean>((r) => setTimeout(() => r(false), STOP_BUDGET_MS)),
     ]);
     if (!stopped) {

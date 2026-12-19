@@ -5,11 +5,12 @@ import {
   type ClusterProbeDeps,
   type ClusterProbeOutcome,
 } from './cluster-probe.ts';
+import type { StopResult } from '../lib/postgres.ts';
 
 /** A cluster double: its state is what the test reads, never a count of calls. */
 interface FakeCluster {
   state: 'running' | 'stopped';
-  stop: () => Promise<void>;
+  stop: () => Promise<StopResult>;
 }
 
 /** A machine double: what it started, and where each step fails. */
@@ -28,8 +29,9 @@ function machine(fail: { pgCtl?: true; start?: true; register?: true; stop?: tru
       const cluster: FakeCluster = {
         state: 'running',
         stop: async () => {
-          if (fail.stop) throw new Error('pg_ctl stop timed out');
+          if (fail.stop) return { state: 'still-running', pid: 4242, budgetMs: 60_000 };
           cluster.state = 'stopped';
+          return { state: 'stopped', pid: 4242 };
         },
       };
       clusters.push(cluster);
@@ -92,7 +94,7 @@ describe('the real-cluster probe never loses the cluster it started', () => {
   it('a started cluster that then cannot be stopped is not an answer: it throws, naming its folder', async () => {
     const m = machine({ register: true, stop: true });
     await expect(probeCluster(m.deps, '/tmp/probe')).rejects.toThrow(
-      'the probe started a cluster, then failed (cannot write the cluster registry), and could not stop it (pg_ctl stop timed out): a postmaster may still be running against /tmp/probe',
+      'the probe started a cluster, then failed (cannot write the cluster registry), and could not stop it (The database (pid 4242) is still running 60 s after it was asked to stop; `nodal-agents down` stops it.): a postmaster may still be running against /tmp/probe',
     );
   });
 });

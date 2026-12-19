@@ -182,16 +182,6 @@ describe('architecture invariants', () => {
         line: 'return cluster.getPgClient(database, PG_HOST);',
         why: 'clusterClient itself',
       },
-      {
-        file: 'apps/cli/src/tests/detach-start-fails-loud.test.ts',
-        line: 'getPgClient() {',
-        why: 'a fake of the package class: startEmbeddedPostgres opens it through installDbClient; it connects nowhere',
-      },
-      {
-        file: 'apps/cli/src/tests/postgres-auth-failure.test.ts',
-        line: 'return { getPgClient: () => ({ connect, end: async () => {} }) };',
-        why: 'a fake of the package object: startAndWaitUntilReady opens it through installDbClient; it connects nowhere',
-      },
     ];
     const repo = join(srcDir, '..', '..', '..');
     const found = ['apps', 'packages', 'scripts'].flatMap((root) =>

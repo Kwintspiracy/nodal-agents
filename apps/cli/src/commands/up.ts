@@ -22,7 +22,10 @@ import {
   runMigrations,
   findMigrationGaps,
   repairMigrations,
-  stopOrphanPostgres,
+  stopCluster,
+  describeStopResult,
+  withDatabaseState,
+  CLUSTER_STOP_BUDGET_MS,
   livePostmasterPid,
   postgresProcessesForDataDir,
 } from '../lib/postgres.ts';
@@ -562,23 +565,25 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // name: a postmaster could stay alive while `up` announced "Orphans cleaned
     // up" and started a second server on the same data dir.
     const pgOrphans = orphans.filter((o) => o.name === 'postgres');
-    // The graceful stop goes through the pid we DECIDED — `stopOrphanPostgres`
-    // refuses when the lockfile names anything else, because `pg_ctl` would
-    // signal that other pid instead of ours. When it refuses, or fails, the
-    // loop below stops each pid itself; the shared-memory section is then left
-    // to the postmaster's own exit, which is the risk we take knowingly rather
-    // than signalling a process we did not identify.
-    //
-    // Ownership is re-read RIGHT HERE too, not just before the kills below
-    // (pass-9 finding R1): the set was decided back at the port pre-flight, and
-    // a postmaster that died in between can have left its pid to a stranger
-    // whose number the stale lockfile still matches. `stopOrphanPostgres`
-    // compares pids, not processes, so without this the graceful stop was the
-    // one step no fresh confirmation covered.
-    const postmasterPid = pgOrphans[0]?.pid;
-    if (postmasterPid !== undefined) {
-      const confirmedNow = new Set<number>((await postgresProcessesForDataDir()).owned);
-      if (confirmedNow.has(postmasterPid)) await stopOrphanPostgres(postmasterPid);
+    // The graceful stop is the one stop (`stopCluster`): it reads the
+    // lockfile and the ownership NOW (pass-9 finding R1: the set above was
+    // decided at the port pre-flight), signals only a postmaster it can prove
+    // is this install's, and reads the state again.
+    //   · stopped, or no postmaster any more: the loop below finishes off any
+    //     backend left;
+    //   · still running at the bound: the loop below stops each pid itself
+    //     (#1265 owns that kill), as before;
+    //   · refused, or the state could not be read: the start stops here, with
+    //     the reason. Signalling a postmaster nothing identified, or starting a
+    //     second server over one, is what this refusal exists to prevent.
+    if (pgOrphans.length > 0) {
+      const database = await stopCluster(PG_DATA_DIR, CLUSTER_STOP_BUDGET_MS);
+      if (database.state === 'refused' || database.state === 'unknown') {
+        throw new Error(
+          `A Postgres left by an earlier start runs on the data directory ${PG_DATA_DIR}, ` +
+            `and it was not stopped.\n  ${describeStopResult(database)}`,
+        );
+      }
     }
     // The set was decided BEFORE the graceful stop. A pid freed by that stop and
     // handed to a stranger would pass `isPidAlive` and take the SIGKILL below,
@@ -854,12 +859,10 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const pgSpinner = ora('Starting embedded Postgres…').start();
   let pg: Awaited<ReturnType<typeof startEmbeddedPostgres>>;
   try {
-    // `--detach`: the cluster must outlive this launcher, so it is spawned
-    // detached and released from the package's stop-at-exit just before the
-    // exit below (#835). A foreground `up` keeps both: Ctrl+C stops everything.
-    pg = await startEmbeddedPostgres(undefined, config.ports.postgres, pgPassword, undefined, {
-      detached: opts.detach === true,
-    });
+    // The cluster is started by pg_ctl and is not a child of this process, on
+    // every system: `--detach` has nothing to release, and a foreground `up`
+    // stops it on Ctrl+C (`shutdown` below).
+    pg = await startEmbeddedPostgres(undefined, config.ports.postgres, pgPassword);
     pgSpinner.succeed(chalk.green(`Postgres ready on port ${config.ports.postgres}`));
   } catch (err) {
     pgSpinner.fail('Failed to start Postgres');
@@ -885,8 +888,25 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     web: null,
   };
 
-  /** Tear down whatever is up, in reverse order of start. Idempotent. */
-  const shutdown = async (cause = 'signal'): Promise<void> => {
+  /**
+   * An error path after the database started: the database is stopped, and
+   * the original error is thrown, its text word for word followed by the
+   * state the database was left in. The exit is non-zero, as before.
+   */
+  const stopDatabaseAndThrow = async (err: unknown): Promise<never> => {
+    throw withDatabaseState(err, await pg.stop(CLUSTER_STOP_BUDGET_MS));
+  };
+
+  /**
+   * Tear down whatever is up, in reverse order of start. Idempotent.
+   * `stopDeadline` is when the database's stop must be over, counted from the
+   * event that asked for the shutdown: the stop gets what REMAINS of it once
+   * the runner and the web are down.
+   */
+  const shutdown = async (
+    cause = 'signal',
+    stopDeadline = Date.now() + CLUSTER_STOP_BUDGET_MS,
+  ): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     // Written BEFORE the teardown, not after: a shutdown that hangs or is
@@ -906,11 +926,22 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     if (swept.length > 0) {
       console.log(chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`));
     }
-    // Graceful, always: pg.stop() runs `pg_ctl stop -m fast`, which releases the
-    // Win32 shared-memory section. A hard kill here would leak it.
-    await pg.stop();
+    // The one stop (`stopCluster`): `pg_ctl stop -m fast`, which releases the
+    // Win32 shared-memory section, then the state read again and said.
+    const stopBudgetMs = Math.max(0, stopDeadline - Date.now());
+    const database = await pg.stop(stopBudgetMs);
+    // The budget is said with the state: a `still-running` here is the bound
+    // reached, the one line left of it once the launcher is gone.
+    logLauncherEvent('shutdown-database', `state=${database.state} budgetMs=${stopBudgetMs}`);
     clearPids();
+    const settled = database.state === 'stopped' || database.state === 'absent';
+    console.log((settled ? chalk.gray : chalk.yellow)(`  ${describeStopResult(database)}`));
     console.log(chalk.green('  Stopped. Goodbye!'));
+    // Exit 0 whatever the database was left as, on purpose: this stop was asked
+    // for (a signal, a service that ended), and a supervisor restarts `up` on a
+    // non-zero exit (`autostart.ts`: launchd `KeepAlive` with
+    // `SuccessfulExit` false, systemd `Restart=on-failure`). What was left is
+    // said on the line above, and `nodal-agents down` stops it.
     process.exit(0);
   };
 
@@ -927,8 +958,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     migrateSpinner.succeed(chalk.green('Migrations applied'));
   } catch (err) {
     migrateSpinner.fail('Migration failed');
-    await pg.stop();
-    throw err;
+    return stopDatabaseAndThrow(err);
   }
 
   // ── 3.2 A migration the migrator SKIPPED (issue #298) ─────────────────────
@@ -947,8 +977,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const gapSpinner = ora('Checking the migration journal…').start();
   let gaps = await findMigrationGaps(databaseUrl, vectorPatched).catch(async (err: unknown) => {
     gapSpinner.fail('Could not read the migration journal');
-    await pg.stop();
-    throw err;
+    return stopDatabaseAndThrow(err);
   });
 
   if (gaps.length > 0 && opts.repairMigrations === true) {
@@ -958,8 +987,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       gapSpinner.succeed(chalk.green(`Repaired: ${repaired.map((g) => g.tag).join(', ')}`));
     } catch (err) {
       gapSpinner.fail('Repair failed');
-      await pg.stop();
-      throw err;
+      return stopDatabaseAndThrow(err);
     }
     // Relu, jamais déduit : une réparation qui a rendu sans lever ne prouve
     // pas que la base est complète.
@@ -970,9 +998,10 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     gapSpinner.fail(
       `${gaps.length} migration${gaps.length === 1 ? '' : 's'} in the journal never reached this database`,
     );
-    await pg.stop();
-    throw new Error(
-      migrationGapRefusal(gaps, { dev: opts.dev === true, detach: opts.detach === true }),
+    return stopDatabaseAndThrow(
+      new Error(
+        migrationGapRefusal(gaps, { dev: opts.dev === true, detach: opts.detach === true }),
+      ),
     );
   }
   gapSpinner.succeed(chalk.green('Migration journal complete'));
@@ -992,8 +1021,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       await assertMasterKeyRestorable(db);
     } catch (err) {
       await close();
-      await pg.stop();
-      throw err;
+      return stopDatabaseAndThrow(err);
     }
     await close();
   }
@@ -1016,8 +1044,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       seedSpinner.succeed(chalk.green('Seed complete'));
     } catch (err) {
       seedSpinner.fail('Seed failed');
-      await pg.stop();
-      throw err;
+      return stopDatabaseAndThrow(err);
     }
   }
 
@@ -1175,7 +1202,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // `nodal-agents up` to fail at health check: the new runner can't bind on
     // :3001 because the old one is still alive behind a dead cmd.exe parent.
     await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
-    await pg.stop();
+    const database = await pg.stop(CLUSTER_STOP_BUDGET_MS);
     clearPids();
     if (err instanceof ServiceExitedError) {
       // A server that ended its start BECAUSE another program listens on the
@@ -1184,8 +1211,10 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       // own processes are stopped above. Any other exit is reported as itself
       // (`conflictSaidByServer`): said above, with the log tail.
       const late = await conflictSaidByServer(err, config.ports);
-      if (late.length > 0) throw new Error(portConflictRefusal(late, CONFIG_FILE));
-      throw err;
+      if (late.length > 0) {
+        throw withDatabaseState(new Error(portConflictRefusal(late, CONFIG_FILE)), database);
+      }
+      throw withDatabaseState(err, database);
     }
     // The first run on a fresh machine is slow (Postgres binary fetched at
     // runtime, a large module graph loaded off a cold disk cache). A retry runs
@@ -1197,7 +1226,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
           '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
       ),
     );
-    throw err;
+    throw withDatabaseState(err, database);
   }
 
   // ── 7.5 Non-blocking version notice ──────────────────────────────────────
@@ -1302,14 +1331,11 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // the launcher can still tell them anything (issue #111, point 3).
     console.log(chalk.gray(`  ${LAUNCHER_LOG}   what the launcher saw`));
     console.log('');
-    // The runner and the web were spawned detached and unref'd. Postgres was
-    // spawned detached too, but it is a CHILD of this launcher — not a pg_ctl
-    // daemon — and `embedded-postgres` stops every cluster it started when the
-    // process exits, so it is released from that hook here; `nodal-agents down`
-    // stops it by its data directory afterwards (#835). Nothing else holds the
-    // loop except the fire-and-forget version check above, whose 3s timer would
-    // otherwise sit between the user and the prompt.
-    pg.outliveLauncher();
+    // The runner and the web were spawned detached and unref'd; Postgres was
+    // started by pg_ctl and is no child of this launcher. `nodal-agents down`
+    // stops it by its data directory (#835). Nothing else holds the loop except
+    // the fire-and-forget version check above, whose 3s timer would otherwise
+    // sit between the user and the prompt.
     process.exit(0);
   }
 

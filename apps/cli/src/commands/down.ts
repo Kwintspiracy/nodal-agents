@@ -1,7 +1,6 @@
 // down.ts — stop all background Nodal-Agents processes (runner, web, postgres)
 
 import chalk from 'chalk';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   readPids,
@@ -9,7 +8,6 @@ import {
   clearPids,
   isPidAlive,
   killPidTree,
-  waitForPidDead,
   sweepRecordedChildren,
   ProcessReading,
   recordedRoot,
@@ -22,7 +20,9 @@ import {
   readPostmasterPid,
   postgresProcessesForDataDir,
   resolvePgCtl,
-  stopOrphanPostgres,
+  stopCluster,
+  CLUSTER_STOP_BUDGET_MS,
+  type StopDeps,
 } from '../lib/postgres.ts';
 import {
   confirmRecordedPid,
@@ -163,53 +163,42 @@ async function killPid(pid: number, label: string, ctx: KillContext): Promise<Ki
 }
 
 /**
- * How long a graceful Postgres stop may take before `down` stops waiting on it.
- *
- * Generous: `pg_ctl stop -m fast` is normally a second or two, and a postmaster
- * winding down background workers can be slower. What this exists to rule out
- * is the UNBOUNDED case — a cluster in crash recovery, where the stop was
- * measured not returning at all (issue #127, closed by this budget rather than
- * deferred).
- */
-const GRACEFUL_STOP_BUDGET_MS = 60_000;
-
-/**
- * `pg.stop()`, with a deadline. True when it returned inside the budget —
- * including when it threw, which is a real answer and the caller's re-probe
- * knows what to do with it. False when the budget ran out first.
- *
- * The stop is not cancelled, because it cannot be: `pg_ctl` is a process and it
- * keeps going. What is abandoned is the WAIT.
- */
-export async function stopWithinBudget(
-  pg: { stop: () => Promise<void> },
-  budgetMs: number,
-): Promise<boolean> {
-  return await Promise.race([
-    pg
-      .stop()
-      .then(() => true)
-      .catch(() => true),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), budgetMs)),
-  ]);
-}
-
-/**
- * What became of Postgres. `alive`, `foreign`, `unconfirmed` and `no-pid` are
- * the outcomes where `down` did not stop it: the summary names the REASON and
- * `down` exits non-zero. `none` is a lockfile that was never there or names a
- * dead pid.
+ * What became of Postgres: `stopCluster`'s result, in `down`'s words. Every
+ * outcome but `stopped` and `none` is one where `down` did not stop it: the
+ * summary names the REASON and `down` exits non-zero. `none` is a lockfile
+ * that was never there or names a dead pid.
  *
  *   - `alive`: ours (the probe owns the pid) and still up after the stop;
  *   - `foreign`: a reading was taken and the pid is NOT this install's
  *     postmaster (a process that inherited the number of a dead one);
  *   - `unconfirmed`: nothing could confirm it either way (macOS, no proof);
- *   - `no-pid`: the lockfile names no readable pid (or another data dir).
+ *   - `no-pid`: the lockfile names no readable pid (or another data dir);
+ *   - `root`: this `down` runs as root, and pg_ctl refuses to;
+ *   - `refused`: pg_ctl answered no, could not be run, or the lockfile
+ *     changed between the decision and the stop;
+ *   - `unknown`: the state of the data directory could not be read.
  */
-export type PostgresOutcome = 'stopped' | 'none' | 'alive' | 'foreign' | 'unconfirmed' | 'no-pid';
+export type PostgresOutcome =
+  | 'stopped'
+  | 'none'
+  | 'alive'
+  | 'foreign'
+  | 'unconfirmed'
+  | 'no-pid'
+  | 'root'
+  | 'refused'
+  | 'unknown';
 
 /** Why a service is still there after `down`: one vocabulary for the summary and for `reset`. */
-export type UnstoppedReason = 'running' | 'unidentified' | 'foreign' | 'unconfirmed' | 'no-pid';
+export type UnstoppedReason =
+  | 'running'
+  | 'unidentified'
+  | 'foreign'
+  | 'unconfirmed'
+  | 'no-pid'
+  | 'root'
+  | 'refused'
+  | 'unknown';
 
 export interface UnstoppedService {
   service: 'runner' | 'web' | 'postgres';
@@ -231,6 +220,12 @@ export function describeUnstopped(u: UnstoppedService): string {
       return `${who}: could not be confirmed as this install's postmaster; not signalled`;
     case 'no-pid':
       return `${who}: postmaster.pid names no readable pid (or another data dir); nothing to signal`;
+    case 'root':
+      return `${who}: pg_ctl refuses to run as root; not signalled`;
+    case 'refused':
+      return `${who}: pg_ctl did not stop it (see above)`;
+    case 'unknown':
+      return `${who}: its state could not be read (see above)`;
   }
 }
 
@@ -305,136 +300,54 @@ async function postgresRefusalText(pgPid: number, claim: ClaimVerdict): Promise<
 }
 
 /**
- * Stop the embedded Postgres gracefully via `pg.stop()` (which invokes
- * `pg_ctl stop -m fast`). A clean shutdown releases the Win32 shared-memory
- * section properly; a hard SIGTERM/SIGKILL on the postmaster pid leaves
- * orphaned kernel objects and the next `up` then fails with "pre-existing
- * shared memory block is still in use" until the machine reboots.
+ * Stop the embedded Postgres through the one stop (`stopCluster`): `pg_ctl
+ * stop -m fast` on a postmaster proven to be this install's, within
+ * CLUSTER_STOP_BUDGET_MS, then the state read again. A clean shutdown releases
+ * the Win32 shared-memory section; a hard kill leaves it orphaned and the next
+ * `up` fails with "pre-existing shared memory block is still in use".
  *
- * Returns true if a stop was attempted (postmaster.pid existed), false if
- * Postgres wasn't running per its lockfile.
+ * The ownership is `down`'s ONE reading (the KillContext), handed to the stop:
+ * runner, web, the sweep and Postgres are judged on the same evidence.
+ * What comes back is said here, and mapped to `down`'s outcomes; every outcome
+ * but `stopped` and `none` makes `down` exit non-zero.
  */
-export async function stopPostgresGracefully(ctx: KillContext): Promise<PostgresOutcome> {
+export async function stopPostgresGracefully(
+  ctx: KillContext,
+  deps: Omit<StopDeps, 'ownership'> = {},
+): Promise<PostgresOutcome> {
   const pidFile = join(PG_DATA_DIR, 'postmaster.pid');
-  if (!existsSync(pidFile)) return 'none';
-
-  // Captured BEFORE the stop: pg.stop() removes the lockfile, so afterwards
-  // there is nothing left to read the pid from.
-  const pgPid = readPostmasterPid(PG_DATA_DIR);
-
-  // Is that pid CONFIRMED ours? `pg_ctl stop` re-reads the lockfile and signals
-  // WHATEVER pid it names, so the question is settled BEFORE it is asked: the
-  // same rule as runner and web, a pid nothing identifies is never signalled.
-  //
-  // The probe answers three ways, and two of them are refusals:
-  //   - owned: the data dir claims the pid and a fresh reading agrees;
-  //   - not-ours: a DISPROOF was obtained (the pid is not a postgres, both dates
-  //     are known and disagree, or the kernel says it runs out of another
-  //     directory): the lockfile names somebody else's process;
-  //   - unknown: anything missing or unreadable (no table, no creation date, no
-  //     lockfile start time, a question the platform cannot answer). A missing
-  //     date is never a mismatch. `owned` stays empty; an empty set is an
-  //     answer, not a licence.
-  // A lockfile whose pid is not even alive has nothing left to signal.
-  if (pgPid === null) {
-    // A lockfile with no readable pid names nothing to stop; claiming "Stopped"
-    // over it would be the lie the re-probe below exists to prevent.
-    console.log(
-      chalk.yellow(
-        `  postgres was NOT stopped — ${pidFile} exists but names no pid.\n` +
-          '    Nothing was signalled.',
-      ),
-    );
-    process.stderr.write(`KILL_REFUSED code=POSTGRES_UNCONFIRMED lockfile=${pidFile}\n`);
-    return 'no-pid';
-  }
-  const confirmed = ctx.ownedPostgresPids.has(pgPid);
-  if (!confirmed) {
-    if (!isPidAlive(pgPid)) {
-      console.log(
-        chalk.gray(`  postgres (pid ${pgPid}) was already stopped (stale postmaster.pid left)`),
-      );
+  const result = await stopCluster(PG_DATA_DIR, CLUSTER_STOP_BUDGET_MS, {
+    ...deps,
+    ownership: async () => ({ owned: ctx.ownedPostgresPids, claim: ctx.postgresClaim }),
+  });
+  switch (result.state) {
+    case 'absent': {
+      // A lockfile whose pid has exited: said, as before. No lockfile: nothing
+      // was running, nothing to say (the summary says it).
+      const stale = readPostmasterPid(PG_DATA_DIR);
+      if (stale !== null) {
+        console.log(
+          chalk.gray(`  postgres (pid ${stale}) was already stopped (stale postmaster.pid left)`),
+        );
+      }
       return 'none';
     }
-    console.log(chalk.yellow(await postgresRefusalText(pgPid, ctx.postgresClaim)));
-    const foreign = ctx.postgresClaim.verdict === 'not-ours';
-    const code = foreign ? 'FOREIGN_POSTGRES' : 'POSTGRES_UNCONFIRMED';
-    process.stderr.write(`KILL_REFUSED code=${code} pid=${pgPid} lockfile=${pidFile}\n`);
-    return foreign ? 'foreign' : 'unconfirmed';
-  }
-
-  try {
-    // `pg_ctl stop -m fast` against the pid the lockfile names — the same stop
-    // `up` uses for an orphan and the cluster handle uses for its own. A fresh
-    // `EmbeddedPostgres` handle used to stand here, and its `.stop()` opens with
-    // `if (!this.process) return;`: a handle that never started the cluster has
-    // no process, so `down` — which is always a different process from the
-    // `up` that started Postgres — signalled NOTHING and then reported
-    // "STILL RUNNING" fifteen seconds later (#767; the same defect as R3 in
-    // `stopOrphanPostgres`, left unfixed in this one caller).
-    //
-    // `pgPid` is OWNED here (checked above); `stopOrphanPostgres` re-checks that
-    // the lockfile still names it, so a lockfile that changed meanwhile is not obeyed.
-    const pg = {
-      stop: async (): Promise<void> => {
-        if (pgPid !== null) await stopOrphanPostgres(pgPid, PG_DATA_DIR);
-      },
-    };
-    // BOUNDED. `pg_ctl stop -m fast` returns once the postmaster has rolled
-    // back and detached its shared memory, and a postmaster in CRASH RECOVERY
-    // does not get there quickly — measured not returning at all within 60s on
-    // GitHub's Linux runner, after a backend had been killed from outside
-    // (`postgres-logging.pg.test.ts`, 2026-09-16). Unbounded, that is a `down`
-    // that sits in the user's terminal saying nothing, forever.
-    //
-    // Past the budget the stop is abandoned, not retried harder: the re-probe
-    // below is already the part that decides what to claim, and it has the
-    // right message for a Postgres that is still up — including the force-kill
-    // command, printed only for a pid we confirmed.
-    if (!(await stopWithinBudget(pg, GRACEFUL_STOP_BUDGET_MS))) {
-      console.log(
-        chalk.yellow(
-          `  postgres (pid ${pgPid ?? 'unknown'}) did not finish a graceful stop within ` +
-            `${GRACEFUL_STOP_BUDGET_MS / 1000}s.\n` +
-            `    A postmaster that is recovering from a crashed backend can take longer than\n` +
-            `    that. Nothing else was signalled; what it is doing now is reported below.`,
-        ),
-      );
-    }
-
-    // RE-PROBE before claiming anything. `pg.stop()` resolving means pg_ctl was
-    // invoked, not that the postmaster is gone — and this is the one service
-    // whose survival poisons the NEXT boot, because a live postmaster keeps the
-    // Win32 shared-memory section attached to the data dir and the next `up`
-    // then dies on FATAL "pre-existing shared memory block is still in use".
-    // Claiming "Stopped postgres (graceful)" over a postgres that is still
-    // running is exactly the lie this file's header says was fixed for
-    // runner/web, and it sent a real diagnosis down the wrong path on
-    // 2026-08-20. Same discipline as killPid above: verify, then speak.
-    // …but give it a moment to actually go. `pg_ctl stop -m fast` returns once
-    // the signal is delivered, not once the postmaster has finished rolling back
-    // and detaching its shared memory — a second or two on a busy machine, more
-    // while background workers wind down. Probing the instant it returns made
-    // `down` announce a stuck Postgres, in red, with a Stop-Process command to
-    // run, three times out of three in an external validation on 2026-08-21 —
-    // and all three pids were gone seconds later.
-    //
-    // A warning that cries wolf is worse than none: this same message DOES
-    // report a real, boot-poisoning failure, and it only keeps that weight if it
-    // never fires on a Postgres that was merely still on its way out.
-    const pgGone = pgPid === null || (await waitForPidDead(pgPid, 15_000));
-    if (!pgGone) {
-      // The command is printed only for a pid we CONFIRMED (the refusal above
-      // returned for any other): handing the user a force-kill for a number
+    case 'stopped':
+      console.log(chalk.green('  Stopped postgres (graceful)'));
+      return 'stopped';
+    case 'still-running': {
+      // The command is printed only for a pid we CONFIRMED: stopCluster asks
+      // pg_ctl for nothing else. Handing the user a force-kill for a number
       // nobody identified is the same defect as making the kill ourselves, one
       // indirection removed (#100, path 3).
       const killCmd =
         process.platform === 'win32'
-          ? `powershell Stop-Process -Id ${pgPid} -Force`
-          : `kill -9 ${pgPid}`;
+          ? `powershell Stop-Process -Id ${result.pid} -Force`
+          : `kill -9 ${result.pid}`;
       console.log(
         chalk.red(
-          `  postgres (pid ${pgPid}) is STILL RUNNING after a graceful stop\n` +
+          `  postgres (pid ${result.pid}) is STILL RUNNING ${result.budgetMs / 1000}s after a graceful stop\n` +
+            `    A postmaster recovering from a crashed backend can take longer than that.\n` +
             `    It holds the shared-memory block for the data dir, so the next ` +
             `\`up\` will fail.\n` +
             `    Fix: ${killCmd}`,
@@ -442,12 +355,49 @@ export async function stopPostgresGracefully(ctx: KillContext): Promise<Postgres
       );
       return 'alive';
     }
-
-    console.log(chalk.green('  Stopped postgres (graceful)'));
-    return 'stopped';
-  } catch (err) {
-    console.log(chalk.red(`  Failed to stop postgres gracefully: ${String(err)}`));
-    return isPidAlive(pgPid) ? 'alive' : 'stopped';
+    case 'unknown':
+      console.log(
+        chalk.red(
+          `  postgres was NOT confirmed stopped: the state of ${PG_DATA_DIR} could not be read ` +
+            `(${result.reason}).\n` +
+            `    ${result.stopRequested ? 'A stop had been requested.' : 'Nothing was signalled.'}`,
+        ),
+      );
+      return 'unknown';
+    case 'refused':
+      switch (result.code) {
+        case 'NO_PID':
+          console.log(
+            chalk.yellow(
+              `  postgres was NOT stopped — ${pidFile} names no readable pid for this data dir.\n` +
+                '    Nothing was signalled.',
+            ),
+          );
+          return 'no-pid';
+        case 'FOREIGN':
+        case 'UNCONFIRMED':
+          console.log(chalk.yellow(await postgresRefusalText(result.pid ?? 0, ctx.postgresClaim)));
+          return result.code === 'FOREIGN' ? 'foreign' : 'unconfirmed';
+        case 'ROOT':
+          console.log(
+            chalk.yellow(
+              `  postgres (pid ${result.pid ?? 'unknown'}) was NOT stopped — pg_ctl refuses to run ` +
+                'as root.\n    Nothing was signalled. Run `nodal-agents down` from the account ' +
+                'that started Nodal-Agents.',
+            ),
+          );
+          return 'root';
+        case 'LOCKFILE_CHANGED':
+        case 'PG_CTL_NOT_FOUND':
+        case 'PG_CTL_REFUSED':
+          console.log(
+            chalk.red(
+              `  postgres (pid ${result.pid ?? 'unknown'}) was NOT stopped — ${result.detail}.\n` +
+                `    What else to do:\n${(await postgresStopByHandLines(result.pid)).join('\n')}`,
+            ),
+          );
+          return 'refused';
+      }
   }
 }
 
@@ -526,7 +476,7 @@ export async function runDown(): Promise<DownResult> {
   if (postgres === 'stopped') stopped++;
   if (postgres === 'alive') {
     unstopped.push({ service: 'postgres', pid: postgresPid, reason: 'running' });
-  } else if (postgres === 'foreign' || postgres === 'unconfirmed' || postgres === 'no-pid') {
+  } else if (postgres !== 'stopped' && postgres !== 'none') {
     unstopped.push({ service: 'postgres', pid: postgresPid, reason: postgres });
   }
 

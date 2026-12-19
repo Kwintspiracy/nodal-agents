@@ -12,9 +12,9 @@
 // default Linux CI as well as on Windows: nothing here asks the OS anything.
 // The stranger is a real process, the lockfile a real file under a temp
 // NODALAI_HOME (never the owner's `~/.nodalai`); what is asserted is the
-// refusal line, the stranger still alive and the lockfile untouched. The stop
-// itself is replaced at the module boundary — the one thing that must NOT happen
-// in the refusal cases is for it to be reached.
+// refusal line, the stranger still alive and the lockfile untouched. The one
+// stop (`stopCluster`) runs for real; only its `pg_ctl stop` is replaced — the
+// one thing that must NOT happen in the refusal cases is for it to be reached.
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,12 +28,13 @@ const home = await vi.hoisted(async () => {
   return dir;
 });
 
-// A signal-sent record, not a call count: the fake stop does what the real one
-// does to its target (ends it), so a case that wrongly reaches it also ends the
-// stranger and the "still alive" assertions go red.
+// A signal-sent record, not a call count: the fake `pg_ctl stop` does what the
+// real one does to its target (ends the pid the lockfile names), so a case that
+// wrongly reaches it also ends the stranger and the "still alive" assertions go
+// red.
 //
 // The fake ends its target through the stranger's own handle, never by the bare
-// number (#841): a wrong `decidedPid` is recorded, and signals nobody else.
+// number (#841): a wrong pid is recorded, and signals nobody else.
 const stops = vi.hoisted(() => ({
   pids: [] as number[],
   held: null as null | { pid?: number; kill: () => boolean },
@@ -46,11 +47,33 @@ vi.mock('../lib/postgres.ts', async (importOriginal) => {
     ...original,
     // A fixed path with a space and an apostrophe: the printed lines must survive both.
     resolvePgCtl: async (): Promise<string | null> => FAKE_PG_CTL,
-    stopOrphanPostgres: async (decidedPid: number): Promise<boolean> => {
-      stops.pids.push(decidedPid);
-      if (stops.held?.pid === decidedPid) stops.held.kill();
-      return true;
-    },
+    stopCluster: (
+      dataDir: string,
+      budgetMs: number,
+      deps: Parameters<typeof original.stopCluster>[2] = {},
+    ) =>
+      original.stopCluster(dataDir, budgetMs, {
+        ...deps,
+        // pg_ctl signals the pid the lockfile names when it runs.
+        runStop: async () => {
+          const named = Number.parseInt(
+            (await import('node:fs'))
+              .readFileSync(`${dataDir}/postmaster.pid`, 'utf-8')
+              .split('\n')[0]!,
+            10,
+          );
+          stops.pids.push(named);
+          if (stops.held?.pid === named) stops.held.kill();
+          return {
+            exitCode: 0,
+            text: '',
+            stdout: '',
+            boundReached: false,
+            startError: null,
+            ms: 0,
+          };
+        },
+      }),
   };
 });
 
@@ -180,7 +203,7 @@ describe('down and the postmaster named by the lockfile @cap:installer-et-demarr
     const stopped = await stopPostgresGracefully(context({}));
 
     expect(stopped).toBe('no-pid');
-    expect(said.join('')).toContain('KILL_REFUSED code=POSTGRES_UNCONFIRMED');
+    expect(said.join('')).toContain('KILL_REFUSED code=POSTGRES_NO_PID');
     expect(stops.pids).toEqual([]);
   });
 
