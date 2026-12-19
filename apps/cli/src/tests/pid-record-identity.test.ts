@@ -33,11 +33,15 @@ const home = await vi.hoisted(async () => {
 
 vi.mock('execa', () => ({ execa: vi.fn() }));
 
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
 import {
   clearPids,
+  killProcessTree,
+  pidsOwnedByRecord,
+  sweepRecordedChildren,
   readPids,
   recordServiceTree,
   recordedRoot,
@@ -302,6 +306,220 @@ describe('recording a start @cap:installer-et-demarrer/moteur', () => {
   });
 });
 
+describe("the children recorded with a start are the services' own (#844) @cap:installer-et-demarrer/moteur", () => {
+  // Windows never rewrites a parent pid. A process created by an EARLIER
+  // holder of the web's number still names it, and a walk by number alone
+  // wrote it to processes.json as one of ours, for the next `up` or `down` to
+  // sweep: the runner measure of 2026-12-20 found csrss, winlogon, fontdrvhost
+  // and dwm under a service pid.
+  const OLDER_THAN_WEB = '638000000000000000';
+  const STRANGER = 4_010;
+  const STRANGERS_CHILD = 4_011;
+
+  it('leaves out a process older than the service it names, and what that process created', async () => {
+    setPlatform('win32');
+    tableAnswers([
+      ...spawnTimeRows,
+      `${STRANGER}|${WEB}|${OLDER_THAN_WEB}|winlogon.exe`,
+      `${STRANGERS_CHILD}|${STRANGER}|638100000000000009|dwm.exe`,
+    ]);
+
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+
+    expect(readPids()?.children?.map((c) => c.pid)).toEqual([CHILD]);
+  });
+
+  it('keeps a child created at the same tick as its service', async () => {
+    setPlatform('win32');
+    tableAnswers([...spawnTimeRows, `${STRANGER}|${RUNNER}|${RUNNER_TICK}|node.exe`]);
+
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+
+    expect(
+      readPids()
+        ?.children?.map((c) => c.pid)
+        .sort(),
+    ).toEqual([CHILD, STRANGER]);
+  });
+});
+
+describe('what `up` may call its own before it probes the ports (#844) @cap:installer-et-demarrer/moteur', () => {
+  // A process holding one of our ports is stopped as an orphan only when it is
+  // ours; anything else makes `up` refuse to start and name it. A process
+  // created by an earlier holder of a recorded number is not ours, however it
+  // names that number.
+  const row = (pid: number, ppid: number, startedAt: string, name = 'node.exe') =>
+    [pid, { pid, ppid, startedAt, name }] as const;
+  const RECORD = {
+    runner: RUNNER,
+    web: WEB,
+    roots: [
+      { pid: RUNNER, ppid: 1, startedAt: RUNNER_TICK, name: 'node.exe' },
+      { pid: WEB, ppid: 1, startedAt: WEB_TICK, name: 'cmd.exe' },
+    ],
+  };
+  const OLD_STRANGER = 4_020;
+  const OUR_WORKER = 4_021;
+
+  it('a live service: its own worker is ours, an older process naming its pid is not', () => {
+    const table = new Map([
+      row(RUNNER, 1, RUNNER_TICK),
+      row(OUR_WORKER, RUNNER, '638100000000000005'),
+      row(OLD_STRANGER, RUNNER, '638000000000000000', 'httpd.exe'),
+    ]);
+
+    const owned = pidsOwnedByRecord(RECORD, table);
+
+    expect(owned.has(OUR_WORKER)).toBe(true);
+    expect(owned.has(OLD_STRANGER)).toBe(false);
+  });
+
+  it('a service that has exited: walked from its recorded tick, so its orphan is ours and the older process is not', () => {
+    const table = new Map([
+      row(OUR_WORKER, RUNNER, '638100000000000005'),
+      row(OLD_STRANGER, RUNNER, '638000000000000000', 'httpd.exe'),
+    ]);
+
+    const owned = pidsOwnedByRecord(RECORD, table);
+
+    expect([...owned].sort()).toEqual([RUNNER, WEB, OUR_WORKER].sort());
+  });
+
+  it('a service recorded as a bare number that has exited: nothing is walked from it', () => {
+    const table = new Map([row(OUR_WORKER, RUNNER, '638100000000000005')]);
+
+    const owned = pidsOwnedByRecord({ runner: RUNNER, web: WEB }, table);
+
+    expect([...owned].sort()).toEqual([RUNNER, WEB].sort());
+  });
+});
+
+describe('the sweep stops only the recorded children a recorded root reaches (#844) @cap:installer-et-demarrer/moteur', () => {
+  // A pid file exactly as 0.9.11 writes it (`writePids`: JSON.stringify(pids,
+  // null, 2)), whose children are table rows {pid, ppid, startedAt, name}: the
+  // record of the installs that exist today. Two children must be alive for
+  // the sweep to consider them: this test process and its parent, never
+  // signalled (execa is mocked, `taskkill` only recorded).
+  const OURS = process.pid;
+  const ADOPTED = process.ppid;
+  const OURS_TICK = '638100000000000004';
+  const OLDER_THAN_WEB = '638000000000000000';
+  const ROOTS = [
+    { pid: RUNNER, ppid: 1, startedAt: RUNNER_TICK, name: 'node.exe' },
+    { pid: WEB, ppid: 1, startedAt: WEB_TICK, name: 'cmd.exe' },
+  ];
+  const CHILDREN = [
+    { pid: OURS, ppid: WEB, startedAt: OURS_TICK, name: 'node.exe' },
+    // Written down by 0.9.11, whose walk followed numbers alone: older than
+    // the web it names, so created by an earlier holder of that number.
+    { pid: ADOPTED, ppid: WEB, startedAt: OLDER_THAN_WEB, name: 'winlogon.exe' },
+  ];
+
+  function writeRecordAs0911(record: object): void {
+    writeFileSync(join(home, 'pids', 'processes.json'), JSON.stringify(record, null, 2), 'utf-8');
+  }
+  /** The live table: both children as recorded, so only parentage can refuse one. */
+  const liveRows = CHILDREN.map((c) => `${c.pid}|${c.ppid}|${c.startedAt}|${c.name}`);
+  const taskkills = (): string[][] =>
+    mockExeca.mock.calls.filter((c) => c[0] === 'taskkill').map((c) => [...(c[1] as string[])]);
+  const said = (): string =>
+    vi
+      .mocked(process.stderr.write)
+      .mock.calls.map((c) => String(c[0]))
+      .join('');
+
+  it('stops the child a recorded root reaches, and refuses the adopted one with one line', async () => {
+    setPlatform('win32');
+    tableAnswers(liveRows);
+    writeRecordAs0911({ runner: RUNNER, web: WEB, roots: ROOTS, children: CHILDREN });
+
+    const killed = await sweepRecordedChildren(readPids(), new Set());
+
+    expect(killed).toEqual([OURS]);
+    expect(taskkills()).toEqual([['/F', '/PID', String(OURS)]]);
+    expect(said()).toContain(`KILL_REFUSED code=NOT_A_DESCENDANT pid=${ADOPTED}`);
+    expect(said()).not.toContain(`NOT_A_DESCENDANT pid=${OURS}`);
+  });
+
+  it('a file written before #100 has no roots: no child is stopped, each is refused and said', async () => {
+    setPlatform('win32');
+    tableAnswers(liveRows);
+    writeRecordAs0911({ runner: RUNNER, web: WEB, children: CHILDREN });
+
+    const killed = await sweepRecordedChildren(readPids(), new Set());
+
+    expect(killed).toEqual([]);
+    expect(taskkills()).toEqual([]);
+    expect(said()).toContain(`KILL_REFUSED code=NOT_A_DESCENDANT pid=${OURS}`);
+    expect(said()).toContain(`KILL_REFUSED code=NOT_A_DESCENDANT pid=${ADOPTED}`);
+  });
+
+  it('what `up` owns follows the same split: the adopted child is not ours', () => {
+    const owned = pidsOwnedByRecord(
+      { runner: RUNNER, web: WEB, roots: ROOTS, children: CHILDREN },
+      new Map(),
+    );
+
+    expect(owned.has(OURS)).toBe(true);
+    expect(owned.has(ADOPTED)).toBe(false);
+  });
+});
+
+describe('a service `up` started that has exited is still walked, from the date its start recorded (#844) @cap:installer-et-demarrer/moteur', () => {
+  it('the workers it left are stopped when `up` stops', async () => {
+    // The start records the runner with its creation tick, then the runner
+    // falls, leaving a worker created after the last record. `up`'s stop kills
+    // through the handle; the table no longer lists the runner.
+    setPlatform('win32');
+    tableAnswers(spawnTimeRows);
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+    const worker = `${process.pid}|${RUNNER}|638100000000000007|node.exe`;
+    tableAnswers([worker, `${WEB}|1|${WEB_TICK}|cmd.exe`]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    // The handle of a process that has exited, as Node leaves it.
+    await killProcessTree({ pid: RUNNER, exitCode: 1, signalCode: null } as unknown as Parameters<
+      typeof killProcessTree
+    >[0]);
+
+    const killed = mockExeca.mock.calls
+      .filter((c) => c[0] === 'taskkill')
+      .map((c) => [...(c[1] as string[])]);
+    expect(killed).toEqual([['/F', '/PID', String(process.pid)]]);
+  });
+});
+
+describe('a running handle is its own row, whatever date the record carries (#844) @cap:installer-et-demarrer/moteur', () => {
+  it('stops the service and the worker it created, walked from the row the handle holds', async () => {
+    // The record carries an older date for the same number (another run's
+    // process). The child still runs: its handle holds the number, so the row
+    // is its process, and its worker is found from the row's date.
+    setPlatform('win32');
+    tableAnswers(spawnTimeRows);
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+    const ROW_TICK = '638200000000000000';
+    tableAnswers([
+      `${RUNNER}|1|${ROW_TICK}|node.exe`,
+      `${process.pid}|${RUNNER}|638200000000000001|node.exe`,
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killProcessTree({
+      pid: RUNNER,
+      exitCode: null,
+      signalCode: null,
+    } as unknown as Parameters<typeof killProcessTree>[0]);
+
+    const killed = mockExeca.mock.calls
+      .filter((c) => c[0] === 'taskkill')
+      .map((c) => [...(c[1] as string[])]);
+    expect(killed).toEqual([
+      ['/F', '/PID', String(RUNNER)],
+      ['/F', '/PID', String(process.pid)],
+    ]);
+  });
+});
+
 describe('keeping the record of a stack down could not stop @cap:installer-et-demarrer/moteur', () => {
   it('retains only the pids still running, with their identity', async () => {
     setPlatform('win32');
@@ -315,7 +533,11 @@ describe('keeping the record of a stack down could not stop @cap:installer-et-de
     const kept = readPids();
     expect(kept?.runner).toBeUndefined();
     expect(kept?.web).toBe(WEB);
-    expect(kept?.roots?.map((r) => r.pid)).toEqual([WEB]);
+    // Both identities stay: the children recorded under the runner are reached
+    // from its identity, and only from it (#844). The runner is no longer named
+    // as a service, so nothing will try to stop it.
+    expect(kept?.roots?.map((r) => r.pid)).toEqual([RUNNER, WEB]);
+    expect(kept?.children?.map((c) => c.pid)).toEqual([CHILD]);
   });
 });
 

@@ -173,10 +173,13 @@ export interface TreeVerdict {
  * Judge a whole tree before anything in it is signalled.
  *
  * Members are NOT held to the recorded-identity rule — they were observed as
- * descendants of the root in the SAME reading that is about to be acted on, so
- * their parentage is current, not remembered. What they are held to is the
- * postgres rule: a cluster we cannot claim is never killed, not as a root and
- * not as somebody's child.
+ * descendants of the root in the SAME reading that is about to be acted on.
+ * That reading does not make their parentage current: Windows never rewrites a
+ * parent pid, so a row can name a number its creator held long ago. What makes
+ * them descendants is the parentage rule they were walked by (created no
+ * earlier than their parent, `@nodal-agents/shared/process-tree`, #844). What
+ * they are held to HERE is the postgres rule: a cluster we cannot claim is
+ * never killed, not as a root and not as somebody's child.
  */
 export function confirmTree(
   root: ConfirmInput,
