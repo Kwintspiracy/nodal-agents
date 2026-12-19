@@ -43,11 +43,16 @@ import {
   resolveAuthMode,
 } from '../lib/env.ts';
 import {
-  allocateServicePorts,
+  conflictSaidByServer,
+  planInstallPorts,
   pidListeningOnPort,
+  listenersOnInstallPorts,
+  strangersOnInstallPorts,
+  answerStrangers,
+  portConflictRefusal,
   formatPortRotation,
-  type PortRotation,
 } from '../lib/ports.ts';
+import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
 import { acquireStartLock, type StartLock } from '../lib/start-lock.ts';
@@ -73,6 +78,8 @@ import {
   walkDescendants,
   isPidAlive,
   waitForPidDead,
+  exitedDuringStart,
+  ServiceExitedError,
   type SpawnResult,
 } from '../lib/processes.ts';
 import {
@@ -435,15 +442,12 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // every pid it returned; the boot that killed another install's postmaster
   // printed thirteen lines claiming :25450 for processes listening elsewhere or
   // on nothing at all (issue #97).
-  const listeners: Array<{ name: string; port: number; pid: number }> = [];
-  for (const [name, port] of [
-    ['web', config.ports.web],
-    ['runner', config.ports.runner],
-    ['postgres', config.ports.postgres],
-  ] as const) {
-    const pid = await pidListeningOnPort(port);
-    if (pid !== null) listeners.push({ name, port, pid });
-  }
+  //
+  // EVERY listener of the port, with its address, not only the first one: a
+  // process of ours on any address is an orphan to stop, and which listeners
+  // keep `up` from starting is read from the same table as the port plan
+  // below (`strangersOnInstallPorts`, lib/ports.ts).
+  const listeners = await listenersOnInstallPorts(config.ports);
 
   /**
    * Is this pid one of ours? ONE answer, from ONE place.
@@ -456,27 +460,25 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
    */
   const isOurPostmasterPid = (pid: number): boolean => ownedPgPids.has(pid);
 
+  // Postgres is not in our pid file (pg_ctl owns the postmaster), so the
+  // ownership test above cannot speak for it — the DATA DIR does. Holding
+  // our configured port proves nothing: another install can sit there, and
+  // killing it is exactly the incident of 2026-09-14.
+  const isOurs = ({ name, pid }: { name: string; pid: number }): boolean =>
+    name === 'postgres' ? isOurPostmasterPid(pid) : ourPids.has(pid);
   const orphans: Array<{ name: string; port: number | null; pid: number }> = [];
-  const strangers: Array<{ name: string; port: number; pid: number }> = [];
-  for (const { name, port, pid } of listeners) {
-    // Postgres is not in our pid file (pg_ctl owns the postmaster), so the
-    // ownership test above cannot speak for it — the DATA DIR does. Holding
-    // our configured port proves nothing: another install can sit there, and
-    // killing it is exactly the incident of 2026-09-14.
-    const ours = name === 'postgres' ? isOurPostmasterPid(pid) : ourPids.has(pid);
-    if (ours) orphans.push({ name, port, pid });
-    else strangers.push({ name, port, pid });
+  for (const listener of listeners) {
+    const { name, port, pid } = listener;
+    // One process is one orphan, whatever number of addresses it holds: each
+    // server holds its port on both loopback addresses.
+    if (isOurs(listener) && !orphans.some((o) => o.pid === pid)) orphans.push({ name, port, pid });
   }
-
+  // A program not ours on an address a port must be free on is refused here,
+  // before anything is stopped. The others are read and said once the ports
+  // are final (`planInstallPorts`, below).
+  const strangers = strangersOnInstallPorts(listeners, isOurs);
   if (strangers.length > 0) {
-    const lines = strangers
-      .map((s) => `  - :${s.port} is held by pid ${s.pid}, which Nodal-Agents did not start`)
-      .join('\n');
-    throw new Error(
-      `Port conflict with a process that is not ours:\n${lines}\n\n` +
-        `  Nodal-Agents will not kill a process it did not start — it could be your own\n` +
-        `  work. Stop it yourself, or change the port in ${CONFIG_FILE}.`,
-    );
+    throw new Error(portConflictRefusal(strangers, CONFIG_FILE));
   }
 
   // Postgres gets a SECOND probe, by DATA DIR. A port scan only sees a process
@@ -530,6 +532,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     orphans.push({ name: 'postgres', port: measuredPort(pid, listeners), pid });
   }
 
+  // Ports our own orphans still held once killed (a Windows ghost socket bound
+  // to a dead pid): moved below, never refused as somebody else's.
+  const ghostPorts = new Set<number>();
   if (orphans.length > 0) {
     console.log(
       chalk.yellow(
@@ -723,6 +728,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       await new Promise((r) => setTimeout(r, 500));
     }
 
+    for (const o of stillHeld) if (o.port !== null) ghostPorts.add(o.port);
     if (stillHeld.length > 0) {
       // Windows can leave a "ghost socket" bound to a dead pid — the process
       // is reaped but the TCP/IP driver hasn't released the port. Don't bail
@@ -776,25 +782,34 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // not bindable, rotate to a free one nearby and persist so the next boot
   // uses the working port directly.
 
-  // One decision over the three ports (allocateServicePorts): a port another
-  // service of this configuration holds or was just given is never handed out.
-  const allocation = await allocateServicePorts(config.ports);
-  const portChanges: PortRotation[] = [];
-  for (const { name, from: configured, to } of allocation.moved) {
-    // WHO still holds it. Asked here, at the moment of the move, because this
-    // is the only place that knows the port is being abandoned — and after a
-    // hard Ctrl+C with an unreadable process table, the answer is a pid we
-    // declined to kill and would otherwise never have mentioned again.
-    portChanges.push({
-      name,
-      from: configured,
-      to,
-      heldBy: await pidListeningOnPort(configured),
-    });
+  // ── 1.6a A machine without an IPv6 loopback ──────────────────────────────
+  // Each server holds its port on both loopback addresses (lib/loopback.ts).
+  // Where nobody can listen on ::1 there is nothing to hold: said once.
+  const v6Notice = await ipv6LoopbackNotice();
+  if (v6Notice !== null) {
+    console.log(chalk.gray(`  ${v6Notice}`));
+    logLauncherEvent('loopback', 'ipv6 loopback absent');
   }
-  // This start uses the ports it probed. The file receives the MOVED ones and
+
+  // Each port read on the addresses the install's table says it must be free
+  // on: another program there is refused, with the same text on every system,
+  // the rest moves (`planInstallPorts`, lib/ports.ts). A program on the
+  // wildcard of an address's family: on Windows the sweep reads it in netstat
+  // and refuses it; elsewhere only the plan's bind of the address can see it,
+  // and whether a wildcard listener stops that bind depends on the system (it
+  // stopped Postgres's on Linux, not on macOS, measured on #1258; the plan's
+  // own bind is not measured). Where it does not, the server then holds the
+  // specific address itself, next to the wildcard. A program on an
+  // address it does not require is said, on every system, before any refusal:
+  // a start next to a program on an address `localhost` can lead to is not
+  // silent.
+  const { foreign, moves: portChanges, seen } = await planInstallPorts(config.ports, ghostPorts);
+  answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>
+    console.log(chalk.yellow(text)),
+  );
+  // This start uses the ports it planned. The file receives the MOVED ones and
   // nothing else: a field another program changed meanwhile is kept.
-  const movedPorts = Object.fromEntries(allocation.moved.map(({ name, to }) => [name, to]));
+  const movedPorts = Object.fromEntries(portChanges.map(({ name, to }) => [name, to]));
   config = { ...config, ports: { ...config.ports, ...movedPorts } };
 
   if (portChanges.length > 0) {
@@ -1105,14 +1120,27 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // after everything else is done.
   ticker.unref?.();
 
+  // A service that exits while we wait is said at once, not after the budget:
+  // a server ends its start when it cannot hold the other loopback address of
+  // its port, with an exit code read here (ServiceExitedError).
+  const exitWatches = [
+    exitedDuringStart(runnerProcess, 'runner'),
+    exitedDuringStart(webProcess, 'web'),
+  ];
+  const stopWatching = (): void => {
+    for (const w of exitWatches) w.startOver();
+  };
   try {
-    await Promise.all([
-      probes.waitForRunner(runnerHealthMs).then(() => {
-        pending.delete('runner');
-      }),
-      probes.waitForWeb(webHealthMs).then(() => {
-        pending.delete('web');
-      }),
+    await Promise.race([
+      Promise.all([
+        probes.waitForRunner(runnerHealthMs).then(() => {
+          pending.delete('runner');
+        }),
+        probes.waitForWeb(webHealthMs).then(() => {
+          pending.delete('web');
+        }),
+      ]),
+      ...exitWatches.map((w) => w.promise),
     ]);
     // /api/health alone is NOT proof the dashboard renders — see
     // assertWebRenders' doc (0.7.8 ritual: every page 500'd on a missing
@@ -1121,8 +1149,12 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // compile of `/` can take minutes on a cold cache (see assertWebRenders).
     pending.add('web page render');
     healthSpinner.text = describeWait();
-    await probes.assertWebRenders(webHealthMs);
+    await Promise.race([
+      probes.assertWebRenders(webHealthMs),
+      ...exitWatches.map((w) => w.promise),
+    ]);
     pending.delete('web page render');
+    stopWatching();
     clearInterval(ticker);
     healthSpinner.succeed(chalk.green('All services healthy'));
 
@@ -1135,11 +1167,18 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // job. The failure path below keeps it until `runUp` lets it go.
     startLock.release();
   } catch (err) {
+    stopWatching();
     clearInterval(ticker);
-    healthSpinner.fail(
-      `Health check timed out — still waiting for ${[...pending].join(' + ')} after ` +
-        `${Math.round((Date.now() - startedAt) / 1000)}s`,
-    );
+    if (err instanceof ServiceExitedError) {
+      healthSpinner.fail(err.message);
+      pending.clear();
+      pending.add(err.service);
+    } else {
+      healthSpinner.fail(
+        `Health check timed out — still waiting for ${[...pending].join(' + ')} after ` +
+          `${Math.round((Date.now() - startedAt) / 1000)}s`,
+      );
+    }
     // The answer is almost always in the failing service's own log, and until
     // now the user was never told it existed. On 2026-08-20 the log said
     // "TypeError: Cannot read properties of undefined (reading 'validationLevel')"
@@ -1156,6 +1195,16 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
     await pg.stop();
     clearPids();
+    if (err instanceof ServiceExitedError) {
+      // A server that ended its start BECAUSE another program listens on the
+      // other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
+      // the pre-flight's refusal, word for word, naming who holds it now; our
+      // own processes are stopped above. Any other exit is reported as itself
+      // (`conflictSaidByServer`): said above, with the log tail.
+      const late = await conflictSaidByServer(err, config.ports);
+      if (late.length > 0) throw new Error(portConflictRefusal(late, CONFIG_FILE));
+      throw err;
+    }
     // The first run on a fresh machine is slow (Postgres binary fetched at
     // runtime, a large module graph loaded off a cold disk cache). A retry runs
     // warm — binary cached, modules loaded — and usually comes up fast.
@@ -1335,6 +1384,10 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     webProcess.then(() => 'web' as const).catch(() => 'web' as const),
   ]);
   logLauncherEvent('child-exited', `service=${exited}`);
+  // Said, with what the service wrote last: a server that lost the other
+  // loopback address of its port ends itself, and its log says which address.
+  console.error(chalk.red(`\n  The ${exited} stopped.`));
+  printLogTail(exited, 10);
 
   watchdog.stop();
   await shutdown(`${exited} exited`);

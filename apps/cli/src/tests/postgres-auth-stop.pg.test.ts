@@ -39,7 +39,7 @@ const logDir = join(root, 'logs');
 const RIGHT = 'nodalai-right';
 const WRONG = 'nodalai-wrong';
 
-const port = await findFreePort(25480);
+const port = await findFreePort('postgres', 25480);
 // Résolu UNE fois : le gestionnaire de sortie du registre est synchrone et ne
 // peut pas faire cet `import()` au moment où il en a besoin.
 const pgCtl = await resolvePgCtl();

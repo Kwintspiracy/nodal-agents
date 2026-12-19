@@ -43,13 +43,18 @@ import { runDown } from '../commands/down.ts';
 import { PG_DATA_DIR } from '../lib/config.ts';
 import { importEmbeddedPostgres } from '../lib/embedded-postgres-module.ts';
 import { findFreePort } from '../lib/ports.ts';
-import { resolvePgCtl, stopOrphanPostgres, livePostmasterPid } from '../lib/postgres.ts';
+import {
+  installDbClient,
+  livePostmasterPid,
+  resolvePgCtl,
+  stopOrphanPostgres,
+} from '../lib/postgres.ts';
 import { processTable } from './process-table-available.ts';
 
 const PASSWORD = 'detached-launcher-password-0123456789';
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/detached-launcher.fixture.ts', import.meta.url));
-const port = await findFreePort(25900);
+const port = await findFreePort('postgres', 25900);
 const pgCtl = await resolvePgCtl();
 
 interface Launched {
@@ -127,18 +132,21 @@ async function waitUntil(check: () => Promise<boolean>, budgetMs: number): Promi
   return check();
 }
 
-/** A real query against the cluster, through the package's own client. */
+/** A real query against the cluster, through the package's own client, on the served address. */
 async function selectTwo(): Promise<number> {
   const EmbeddedPostgres = await importEmbeddedPostgres();
-  const client = new EmbeddedPostgres({
-    databaseDir: PG_DATA_DIR,
-    user: 'nodalai',
-    password: PASSWORD,
-    port,
-    persistent: true,
-    onLog: () => {},
-    onError: () => {},
-  }).getPgClient('nodalai');
+  const client = installDbClient(
+    new EmbeddedPostgres({
+      databaseDir: PG_DATA_DIR,
+      user: 'nodalai',
+      password: PASSWORD,
+      port,
+      persistent: true,
+      onLog: () => {},
+      onError: () => {},
+    }),
+    'nodalai',
+  );
   await client.connect();
   try {
     const result = await client.query('select 1 + 1 as two');

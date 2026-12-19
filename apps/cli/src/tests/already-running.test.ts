@@ -38,7 +38,7 @@ const SECRET = 'install-secret-0123456789-0123456789';
 
 /** A runner that answers /api/health exactly as the real one does: to its install's secret only. */
 async function fakeHealthyRunner(secret: string = SECRET): Promise<number> {
-  const port = await findFreePort(24100);
+  const port = await findFreePort('runner', 24100);
   const server = createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${secret}`) {
       res.writeHead(401, { 'content-type': 'application/json' });
@@ -60,7 +60,7 @@ async function fakeHealthyRunner(secret: string = SECRET): Promise<number> {
 
 /** A runner that is up but sick — the case that must NOT block a restart. */
 async function fakeDegradedRunner(): Promise<number> {
-  const port = await findFreePort(24200);
+  const port = await findFreePort('runner', 24200);
   const server = createServer((_req, res) => {
     res.writeHead(503, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: false, db: 'error' }));
@@ -251,7 +251,7 @@ describe('decideStartFromProbes @cap:installer-et-demarrer/moteur', () => {
   });
 
   it('proceeds when nothing is listening at all', async () => {
-    const runnerPort = await findFreePort(24300);
+    const runnerPort = await findFreePort('runner', 24300);
     const dataDir = dataDirClaimingLivePostmaster();
     expect(
       (
@@ -269,7 +269,7 @@ describe('decideStartFromProbes @cap:installer-et-demarrer/moteur', () => {
     // The lockfile is a file read and it is conclusive on its own, so a machine
     // with nothing running pays nothing for this guard. Proven by pointing the
     // runner port at a server that would fail the test if it were reached.
-    const port = await findFreePort(24400);
+    const port = await findFreePort('runner', 24400);
     let touched = false;
     const server = createServer((_req, res) => {
       touched = true;

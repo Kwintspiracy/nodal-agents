@@ -490,7 +490,7 @@ async function unrecordedServices(): Promise<UnstoppedService[]> {
       out.push({ service, pid: null, reason: 'unrecorded' });
       continue;
     }
-    if (await isPortBindable(ports[service])) continue;
+    if (await isPortBindable(service, ports[service])) continue;
     out.push({ service, pid: await pidListeningOnPort(ports[service]), reason: 'unrecorded' });
   }
   return out;

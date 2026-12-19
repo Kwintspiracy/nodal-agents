@@ -37,7 +37,7 @@ export function stackDatabaseUrl(): string {
   }
   if (!cfg.postgresPassword)
     throw new Error(`workflow_no_stack: postgresPassword missing in ${path}`);
-  return `postgresql://nodalai:${encodeURIComponent(cfg.postgresPassword)}@localhost:${cfg.ports.postgres}/nodalai`;
+  return `postgresql://nodalai:${encodeURIComponent(cfg.postgresPassword)}@127.0.0.1:${cfg.ports.postgres}/nodalai`;
 }
 
 /**

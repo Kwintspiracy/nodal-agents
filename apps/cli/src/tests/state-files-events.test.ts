@@ -321,9 +321,9 @@ describe('the record of started processes @cap:installer-et-demarrer/moteur', ()
   async function homeOnFreePorts(): Promise<{ runner: number; web: number }> {
     await initialisedHome();
     const { findFreePort } = await import('../lib/ports.ts');
-    const runner = await findFreePort(41_000);
-    const web = await findFreePort(runner + 1);
-    const postgres = await findFreePort(web + 1);
+    const runner = await findFreePort('runner', 41_000);
+    const web = await findFreePort('web', runner + 1);
+    const postgres = await findFreePort('postgres', web + 1);
     const config = onDisk();
     writeFileSync(configFile, JSON.stringify({ ...config, ports: { runner, web, postgres } }));
     return { runner, web };

@@ -18,17 +18,22 @@ const { tmp, execaCalls } = vi.hoisted(() => {
   const path = require('node:path') as typeof import('node:path');
   return {
     tmp: fs.mkdtempSync(path.join(os.tmpdir(), 'nodal-spawn-env-')),
-    execaCalls: [] as Array<{ env?: Record<string, string>; extendEnv?: boolean }>,
+    execaCalls: [] as Array<{
+      env?: Record<string, string>;
+      extendEnv?: boolean;
+      bin?: string;
+      args?: string[];
+    }>,
   };
 });
 
 vi.mock('execa', () => ({
   execa: (
-    _bin: string,
-    _args: string[],
+    bin: string,
+    args: string[],
     opts: { env?: Record<string, string>; extendEnv?: boolean },
   ) => {
-    execaCalls.push(opts);
+    execaCalls.push({ ...opts, bin, args });
     return { pid: 4242, unref: () => {}, stdout: null, stderr: null };
   },
 }));
@@ -87,4 +92,28 @@ describe('the env a spawned service receives (#454)', () => {
     spawnWeb(buildEnvForWeb(CONFIG, DB));
     for (const call of execaCalls) expect(call.env?.['NODAL_VERSION']).toBe('0.9.4');
   });
+});
+
+describe('the address the dashboard is TOLD to listen on, in every launch form @cap:installer-et-demarrer/moteur', () => {
+  // The published package runs Next's standalone server, which reads HOSTNAME.
+  // `next dev` and `next start` ignore HOSTNAME and listen on every address of
+  // both families unless told with -H: the dashboard of a repository start then
+  // answered on ::1 and on the network whatever `bind` said.
+  //
+  // What this proves: the launch line and the env the CLI hands to Next
+  // (`execa` is a fake here). NOT where the real server listens: that is run
+  // on the three real launches by
+  // apps/web/src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job).
+  for (const bind of ['loopback', 'lan'] as const) {
+    for (const dev of [true, false]) {
+      it(`${bind}, ${dev ? 'next dev' : 'next start'}: launched with -H and HOSTNAME set to the bind address`, () => {
+        const env = buildEnvForWeb({ ...CONFIG, bind }, DB);
+        spawnWeb(env, { dev });
+        const call = execaCalls.at(-1);
+        const expected = bind === 'loopback' ? '127.0.0.1' : '0.0.0.0';
+        expect(call?.env?.['HOSTNAME']).toBe(expected);
+        expect(call?.args).toEqual([dev ? 'dev' : 'start', '-H', expected]);
+      });
+    }
+  }
 });

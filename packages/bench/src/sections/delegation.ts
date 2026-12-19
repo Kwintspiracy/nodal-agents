@@ -102,7 +102,7 @@ async function openDb() {
   const port = config.ports?.postgres ?? 25444;
   const password = config.postgresPassword;
   if (!password) throw new Error('postgresPassword absent de ~/.nodalai/config.json');
-  const url = `postgresql://nodalai:${encodeURIComponent(password)}@localhost:${port}/nodalai`;
+  const url = `postgresql://nodalai:${encodeURIComponent(password)}@127.0.0.1:${port}/nodalai`;
   const { createClient } = await import('@nodal-agents/db');
   return createClient(url, { max: 2 });
 }

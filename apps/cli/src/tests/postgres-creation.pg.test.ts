@@ -65,7 +65,7 @@ const { resolvePgCtl, startEmbeddedPostgres, livePostmasterPid } =
 const { findFreePort } = await import('../lib/ports.ts');
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-creation-'));
-const port = await findFreePort(25520);
+const port = await findFreePort('postgres', 25520);
 const pgCtl = await resolvePgCtl();
 const PASSWORD = 'nodal-creation-test-password';
 

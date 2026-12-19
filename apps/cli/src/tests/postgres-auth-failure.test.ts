@@ -20,7 +20,18 @@ import {
   isPostgresAuthFailure,
   postmasterGaveUp,
   startAndWaitUntilReady,
+  type EmbeddedDbClientSource,
 } from '../lib/postgres.ts';
+
+/**
+ * The package's client, faked: `startAndWaitUntilReady` opens it through
+ * `installDbClient`, and this one connects nowhere.
+ */
+function fakeClients(
+  connect: () => Promise<void>,
+): EmbeddedDbClientSource<{ connect: () => Promise<void>; end: () => Promise<void> }> {
+  return { getPgClient: () => ({ connect, end: async () => {} }) };
+}
 
 /** An error exactly as `pg` raises it: a message plus a SQLSTATE `code`. */
 function pgError(code: string, message = 'refused'): Error {
@@ -65,7 +76,7 @@ describe('startAndWaitUntilReady @cap:installer-et-demarrer/moteur', () => {
       // reason the old fallback is dead.
       start: () => new Promise<void>(() => {}),
       stop,
-      getPgClient: () => ({ connect, end: async () => {} }),
+      ...fakeClients(connect),
     });
 
     // ONE probe, not 360 of them: the poll interval is 500ms and the deadline
@@ -87,7 +98,7 @@ describe('startAndWaitUntilReady @cap:installer-et-demarrer/moteur', () => {
     await startAndWaitUntilReady({
       start: () => new Promise<void>(() => {}),
       stop,
-      getPgClient: () => ({ connect, end: async () => {} }),
+      ...fakeClients(connect),
     });
 
     expect(attempts).toBe(3);
@@ -144,7 +155,7 @@ describe('startAndWaitUntilReady face à un postmaster qui a renoncé @cap:insta
           // #111, donc sa promesse ne se résout ni ne se rejette.
           start: () => new Promise<void>(() => {}),
           stop,
-          getPgClient: () => ({ connect, end: async () => {} }),
+          ...fakeClients(connect),
         },
         { logs: () => ['FATAL:  pre-existing shared memory block is still in use'] },
       ),
@@ -162,14 +173,14 @@ describe('startAndWaitUntilReady face à un postmaster qui a renoncé @cap:insta
     const base = {
       start: () => new Promise<void>(() => {}),
       stop: hard,
-      getPgClient: () => ({ connect: async () => {}, end: async () => {} }),
+      ...fakeClients(async () => {}),
     };
 
     await expect(
-      startAndWaitUntilReady(
-        { ...base, getPgClient: () => ({ connect: async () => {}, end: async () => {} }) },
-        { logs: () => ['FATAL:  could not create any TCP/IP sockets'], gracefulStop: graceful },
-      ),
+      startAndWaitUntilReady(base, {
+        logs: () => ['FATAL:  could not create any TCP/IP sockets'],
+        gracefulStop: graceful,
+      }),
     ).rejects.toThrow(/TCP\/IP sockets/);
     expect(graceful).toHaveBeenCalledTimes(1);
     // `taskkill /f /t` — celui qui laisse fuir la mémoire partagée — n'a pas eu

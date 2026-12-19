@@ -43,7 +43,7 @@ describe('the bench under NODALAI_HOME', () => {
     );
     const { stackDatabaseUrl, stackWebUrl } = await import('../stack');
     expect(stackDatabaseUrl()).toBe(
-      'postgresql://nodalai:p%20w-0123456789abcdef@localhost:25532/nodalai',
+      'postgresql://nodalai:p%20w-0123456789abcdef@127.0.0.1:25532/nodalai',
     );
     expect(stackWebUrl()).toBe('http://localhost:3100');
   });

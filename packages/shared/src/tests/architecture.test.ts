@@ -23,8 +23,10 @@ import {
   scanForStateFilePathUsers,
   scanForPattern,
   scanForOwnServerByName,
+  scanForEmbeddedDbClientNames,
   scanForGitSpawnOutsideLauncher,
   listSourceFiles,
+  EXECUTABLE_SOURCE_EXTENSIONS,
 } from '@nodal-agents/test-kit';
 
 const srcDir = join(fileURLToPath(import.meta.url), '..', '..');
@@ -72,7 +74,7 @@ describe('architecture invariants', () => {
       scanForNodalHomeCopies({
         srcDir: join(repo, root),
         skipDirs: ['tests', '__tests__'],
-        extensions: ['.ts', '.tsx', '.js', '.mjs', '.cjs'],
+        extensions: EXECUTABLE_SOURCE_EXTENSIONS,
         // test-kit cannot depend on shared (shared's tests depend on it):
         // its test clusters avoid the DEFAULT install's ports, said there.
         skipFiles: ['packages/shared/src/nodal-home.ts', 'packages/test-kit/src/real-postgres.ts'],
@@ -312,6 +314,71 @@ describe('architecture invariants', () => {
     // or the line moved and a new one would go unseen under its old name.
     const stale = BROWSER_ADDRESSES.filter(
       (b) => !found.some((v) => v.file.split('\\').join('/').endsWith(b.file) && v.text === b.line),
+    );
+    expect(stale).toEqual([]);
+  });
+
+  it('names the embedded database client in ONE function per program — nowhere else in apps/, packages/ or scripts/, tests included', () => {
+    // The package's default host is `localhost`; every client of the
+    // install's database is opened on the address it is served on, by one
+    // function (`installDbClient`, and test-kit's `clusterClient`). Any other
+    // mention of the names is refused, whatever the syntax around it. The
+    // lines below are the only ones allowed, each with its reason; matched by
+    // file and exact text.
+    const ALLOWED: readonly { file: string; line: string; why: string }[] = [
+      {
+        file: 'apps/cli/src/lib/postgres.ts',
+        line: 'getPgClient(database: string, host: string): C;',
+        why: 'the type installDbClient takes the package object as: the host is required',
+      },
+      {
+        file: 'apps/cli/src/lib/postgres.ts',
+        line: 'return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.served);',
+        why: 'installDbClient itself',
+      },
+      {
+        file: 'packages/test-kit/src/real-postgres.ts',
+        line: 'getPgClient(database: string, host: string): PgClientLike;',
+        why: 'the type clusterClient takes the package object as: the host is required',
+      },
+      {
+        file: 'packages/test-kit/src/real-postgres.ts',
+        line: 'return cluster.getPgClient(database, PG_HOST);',
+        why: 'clusterClient itself',
+      },
+      {
+        file: 'apps/cli/src/tests/detach-start-fails-loud.test.ts',
+        line: 'getPgClient() {',
+        why: 'a fake of the package class: startEmbeddedPostgres opens it through installDbClient; it connects nowhere',
+      },
+      {
+        file: 'apps/cli/src/tests/postgres-auth-failure.test.ts',
+        line: 'return { getPgClient: () => ({ connect, end: async () => {} }) };',
+        why: 'a fake of the package object: startAndWaitUntilReady opens it through installDbClient; it connects nowhere',
+      },
+    ];
+    const repo = join(srcDir, '..', '..', '..');
+    const found = ['apps', 'packages', 'scripts'].flatMap((root) =>
+      scanForEmbeddedDbClientNames({
+        srcDir: join(repo, root),
+        skipDirs: [],
+        // The scanner, whose pattern is the names, and this file, whose list
+        // above quotes the allowed lines.
+        skipFiles: [
+          'packages/test-kit/src/architecture.ts',
+          'packages/shared/src/tests/architecture.test.ts',
+        ],
+      }),
+    );
+    const isAllowed = (v: { file: string; text: string }): boolean =>
+      ALLOWED.some((a) => v.file.split('\\').join('/').endsWith(a.file) && v.text === a.line);
+    assertNoViolations(
+      'client de la base embarquée nommé hors de la fonction qui lui donne son adresse',
+      found.filter((v) => !isAllowed(v)),
+    );
+    // An entry that no longer matches anything is a stale exemption.
+    const stale = ALLOWED.filter(
+      (a) => !found.some((v) => v.file.split('\\').join('/').endsWith(a.file) && v.text === a.line),
     );
     expect(stale).toEqual([]);
   });
