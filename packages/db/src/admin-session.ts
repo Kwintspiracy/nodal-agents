@@ -26,8 +26,10 @@
 //
 // What the session carries out of the process: nothing but the server's
 // answers. The password is passed as an option, never in a URL or a message;
-// a failed statement's text (an `ALTER ROLE … PASSWORD …`) is not put in the
-// error by `pg`.
+// a failed statement's text is not put in the error by `pg`. The server does
+// write that text to its log: the one statement the CLI sends that sets a
+// password (`ALTER ROLE … PASSWORD …`) carries the password's SCRAM-SHA-256
+// verifier, never the password (`rolePasswordStatement`, #1282).
 
 import pg from 'pg';
 import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';

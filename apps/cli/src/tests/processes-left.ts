@@ -45,7 +45,8 @@
 // the confirmation and the signal, a process that ends and whose number is
 // reused (after the whole pid range has gone round) would receive it.
 
-import { walkDescendants, type ProcessRecord } from '../lib/processes.ts';
+import { descendantsOf } from '@nodal-agents/shared/process-tree';
+import type { ProcessRecord } from '../lib/processes.ts';
 
 /** How the processes a child left are read on this machine. */
 export type ProcessReader =
@@ -80,10 +81,11 @@ export function descendantsStartedAfter(
   root: number,
   floorTicks: string,
 ): ProcessRecord[] {
-  const floor = BigInt(floorTicks);
-  const recent = new Map<number, ProcessRecord>();
-  for (const [pid, rec] of table) if (BigInt(rec.startedAt) >= floor) recent.set(pid, rec);
-  return walkDescendants(recent, root);
+  // The floor stands in for the creation tick of the child, which has exited:
+  // the one parentage rule (#844) then holds every link to "created no earlier
+  // than its parent", so nothing older than the floor is returned or walked
+  // through, at any depth.
+  return descendantsOf(table, { pid: root, startedAt: floorTicks });
 }
 
 /** A process read, with what identifies it for the reader that read it. */

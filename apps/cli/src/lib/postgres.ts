@@ -32,6 +32,7 @@ import {
   type LaunchOutcome,
 } from './postgres-launch.ts';
 import { applyPostgresLoggingConfig, postgresLogDirFor } from './pg-logging.ts';
+import { isPrintableAscii, isScramSha256Verifier, scramSha256Verifier } from './scram-verifier.ts';
 import {
   formatForeignSkip,
   judgeClaimedPostmaster,
@@ -923,14 +924,23 @@ export function buildPgUrl(port: number, password: string): string {
 }
 
 /**
- * Escape a password for use as a Postgres string literal.
+ * The statement that sets the role's password, from its SCRAM-SHA-256
+ * verifier, never from the password (#1282).
  *
- * ALTER USER does not accept a bind parameter for the password, so the value has
- * to be inlined. Doubling single quotes is the standard escape; the minted value
- * is base64url and contains none, but a hand-edited config.json might.
+ * ALTER ROLE takes no bind parameter for the password, so what it is given is
+ * in the statement's text, and PostgreSQL writes the text of a statement that
+ * fails to its log. Only the exact form `scramSha256Verifier` produces is
+ * accepted (`isScramSha256Verifier`); anything else is refused here, before a
+ * statement exists, and the value refused is not quoted in the error.
  */
-function quotePgLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+export function rolePasswordStatement(verifier: string): string {
+  if (!isScramSha256Verifier(verifier)) {
+    throw new Error(
+      'ROLE_PASSWORD_NOT_A_VERIFIER: a role password is only ever set from a SCRAM-SHA-256 ' +
+        'verifier computed by Nodal; the value given is not one and was not sent',
+    );
+  }
+  return `ALTER ROLE ${PG_USER} PASSWORD '${verifier}'`;
 }
 
 /** Why a start refused to go on: the role's password is not the install's. */
@@ -978,9 +988,25 @@ function describeDbError(err: unknown): string {
  *     per-install password, or a start cut between writing config.json and
  *     ALTER ROLE: the role is moved, then the move is READ BACK by a new login;
  *   · on neither ............................... EMBEDDED_POSTGRES_PASSWORD_REFUSED.
- * A move that fails is EMBEDDED_POSTGRES_PASSWORD_NOT_SET, with the server's
- * reason. Either error stops the start: no caller goes on with the shipped
- * password (invariant #4). The CALLER stops the cluster (`startEmbeddedPostgres`).
+ *
+ * The move sends the password's SCRAM-SHA-256 verifier, never the password
+ * (`rolePasswordStatement`, #1282). Nodal sends a verifier only for a password
+ * it can answer for: one made of printable ASCII characters (U+0020 to U+007E).
+ * The server normalises a password it receives with SASLprep before checking
+ * it against a verifier (`scram_verify_plain_password`), and SASLprep leaves
+ * pure ASCII as it is (`pg_saslprep`, src/common/saslprep.c); for any other
+ * password, the verifier computed here may not be the one the server would
+ * compute, and the role would be left on a password nothing opens. Such a
+ * password is refused BEFORE the role is touched (NOT_SET, nothing changed).
+ * The check sits right before the ALTER, after both logins: a role that
+ * already accepts the password in config.json, whatever its characters, is
+ * 'kept' and never reaches it.
+ *
+ * A move that fails, or that the read-back login refuses, is
+ * EMBEDDED_POSTGRES_PASSWORD_NOT_SET, with the server's reason. Either error
+ * stops the start: no caller goes on with the shipped password (invariant #4).
+ * The CALLER stops the cluster (`startEmbeddedPostgres`). No error text
+ * carries a password, its characters, or a verifier.
  *
  * `sessionAs` opens a session with a given password; injected so the decision
  * can be proven without a cluster.
@@ -1026,8 +1052,18 @@ export async function ensureRolePassword(
         err,
       );
     }
+    if (!isPrintableAscii(password)) {
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+        'the database still has the password it was created with. The one in config.json ' +
+          'holds characters outside printable ASCII, for which Nodal cannot compute what ' +
+          'PostgreSQL stores, so nothing was changed. Remove `postgresPassword` from ' +
+          'config.json for Nodal to create one, or write one of at least 16 printable ASCII ' +
+          'characters. The cluster was stopped; nothing was started.',
+      );
+    }
     try {
-      await asShipped.query(`ALTER ROLE ${PG_USER} WITH PASSWORD ${quotePgLiteral(password)}`);
+      await asShipped.query(rolePasswordStatement(scramSha256Verifier(password)));
     } catch (err) {
       throw new EmbeddedPostgresPasswordError(
         'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
