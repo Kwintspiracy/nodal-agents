@@ -1,11 +1,11 @@
 name: CI Windows
 
-# THROWAWAY BRANCH for #1217, never merged: measure 2, printed, the step green.
-# Can the permission gate run: vitest started as a standard account (reads the
-# checkout, writes its temp and vite's cache), how long the gate's files take,
-# the current reader under that account in constrained language, and the
-# lists of real drive roots. Setup steps copied from the `constrained-language`
-# job of ci-windows.yml (fix/safe-state-files, d45cc2c7c), unchanged.
+# THROWAWAY BRANCH for #1217, never merged: measure 3, printed, the step green.
+# Can a secret file carry its own list from its creation, set by an ordinary
+# account, in a folder carrying a read entry set on it for a local group; what
+# a second ordinary account, member of that group, reads meanwhile. Setup
+# steps copied from measure 2 (measure/1217-std-token, d615e482f, green: run
+# 50441519109), themselves copied from the `constrained-language` job, unchanged.
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  std-token-measure-2:
+  secret-list-measure-3:
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
@@ -35,7 +35,7 @@ jobs:
         timeout-minutes: 45
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure/measure2.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure/measure3.ps1
           exit 0
 
       - name: Take PowerShell out of constrained language mode
