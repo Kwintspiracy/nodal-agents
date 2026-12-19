@@ -26,9 +26,12 @@
 //                     écrit encore : jamais une ligne à moitié écrite (#1278).
 //   counter-process — un démon de test qui prouve qu'il vit en comptant, et
 //                     l'attente BORNÉE de sa hausse, qui dit pourquoi elle
-//                     n'est pas venue (#834).
+//                     n'est pas venue (#834) ; et `readWritten`, LA lecture
+//                     d'une valeur qu'un autre processus écrit (un entier :
+//                     `readCounter` ; un objet JSON : `readJsonObject`) (#1278).
 //   process-watch   — la mort d'un processus de test lue sur le processus
 //                     TENU, jamais sur un pid que Windows a pu redonner (#834).
+//                     Elle refuse ce qui n'est pas un pid (#1278).
 //   mxc-tier        — un palier MXC que la sonde du SDK n'a pas pu lire fait
 //                     échouer la suite, il ne la saute pas.
 //

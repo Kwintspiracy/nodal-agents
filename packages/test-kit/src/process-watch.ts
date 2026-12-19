@@ -109,14 +109,38 @@ function unixAlive(pid: number): boolean {
 }
 
 /**
+ * Le plus grand pid qu'un système puisse donner : un DWORD sous Windows
+ * (`OpenProcess` le prend en `uint32`) ; le `pid_max` de Linux est bien en
+ * dessous.
+ */
+export const MAX_PID = 4_294_967_295;
+
+/** `n` peut-il désigner un processus : un entier de 1 à `MAX_PID`. */
+export function isPid(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= MAX_PID;
+}
+
+/**
  * Surveille le processus `pid`, à ouvrir dès que le test apprend le pid. Lève
  * quand Windows refuse le handle pour une autre raison que « ce pid ne désigne
  * plus rien » : une veille qui ne tiendrait rien ne doit pas se taire.
+ *
+ * Lève aussi sur ce qui n'est pas un pid, en disant ce qu'elle a reçu (#1278) :
+ * c'est la porte par où passent tous les pids des tests. Sans elle, sous Unix,
+ * `0` (ou un négatif) désigne un GROUPE de processus pour `process.kill` : la
+ * veille dirait « vivant », et `kill()` frapperait le groupe, le worker vitest
+ * compris ; un nombre que `process.kill` refuse (au-delà de 2147483647) se
+ * lisait « mort ».
  */
 export async function watchProcess(
   pid: number,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ProcessWatch> {
+  if (!isPid(pid)) {
+    throw new Error(
+      `watchProcess(${String(pid)}): not a pid (an integer from 1 to ${String(MAX_PID)})`,
+    );
+  }
   if (platform !== 'win32') {
     const alive = (): boolean => unixAlive(pid);
     return {

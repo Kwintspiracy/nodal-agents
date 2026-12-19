@@ -24,6 +24,8 @@
 // plusieurs écrivains à la fois.
 
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { isPid } from './process-watch';
 
 /** Ce qu'une lecture a trouvé : les lignes complètes, et ce qui s'écrit encore. */
 export interface LinesRead {
@@ -91,9 +93,14 @@ export function parseJsonLines<T = unknown>(file: string, lines: string[]): T[] 
   });
 }
 
-/** La ligne `index` de `file`, lue comme un pid (un entier positif) ; lève sinon. */
+/**
+ * La ligne `index` de `file`, lue comme un pid : un entier de 1 à `MAX_PID`
+ * écrit en chiffres décimaux, et rien d'autre ; lève sinon, en nommant la ligne.
+ */
 export function pidOfLine(file: string, index: number, line: string): number {
-  if (!/^[1-9]\d*$/.test(line)) throw unreadable(file, index, line, 'not a pid');
+  if (!/^[1-9]\d*$/.test(line) || !isPid(Number(line))) {
+    throw unreadable(file, index, line, 'not a pid');
+  }
   return Number(line);
 }
 
@@ -126,12 +133,14 @@ export async function untilLines<T>(
   count: number,
   opts: { what: string; timeoutMs: number; pollMs?: number },
 ): Promise<T[]> {
-  const started = Date.now();
+  // Une horloge MONOTONE : l'heure du système qu'on avance pendant l'attente la
+  // finirait tôt, sur un message disant un temps que personne n'a attendu.
+  const started = performance.now();
   for (;;) {
     const seen = readLines(file);
     const got = parse(file, seen.lines);
     if (got.length >= count) return got;
-    const waited = Date.now() - started;
+    const waited = Math.round(performance.now() - started);
     if (waited >= opts.timeoutMs) {
       const state = !seen.exists
         ? 'the file was never created'

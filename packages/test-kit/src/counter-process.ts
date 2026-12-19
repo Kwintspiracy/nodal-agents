@@ -80,20 +80,34 @@ export const COUNTER_DAEMON_SOURCE = [
 ].join('\n');
 
 /**
- * Lit le nombre qu'un processus écrit dans `file`. Un fichier qu'un autre
- * processus tient un instant (EPERM/EBUSY/EACCES, sous Windows pendant le
- * remplacement du compteur) est relu : on relit, borné, jusqu'à un entier. Un
- * fichier qui ne contient pas d'entier à la fin de l'attente est une erreur
- * dite, avec ce qu'il contenait.
+ * Lit la valeur qu'un AUTRE processus écrit dans `file`, en une fois, avec
+ * `writeFileSync` : celui-ci crée le fichier PUIS l'écrit, et le lecteur peut le
+ * trouver vide (#1278). `parse` rend la valeur, ou `undefined` quand le texte
+ * n'en est pas une ; on relit alors, borné (200 × 10 ms), et un fichier qu'un
+ * autre processus tient un instant (EPERM/EBUSY/EACCES, sous Windows pendant le
+ * remplacement du compteur) est relu de même. À la borne, lève en disant le
+ * fichier et ce qu'il contenait. Toute autre erreur de lecture (ENOENT compris :
+ * attendre l'existence est l'affaire de `waitForFile`) est levée telle quelle.
+ *
+ * Le seul lecteur de ce mécanisme ; `readCounter` et `readJsonObject` en sont
+ * les deux formes.
  */
-export function readCounter(file: string): number {
+export function readWritten<T>(
+  file: string,
+  parse: (text: string) => T | undefined,
+  what: string,
+): T {
   let seen = 'nothing read';
   for (let i = 0; i < 200; i++) {
     try {
-      const text = readFileSync(file, 'utf8').trim();
-      if (/^\d+$/.test(text)) return Number(text);
+      const text = readFileSync(file, 'utf8');
+      const value = parse(text);
+      if (value !== undefined) return value;
       // Un fichier créé mais pas encore écrit : rien n'est écrit, ce n'est pas 0 (#1278).
-      seen = text === '' ? 'nothing written: the file is empty' : `content ${JSON.stringify(text)}`;
+      seen =
+        text.trim() === ''
+          ? 'nothing written: the file is empty'
+          : `content ${JSON.stringify(text.trim().slice(0, 200))}`;
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code === undefined || !TRANSIENT_FILE_ERRORS.includes(code)) throw e;
@@ -101,7 +115,56 @@ export function readCounter(file: string): number {
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   }
-  throw new Error(`no number in ${file} (${seen})`);
+  throw new Error(`no ${what} in ${file} (${seen})`);
+}
+
+/**
+ * Un entier écrit en chiffres décimaux, rendu seulement s'il est exact : au-delà
+ * de `Number.MAX_SAFE_INTEGER`, `Number()` rendrait un AUTRE nombre que celui qui
+ * est écrit. Un entier n'a pas de marque de fin : `12` ne se distingue pas d'un
+ * `1234` coupé. Ce lecteur tient parce que chaque écrivain écrit sa valeur en UNE
+ * écriture ; il n'attend que le fichier vide.
+ */
+function integerOf(text: string): number | undefined {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return undefined;
+  const n = Number(t);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/**
+ * Lit le nombre qu'un processus écrit dans `file` (un compteur, un pid, un
+ * port) : `readWritten` sous sa forme entière.
+ */
+export function readCounter(file: string): number {
+  return readWritten(file, integerOf, 'number');
+}
+
+/**
+ * Un objet JSON (ni un nombre, ni `null`, ni un tableau). Aucun préfixe d'un
+ * objet JSON ne se lit : « se lit » veut dire « complet », sans hypothèse sur
+ * le nombre d'écritures.
+ */
+function objectOf(text: string): Record<string, unknown> | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Lit l'objet JSON qu'un processus écrit dans `file` (le pid et le port d'un
+ * serveur) : `readWritten` sous sa forme objet. Le type rendu est celui que
+ * l'appelant déclare ; ses champs ne sont pas vérifiés ici (un pid passe par
+ * `watchProcess`, qui refuse ce qui n'en est pas un).
+ */
+export function readJsonObject<T extends object = Record<string, unknown>>(file: string): T {
+  return readWritten(file, objectOf, 'JSON object') as T;
 }
 
 function crashOf(counter: string): string | null {

@@ -1,7 +1,7 @@
 // Ce que lit un test pendant qu'un autre processus écrit (#1278) : les états
 // réels du fichier, puis plusieurs écrivains à la fois.
 
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -69,6 +69,15 @@ describe('a file of lines read while another process writes it (#1278)', () => {
     }
   });
 
+  it('a pid line holds a number a system can give a process: at most 4294967295, never beyond', () => {
+    // The largest pid of any system: a Windows DWORD (`OpenProcess` takes a uint32).
+    expect(pidLines(fileHolding('4294967295\n'))).toEqual([4_294_967_295]);
+    for (const line of ['4294967296', '999999999999999999999']) {
+      const file = fileHolding(`41\n${line}\n`);
+      expect(() => pidLines(file)).toThrow(`${file}, line 2: not a pid: ${JSON.stringify(line)}`);
+    }
+  });
+
   it('a character whose first bytes only are written stays after the cut, counted in bytes', () => {
     // '€' is three bytes (e2 82 ac); the writer has written two of them.
     const file = join(dir, `f${String(n++)}.ndjson`);
@@ -128,6 +137,24 @@ describe('a bounded wait on a file being written (#1278)', () => {
     );
     expect(said, err.message).not.toBeNull();
     expect(JSON.parse(said![2]!)).toHaveLength(Number(said![1]));
+  });
+
+  it('measures its bound on a monotonic clock: the system time set forward during the wait does not end it', async () => {
+    const file = fileHolding(null);
+    setTimeout(() => appendFileSync(file, '{"a":1}\n'), 100);
+    // The system clock jumps one hour forward right after the wait has begun.
+    const realNow = Date.now.bind(Date);
+    let calls = 0;
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => (calls++ === 0 ? realNow() : realNow() + 3_600_000));
+    try {
+      expect(
+        await untilLines(file, parseJsonLines, 1, { what: 'lines', timeoutMs: 10_000 }),
+      ).toEqual([{ a: 1 }]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('at its bound, says when the file was never created', async () => {
