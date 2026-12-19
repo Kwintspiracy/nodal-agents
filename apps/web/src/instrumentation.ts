@@ -30,7 +30,8 @@
 // answered in that moment, since Next makes requests wait for `register()`;
 // and with another program on [::1] the process exits without answering one.
 // Proved on the real server, in the three launches, by
-// src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job).
+// apps/cli/src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job),
+// next to the launcher whose environment it gives the dashboard.
 //
 // Its port is the one Next listens on (`PORT`, which Next sets once it
 // listens). Its bind is `HOSTNAME`: the standalone server listens there, and

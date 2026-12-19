@@ -103,7 +103,7 @@ describe('the address the dashboard is TOLD to listen on, in every launch form @
   // What this proves: the launch line and the env the CLI hands to Next
   // (`execa` is a fake here). NOT where the real server listens: that is run
   // on the three real launches by
-  // apps/web/src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job).
+  // loopback-twin-first-answer.real.test.ts, next to this file (CI e2e job).
   for (const bind of ['loopback', 'lan'] as const) {
     for (const dev of [true, false]) {
       it(`${bind}, ${dev ? 'next dev' : 'next start'}: launched with -H and HOSTNAME set to the bind address`, () => {

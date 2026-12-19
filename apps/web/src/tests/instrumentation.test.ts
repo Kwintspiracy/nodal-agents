@@ -14,7 +14,9 @@
 //
 // This test proves the hook. That Next calls it on the three real launches
 // (`next dev`, `next start`, the standalone `server.js`), before the first
-// request is answered, is run by loopback-twin-first-answer.real.test.ts.
+// request is answered, with its first step passing on a Nodal folder and a
+// database of its own, is run by
+// apps/cli/src/tests/loopback-twin-first-answer.real.test.ts.
 
 import { createServer, request, type Server } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
