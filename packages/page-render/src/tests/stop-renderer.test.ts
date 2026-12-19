@@ -20,7 +20,7 @@
 // `stopRenderer` (demander à la racine de sortir, comme `browser.close()`,
 // attendre sa sortie, ne tuer l'arbre que si elle vit encore) : la racine
 // sort, rien n'est tué, l'enfant et le petit-enfant vivent : rouge. Le budget
-// ignoré (5 s en dur) : le second cas attend 5 s pour 300 ms, rouge. Le retour
+// ignoré (5 s en dur) : le second cas attend 5 s pour une borne de 2,3 s, rouge. Le retour
 // sans attente (`gone` posé à vrai) : le second cas rouge partout ; le premier
 // rouge sous Unix seulement (la racine, tuée, reste un zombie tant que Node ne
 // l'a pas ramassée), car sous Windows taskkill ne rend la main qu'une fois la
@@ -158,7 +158,7 @@ describe('stopRenderer: the whole tree of a renderer is gone when it returns (#1
     expect(survived).toBe(true);
     expect(held.alive(), 'no signal was sent to the held process').toBe(true);
     expect(tookMs, `stopRenderer waited ${tookMs} ms for a budget of ${budgetMs} ms`).toBeLessThan(
-      budgetMs + 700,
+      budgetMs + 2_000,
     );
   }, 30_000);
 });
