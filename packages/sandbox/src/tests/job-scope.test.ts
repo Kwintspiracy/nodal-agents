@@ -5,11 +5,11 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { watchProcess } from '@nodal-agents/test-kit';
+import { readCounter, watchProcess } from '@nodal-agents/test-kit';
 import { JobProcessScope, closeJobProcessScope, jobProcessScope } from '../job-scope';
 import { createSandbox, getSandboxStatus } from '../status';
 import type { CommandLaunch, JobContainer, SandboxBackend, StartedProcess } from '../types';
@@ -115,9 +115,12 @@ describe.runIf(status?.state === 'available')(
       const here = fileURLToPath(new URL('.', import.meta.url));
       const tsx = resolve(here, '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
       const info = join(dir, 'server.pid');
+      // Le fichier du pid est créé VIDE, puis écrit 300 ms plus tard : l'instant
+      // où un lecteur qui n'attend que son existence le lirait vide (#1278),
+      // rendu certain au lieu d'être rare.
       writeFileSync(
         join(dir, 'server.cjs'),
-        "require('http').createServer((q, s) => s.end('pong')).listen(0, '127.0.0.1', () => require('fs').writeFileSync(process.argv[2], String(process.pid)));\n",
+        "require('http').createServer((q, s) => s.end('pong')).listen(0, '127.0.0.1', () => { const fs = require('fs'); fs.writeFileSync(process.argv[2], ''); setTimeout(() => fs.writeFileSync(process.argv[2], String(process.pid)), 300); });\n",
       );
       const ready = join(dir, 'ready');
       writeFileSync(
@@ -147,7 +150,8 @@ describe.runIf(status?.state === 'available')(
       expect(existsSync(info), `the fake runner never started its server: ${said}`).toBe(true);
       // Tenu dès que son pid est lu (#841) : ni « vivant » ni le kill de secours
       // ne peuvent viser un autre processus qui aurait reçu son pid.
-      const watch = await watchProcess(Number(readFileSync(info, 'utf8')));
+      // Le pid se relit jusqu'à un entier : le serveur crée le fichier PUIS l'écrit (#1278).
+      const watch = await watchProcess(readCounter(info));
       try {
         expect(watch.alive()).toBe(true);
         // Tué, pas arrêté : aucun code de fermeture ne tourne.
