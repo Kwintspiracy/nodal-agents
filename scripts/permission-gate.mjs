@@ -26,7 +26,11 @@
 //     whether vitest could be started: the reports and the exits are the
 //     verdict. A run started under another account gives no exit code
 //     (Start-Process -Credential, measured on CI Windows, run 50441519109),
-//     so the exit is read from the file wherever the gate runs;
+//     so the exit is read from the file wherever the gate runs. Before each
+//     launch, what an earlier one left at those two paths is removed
+//     (freshRunOutputs): a launcher cut while Node loads never touches its
+//     file, and a vitest killed the same way never writes its report, so
+//     either, left in place, would be read as this launch's;
 //   node scripts/permission-gate.mjs check <reports dir>
 //     judges each report with scripts/expect-tests-ran.mjs --exit-code-file:
 //     red when a report is missing, when a named file passed no test, when a
@@ -34,7 +38,7 @@
 //     every test leaves a report where every case passed).
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -99,6 +103,31 @@ export function exitOf(reports, dir) {
   return join(reports, `${dir.replace(/[\\/]/g, '-')}.exit`);
 }
 
+/**
+ * Remove what an earlier launch left at the two paths a launch for `dir`
+ * writes: its report and the file run-recording-exit.mjs writes. A launcher
+ * cut while Node loads, before its first line, never touches that file, and
+ * no program can prevent it from inside: the caller makes sure the path holds
+ * nothing from before. Same for the report. Throws, naming the path, when
+ * what is there cannot be removed. Returns the two paths: a launch takes them
+ * from here, so it cannot have them without their being cleared first.
+ */
+export function freshRunOutputs(reports, dir) {
+  const paths = { report: reportOf(reports, dir), exit: exitOf(reports, dir) };
+  for (const path of [paths.report, paths.exit]) {
+    try {
+      rmSync(path, { force: true });
+    } catch (err) {
+      throw new Error(
+        `${path} is left from an earlier launch and cannot be removed: ${err.message}`,
+      );
+    }
+    if (existsSync(path))
+      throw new Error(`${path} is left from an earlier launch and is still there`);
+  }
+  return paths;
+}
+
 function vitestOf(dir) {
   const own = join(ROOT, dir, 'node_modules', 'vitest', 'vitest.mjs');
   return existsSync(own) ? own : join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
@@ -109,11 +138,18 @@ function run(reports, extra) {
   let started = 0;
   for (const { dir, files } of PERMISSION_GATE) {
     console.log(`---- vitest in ${dir}`);
+    let out;
+    try {
+      out = freshRunOutputs(reports, dir);
+    } catch (err) {
+      console.error(`vitest was not started in ${dir}: ${err.message}`);
+      continue;
+    }
     const r = spawnSync(
       process.execPath,
       [
         join(ROOT, 'scripts', 'run-recording-exit.mjs'),
-        exitOf(reports, dir),
+        out.exit,
         process.execPath,
         vitestOf(dir),
         'run',
@@ -121,7 +157,7 @@ function run(reports, extra) {
         ...extra,
         '--reporter=default',
         '--reporter=json',
-        `--outputFile=${reportOf(reports, dir)}`,
+        `--outputFile=${out.report}`,
         '--maxWorkers=2',
       ],
       { cwd: join(ROOT, dir), stdio: 'inherit', windowsHide: true },

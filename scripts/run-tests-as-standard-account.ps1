@@ -27,7 +27,11 @@
 #      scripts/run-recording-exit.mjs, which writes how it ended into a file
 #      this script reads; every file passed a test, none failed, the run
 #      exited 0, a missing report or exit is red, and for the second account
-#      every case ran;
+#      every case ran. Each report and exit file is a path that holds nothing
+#      from an earlier launch: removed before the launch (Get-FreshOutput
+#      here, freshRunOutputs in the gate), since a launcher cut while Node
+#      loads never touches its file and a vitest killed the same way never
+#      writes its report;
 #   6. removes the accounts and the group, whatever happened.
 #
 # Usage (from the checkout's root):
@@ -56,6 +60,16 @@ $work = Join-Path $env:RUNNER_TEMP 'standard-account'
 New-Item -ItemType Directory -Force -Path $work -ErrorAction Stop | Out-Null
 & icacls.exe $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "icacls.exe could not let Users write in $work (exit $LASTEXITCODE)" }
+
+# A path a launch writes, cleared of what an earlier launch left there; the
+# launch takes its path from here, so it cannot have it uncleared. One that
+# cannot be removed stops the script.
+function Get-FreshOutput([string]$name) {
+  $path = Join-Path $work $name
+  if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+  if (Test-Path -LiteralPath $path) { throw "$path is left from an earlier launch and is still there" }
+  return $path
+}
 
 $chars = [char[]](48..57 + 65..90 + 97..122)
 function New-Account([string]$name) {
@@ -142,10 +156,10 @@ try {
   $envFile = Join-Path $work 'second-account.env'
   Set-Content -LiteralPath $envFile -Encoding ASCII -ErrorAction Stop -Value @(
     "NODAL_SECOND_ACCOUNT_DIR=$meet", "NODAL_SECOND_ACCOUNT_GROUP=$groupSid")
-  $writerReport = Join-Path $work 'second-account-writer.json'
-  $readerReport = Join-Path $work 'second-account-reader.json'
-  $writerExit = Join-Path $work 'second-account-writer.exit'
-  $readerExit = Join-Path $work 'second-account-reader.exit'
+  $writerReport = Get-FreshOutput 'second-account-writer.json'
+  $readerReport = Get-FreshOutput 'second-account-reader.json'
+  $writerExit = Get-FreshOutput 'second-account-writer.exit'
+  $readerExit = Get-FreshOutput 'second-account-reader.exit'
   $deadline = (Get-Date).AddMinutes($Minutes)
   $runs = @(
     (Start-AsAccount $one 'second-account-writer' $node @(
