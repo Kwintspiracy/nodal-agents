@@ -30,7 +30,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { connect, createServer as createNetServer, type Server as NetServer } from 'node:net';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -40,6 +40,7 @@ import {
   type JobContainer,
   type SandboxStatus,
 } from '../index';
+import { readCounter } from '@nodal-agents/test-kit';
 import { tier, tierLabel } from './mxc-tier';
 
 // Une sonde que personne n'abandonne (son échéance est l'affaire de createSandbox), journal muet.
@@ -322,7 +323,9 @@ const [nodal, home] = [Number(process.argv[2]), process.argv[3]];
         `start "" /b "${node}" "${join(ws, 'srv.cjs')}" "${info}" "${beat}" ${bind} && "${node}" "${join(ws, 'wait.cjs')}" "${info}"`,
       );
       return {
-        port: readFileSync(info, 'utf8').trim(),
+        // Relu jusqu'à un entier : le serveur crée le fichier PUIS l'écrit, et
+        // l'attente ne regarde que son existence (#1278).
+        port: String(readCounter(info)),
         // Un battement = un octet AJOUTÉ : la taille ne fait que croître, et une
         // lecture ne tombe jamais sur un fichier tronqué en cours d'écriture.
         beat: () => (existsSync(beat) ? statSync(beat).size : 0),

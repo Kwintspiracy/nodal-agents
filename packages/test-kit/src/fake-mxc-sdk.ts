@@ -8,10 +8,11 @@
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { jsonLines, pidLines } from './complete-lines';
 import { waitForDeath, watchProcess, type ProcessWatch } from './process-watch';
 
 /** Un refus de MXC avant qu'un conteneur existe (mots d'illustration, cités comme donnée). */
@@ -144,13 +145,6 @@ export async function spawn(request) {
 }
 `,
   );
-  const pidsIn = (file: string): number[] =>
-    existsSync(file)
-      ? readFileSync(file, 'utf8')
-          .split('\n')
-          .filter((l) => l.trim() !== '')
-          .map((l) => Number(l))
-      : [];
   // Les veilles, ouvertes dès qu'un pid est écrit (le pid ne peut alors
   // désigner que ce processus) : c'est par elles que le faux arrête les siens.
   const watches = {
@@ -162,7 +156,7 @@ export async function spawn(request) {
       [brokerPids, watches.brokers],
       [pids, watches.hosts],
     ] as const) {
-      for (const pid of pidsIn(file)) if (!into.has(pid)) into.set(pid, watchProcess(pid));
+      for (const pid of pidLines(file)) if (!into.has(pid)) into.set(pid, watchProcess(pid));
     }
   };
   const poll = setInterval(scan, 25);
@@ -187,14 +181,10 @@ export async function spawn(request) {
       }
     },
     load: () => import(pathToFileURL(join(sdkDir, 'v1.mjs')).href) as Promise<never>,
-    received: () =>
-      existsSync(record)
-        ? readFileSync(record, 'utf8')
-            .trim()
-            .split('\n')
-            .map((l) => JSON.parse(l) as Record<string, unknown>)
-        : [],
-    spawned: () => pidsIn(pids),
+    // Lus PENDANT que les processus du faux écrivent : les lignes complètes
+    // seulement (complete-lines.ts, #1278).
+    received: () => jsonLines<Record<string, unknown>>(record),
+    spawned: () => pidLines(pids),
     cleanup: () => {
       // Les veilles se ferment (sans rien tuer : c'est `stop`) ; le dossier part.
       clearInterval(poll);

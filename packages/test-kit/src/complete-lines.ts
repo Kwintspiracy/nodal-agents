@@ -1,0 +1,66 @@
+// complete-lines.ts — lire un fichier de lignes qu'un AUTRE processus est en
+// train d'écrire (#1278).
+//
+// Les faux et les démons des tests ajoutent une ligne par fait (une demande
+// reçue, un pid lancé) pendant que le test lit le même fichier. Le lecteur voit
+// donc le fichier à n'importe quel instant de l'écriture : créé mais encore
+// vide, ou avec une dernière ligne pas encore finie. `received()` du faux SDK
+// MXC lisait tout et passait chaque morceau à `JSON.parse` : le fichier vide
+// donnait `JSON.parse('')`, « Unexpected end of JSON input », trois CI Windows
+// rouges à tort le même jour (runs 50390311886, 50401214608, 50415918644).
+// Et la lecture des pids prenait une dernière ligne sans fin de ligne : lue au
+// milieu de `1234\n`, elle aurait rendu 123, un autre processus.
+//
+// Une seule règle, pour tous ces lecteurs : une ligne n'existe qu'une fois sa
+// fin de ligne écrite. Ce qui suit la dernière fin de ligne est laissé à la
+// lecture suivante. Une ligne COMPLÈTE qui ne se lit pas n'est pas un instant de
+// l'écriture : c'est un fichier faux, et une erreur dite, avec son numéro.
+//
+// Côté écrivain, une ligne n'est jamais coupée par celle d'un autre processus
+// tant qu'elle part en UNE écriture en mode ajout (`appendFileSync(f, ligne +
+// '\n')`) : sous Windows, Node ouvre alors le fichier avec FILE_APPEND_DATA sans
+// FILE_WRITE_DATA (libuv, src/win/fs.c), et chaque écriture va en fin de
+// fichier ; sous POSIX, c'est O_APPEND. `complete-lines.test.ts` le mesure avec
+// plusieurs écrivains à la fois.
+
+import { existsSync, readFileSync } from 'node:fs';
+
+/**
+ * Les lignes complètes de `file` écrites jusqu'ici, dans l'ordre. Un fichier
+ * absent ou vide n'en a aucune ; ce qui suit la dernière fin de ligne n'est pas
+ * encore une ligne. Le texte est décodé APRÈS la coupe : un caractère dont seuls
+ * les premiers octets sont écrits n'est jamais lu.
+ */
+export function completeLines(file: string): string[] {
+  if (!existsSync(file)) return [];
+  const bytes = readFileSync(file);
+  const end = bytes.lastIndexOf(0x0a);
+  if (end === -1) return [];
+  return bytes.subarray(0, end).toString('utf8').split('\n');
+}
+
+/** Lève en disant le fichier, la ligne et ce qu'elle contient. */
+function unreadable(file: string, index: number, line: string, why: string): Error {
+  return new Error(
+    `${file}, line ${String(index + 1)}: ${why}: ${JSON.stringify(line.slice(0, 200))}`,
+  );
+}
+
+/** Chaque ligne complète de `file`, lue comme du JSON. */
+export function jsonLines<T = unknown>(file: string): T[] {
+  return completeLines(file).map((line, i) => {
+    try {
+      return JSON.parse(line) as T;
+    } catch (err) {
+      throw unreadable(file, i, line, `not JSON (${(err as Error).message})`);
+    }
+  });
+}
+
+/** Chaque ligne complète de `file`, lue comme un pid (un entier positif). */
+export function pidLines(file: string): number[] {
+  return completeLines(file).map((line, i) => {
+    if (!/^[1-9]\d*$/.test(line)) throw unreadable(file, i, line, 'not a pid');
+    return Number(line);
+  });
+}

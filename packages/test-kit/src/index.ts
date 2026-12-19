@@ -22,6 +22,8 @@
 //   cluster-registry— un cluster de test meurt avec son lanceur, Ctrl+C compris.
 //   shared-postgres — un serveur par run, une base par fichier `.pg` (#471) ;
 //                     son `globalSetup` est `pg-global-setup.ts`.
+//   complete-lines  — les lignes COMPLÈTES d'un fichier qu'un autre processus
+//                     écrit encore : jamais une ligne à moitié écrite (#1278).
 //   counter-process — un démon de test qui prouve qu'il vit en comptant, et
 //                     l'attente BORNÉE de sa hausse, qui dit pourquoi elle
 //                     n'est pas venue (#834).
@@ -45,6 +47,7 @@ export * from './test-ports';
 export * from './cluster-lock';
 export * from './cluster-registry';
 export * from './shared-postgres';
+export * from './complete-lines';
 export * from './counter-process';
 export * from './process-watch';
 export * from './mxc-tier';
