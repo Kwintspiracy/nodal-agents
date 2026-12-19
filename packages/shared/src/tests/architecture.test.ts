@@ -6,7 +6,7 @@
 // @nodal-agents/test-kit — one scanner, every package, no local copies to drift.
 
 import { describe, expect, it } from 'vitest';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -577,17 +577,12 @@ const SETS_PERMISSIONS =
   /\b(?:makeFolderPrivate|makeFoldersPrivate|openNodalHome|makeNodalHomePrivate|protectNewSecretFile|createMasterKeyFile|createNodalConfigFile|updateNodalConfigFile|ensureConfigDir|createConfig|updateConfig|getMasterKey)\s*\(|carriesSecret:\s*true|icacls[\s\S]{0,200}?\/(?:grant|inheritance|reset|deny|setowner|remove)\b/;
 
 const TEST_FILE = /\.test\.(?:ts|tsx|mts|mjs|js)$/;
-const NOT_SOURCE = new Set(['node_modules', 'dist', '.next', '.turbo', '.claude', 'coverage']);
 
+/** The test files under `dir`: git's view of the source (`listSourceFiles`), never a list of build folders of its own. */
 function testFilesUnder(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (NOT_SOURCE.has(entry.name)) continue;
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...testFilesUnder(path));
-    else if (TEST_FILE.test(entry.name)) out.push(path);
-  }
-  return out;
+  return listSourceFiles(dir, { extensions: ['.ts', '.tsx', '.mts', '.mjs', '.js'] }).filter((f) =>
+    TEST_FILE.test(f),
+  );
 }
 
 interface PermissionGateModule {
