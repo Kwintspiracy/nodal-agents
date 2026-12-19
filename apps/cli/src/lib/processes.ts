@@ -57,16 +57,31 @@ export type SpawnResult = ResultPromise;
  * On Unix-likes the existing SIGTERM-then-SIGKILL escalation works because
  * we don't have the cmd.exe wrapper layer.
  */
+/** How a started process ended, as its ChildProcess says it. */
+export interface ProcessEnd {
+  readonly exitCode: number | null;
+  readonly signalCode: string | null;
+}
+
+/**
+ * Whether a process this CLI started has ended: the ONE test, used wherever a
+ * handle is judged (#844, #1274). Node sets `exitCode` OR `signalCode` in the
+ * exit callback, just before it closes the process handle: while both are null
+ * the handle is open and the process number cannot have been given to anyone
+ * else. A process ended by a signal has no exit code.
+ */
+export function hasExited(child: ProcessEnd): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 export async function killProcessTree(child: ResultPromise): Promise<void> {
   const pid = child.pid;
   if (!pid) return;
   // The handle, whether its process has exited, and the identity this start
   // recorded for it: the date its descendants are walked from once it has
   // (#844). `exitCode` and `signalCode` are the ChildProcess's own (execa
-  // returns the spawned ChildProcess): Node sets one of them in the exit
-  // callback, just before it closes the process handle, so while both are null
-  // the handle is open and the number cannot have been given to anyone else.
-  const exited = child.exitCode !== null || child.signalCode !== null;
+  // returns the spawned ChildProcess), read by `hasExited`.
+  const exited = hasExited(child);
   await killPidTree(pid, undefined, { handle: recordedRoot(readPids(), pid), exited });
 }
 
@@ -1130,12 +1145,16 @@ export class ServiceExitedError extends Error {
   constructor(
     readonly service: 'runner' | 'web',
     readonly exitCode: number | null,
+    /** The signal that ended it, as Node names it; a process ended so has no exit code. */
+    readonly signal: string | null = null,
   ) {
     const twinReason = loopbackTwinExitReason(exitCode);
     super(
-      twinReason === null
-        ? `${service} exited during the start (exit code ${exitCode ?? 'none'})`
-        : `${service} exited during the start: ${TWIN_EXIT_MEANING[twinReason]} (${twinReason}, exit code ${exitCode})`,
+      signal !== null
+        ? `${service} exited during the start (ended by ${signal}, no exit code)`
+        : twinReason === null
+          ? `${service} exited during the start (exit code ${exitCode ?? 'none'})`
+          : `${service} exited during the start: ${TWIN_EXIT_MEANING[twinReason]} (${twinReason}, exit code ${exitCode})`,
     );
     this.name = 'ServiceExitedError';
     this.twinReason = twinReason;
@@ -1148,14 +1167,14 @@ export class ServiceExitedError extends Error {
  * foreground `up` races on it), not a failed start, and nothing rejects.
  */
 export function exitedDuringStart(
-  child: PromiseLike<{ exitCode?: number | null }>,
+  child: PromiseLike<{ exitCode?: number | null; signal?: string | undefined }>,
   service: 'runner' | 'web',
 ): { promise: Promise<never>; startOver: () => void } {
   let starting = true;
   const promise = new Promise<never>((_resolve, reject) => {
     child.then(
       (r) => {
-        if (starting) reject(new ServiceExitedError(service, r.exitCode ?? null));
+        if (starting) reject(new ServiceExitedError(service, r.exitCode ?? null, r.signal ?? null));
       },
       () => {
         if (starting) reject(new ServiceExitedError(service, null));
@@ -1176,7 +1195,7 @@ export const OUTLIVING_PID_BUDGET_MS = 30_000;
 /** One service started by `startOutliving`, as `up` holds it. */
 export interface OutlivingLaunch {
   service: 'runner' | 'web';
-  child: { readonly pid?: number | undefined; readonly exitCode: number | null };
+  child: ProcessEnd & { readonly pid?: number | undefined };
 }
 
 export interface OutlivingPidDeps {
@@ -1198,8 +1217,10 @@ const CONSOLE_HOST_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
  * CREATED that is not its console host, by the product's one parentage rule
  * (`descendantsOf`, @nodal-agents/shared/process-tree, #844). A parent pid
  * alone would also name a process an earlier holder of cmd's number created,
- * and record a stranger as the service, which `down` would then stop. cmd is
- * running while this reads (its handle is open), so its row is cmd itself. Each reading of the process table looks for ALL the
+ * and record a stranger as the service, which `down` would then stop. A
+ * reading is used only when cmd is still running AFTER it (`hasExited` asked
+ * again once the table is in): its handle was open throughout, so the row
+ * under its number is cmd itself. Each reading of the process table looks for ALL the
  * services at once, and readings are repeated, a short pause apart, until each
  * has been found or `budgetMs` is spent (cmd may not have started its child
  * yet at the first one).
@@ -1233,15 +1254,23 @@ export async function outlivingServicePids(
   }
   if (deps.platform !== 'win32') return found;
 
+  // A cmd.exe that has ended is its service ending. Asked before each reading
+  // AND after it, before the table is read: a cmd that ends while the table is
+  // being read gives its number back, and the table may show another process
+  // under it, whose child would be recorded as the service.
+  const throwIfExited = (): void => {
+    for (const { service, child } of started) {
+      if (hasExited(child)) throw new ServiceExitedError(service, child.exitCode, child.signalCode);
+    }
+  };
   const deadline = deps.now() + budgetMs;
   let last = 'no reading was made';
   for (;;) {
-    for (const { service, child } of launches) {
-      if (child.exitCode !== null) throw new ServiceExitedError(service, child.exitCode);
-    }
+    throwIfExited();
     const remaining = deadline - deps.now();
     if (remaining <= 0) break;
     const table = await deps.read(remaining);
+    throwIfExited();
     const missing: string[] = [];
     for (const { service, cmd } of started) {
       if (found.has(service)) continue;

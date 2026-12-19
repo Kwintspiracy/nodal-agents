@@ -162,8 +162,8 @@ function fakeDeps(readings: Array<ProcessRecord[]>, readMs = 100) {
   };
 }
 
-const RUNNER_CMD = { pid: 100, exitCode: null };
-const WEB_CMD = { pid: 200, exitCode: null };
+const RUNNER_CMD = { pid: 100, exitCode: null, signalCode: null };
+const WEB_CMD = { pid: 200, exitCode: null, signalCode: null };
 
 describe('outlivingServicePids: the pid up records is the service, never cmd.exe @cap:installer-et-demarrer/moteur', () => {
   it('reads both services in each reading, skips the console host, and waits for a child not yet started', async () => {
@@ -229,7 +229,7 @@ describe('outlivingServicePids: the pid up records is the service, never cmd.exe
   it('a cmd.exe that has ended is the service ending, with its exit code', async () => {
     const { deps } = fakeDeps([[]]);
     const err = await outlivingServicePids(
-      [{ service: 'web', child: { pid: 200, exitCode: 3 } }],
+      [{ service: 'web', child: { pid: 200, exitCode: 3, signalCode: null } }],
       deps,
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ServiceExitedError);
@@ -265,11 +265,51 @@ describe('outlivingServicePids: the pid up records is the service, never cmd.exe
     ).rejects.toThrow(/not yet started by: runner \(cmd\.exe pid 100\)/);
   });
 
+  it('a cmd.exe ended by a signal is the service ending, said with the signal, and no table is read', async () => {
+    const { deps, seen } = fakeDeps([[rec(100, 1, 'cmd.exe'), rec(102, 100, 'node.exe')]]);
+    const err = await outlivingServicePids(
+      [{ service: 'runner', child: { pid: 100, exitCode: null, signalCode: 'SIGTERM' } }],
+      deps,
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceExitedError);
+    expect(err).toMatchObject({ service: 'runner', exitCode: null, signal: 'SIGTERM' });
+    expect((err as Error).message).toBe(
+      'runner exited during the start (ended by SIGTERM, no exit code)',
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it('a cmd.exe that ends while the table is read: the table is not used, whoever holds its number now', async () => {
+    // cmd ends during the reading; Node closes its handle and the number is
+    // given to chrome, whose one child the table also shows. Recording that
+    // child as the runner would make `down` stop it.
+    const cmd = { pid: 100, exitCode: null as number | null, signalCode: null };
+    let now = 0;
+    const deps = {
+      platform: 'win32' as NodeJS.Platform,
+      read: async () => {
+        cmd.exitCode = 1;
+        now += 100;
+        const rows = [rec(100, 1, 'chrome.exe', '5000000'), rec(150, 100, 'node.exe', '5000001')];
+        return new Map(rows.map((r) => [r.pid, r]));
+      },
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+    };
+    const err = await outlivingServicePids([{ service: 'runner', child: cmd }], deps).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ServiceExitedError);
+    expect(err).toMatchObject({ service: 'runner', exitCode: 1, signal: null });
+  });
+
   it('a launch with no pid was never started', async () => {
     const { deps } = fakeDeps([]);
     await expect(
       outlivingServicePids(
-        [{ service: 'runner', child: { pid: undefined, exitCode: null } }],
+        [{ service: 'runner', child: { pid: undefined, exitCode: null, signalCode: null } }],
         deps,
       ),
     ).rejects.toThrow(/the runner was not started \(no pid\)/);
