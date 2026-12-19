@@ -1220,11 +1220,16 @@ export async function outlivingServicePids(
   budgetMs: number = OUTLIVING_PID_BUDGET_MS,
 ): Promise<Map<'runner' | 'web', number>> {
   const found = new Map<'runner' | 'web', number>();
-  for (const { service, child } of launches) {
-    if (child.pid === undefined) {
-      throw new Error(`OUTLIVING_SERVICE_NOT_FOUND: the ${service} was not started (no pid).`);
+  const started: Array<OutlivingLaunch & { cmd: number }> = [];
+  for (const launch of launches) {
+    const cmd = launch.child.pid;
+    if (cmd === undefined) {
+      throw new Error(
+        `OUTLIVING_SERVICE_NOT_FOUND: the ${launch.service} was not started (no pid).`,
+      );
     }
-    if (deps.platform !== 'win32') found.set(service, child.pid);
+    started.push({ ...launch, cmd });
+    if (deps.platform !== 'win32') found.set(launch.service, cmd);
   }
   if (deps.platform !== 'win32') return found;
 
@@ -1238,20 +1243,20 @@ export async function outlivingServicePids(
     if (remaining <= 0) break;
     const table = await deps.read(remaining);
     const missing: string[] = [];
-    for (const { service, child } of launches) {
+    for (const { service, cmd } of started) {
       if (found.has(service)) continue;
-      const children = descendantsOf(table, child.pid).filter(
-        (r) => r.ppid === child.pid && !CONSOLE_HOST_NAMES.has((r.name ?? '').toLowerCase()),
+      const children = descendantsOf(table, cmd).filter(
+        (r) => r.ppid === cmd && !CONSOLE_HOST_NAMES.has((r.name ?? '').toLowerCase()),
       );
       if (children.length > 1) {
         throw new Error(
-          `OUTLIVING_SERVICE_NOT_FOUND: cmd.exe (pid ${child.pid}) that started the ${service} has ` +
+          `OUTLIVING_SERVICE_NOT_FOUND: cmd.exe (pid ${cmd}) that started the ${service} has ` +
             `${children.length} children (${children.map((c) => `${c.name ?? '?'} ${c.pid}`).join(', ')}); ` +
             'none is recorded in its place.',
         );
       }
       if (children.length === 1) found.set(service, children[0]!.pid);
-      else missing.push(`${service} (cmd.exe pid ${child.pid})`);
+      else missing.push(`${service} (cmd.exe pid ${cmd})`);
     }
     if (missing.length === 0) return found;
     last =
