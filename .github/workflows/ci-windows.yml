@@ -2,7 +2,7 @@ name: CI Windows
 
 # MEASUREMENT BRANCH measure/1274-console ONLY (#1274), never merged. Not CI
 # Windows: this file is replaced on this branch by the measure of B's head
-# `ef601675a`, copied from the green measure M5 of measure/1297-pg (run
+# `95fe4c9ee`, copied from the green measure M5 of measure/1297-pg (run
 # 50498768125) and reduced to what this one measures:
 #
 #   - Windows, five jobs of two rounds (ten in all): the console file
