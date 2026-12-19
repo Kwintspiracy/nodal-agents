@@ -61,6 +61,12 @@ describe('a file of lines read while another process writes it (#1278)', () => {
     expect(() => jsonLines(json)).toThrow('"not json"');
     const pids = fileHolding('41\nx1\n42\n');
     expect(() => pidLines(pids)).toThrow(`${pids}, line 2: not a pid: "x1"`);
+    // What Number() would take and a pid is not: 0 (a watch on "process 0"),
+    // a sign, a fraction, an exponent, a space.
+    for (const line of ['0', '-3', '1.5', '1e3', ' 12']) {
+      const file = fileHolding(`${line}\n`);
+      expect(() => pidLines(file)).toThrow(`${file}, line 1: not a pid: ${JSON.stringify(line)}`);
+    }
   });
 
   it('a character whose first bytes only are written stays after the cut, counted in bytes', () => {
