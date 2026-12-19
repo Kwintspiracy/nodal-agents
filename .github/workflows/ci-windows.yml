@@ -2,14 +2,20 @@ name: CI Windows
 
 # MEASUREMENT BRANCH measure/1274-console ONLY (#1274), never merged. Not CI
 # Windows: this file is replaced on this branch by the measure of B's head
-# `42bab6a79`, copied from the green measure M5 of measure/1297-pg (run
-# 50498768125) and reduced to what this one measures:
+# `9abd62502` (A1's `b573f4982` merged in), copied from the green measure M5
+# of measure/1297-pg (run 50498768125) and reduced to what this one measures:
 #
 #   - Windows, five jobs of two rounds (ten in all): the console file
 #     (console-window-windows.test.ts, `NODAL_CONSOLE_PROBE=1`) as the new
 #     `console-windows` job of CI Windows runs it, with its --no-skip check;
 #     then, once per job, the CLI files that start through `startOutliving`
 #     or test it (detach, outliving, spawn-env, update);
+#   - Windows, job 1 only: a REAL `up --detach` in a temporary install home
+#     (the web built first), then what the CLI recorded as pids read against
+#     the process table (`.github/measure/b-tree.ps1`: what each pid is, its
+#     parent, every process of their trees with its window handle), then the
+#     real `down`, then "nothing left" read again for 30 s at most: the
+#     recorded pids, every process naming the home, every Postgres process;
 #   - Windows, job 1 only: the MUTATION. `startOutliving` and the pid reading
 #     put back to the form before B (the service itself `detached`, its log on
 #     a descriptor, a shell for a `.cmd` and for `nodal-agents` as `update`
@@ -110,8 +116,9 @@ jobs:
         job: [1, 2, 3, 4, 5]
     name: windows (rounds of job ${{ matrix.job }})
     # Install 10 + CLI deps 15 + console host 1 + console rounds 30 + CLI
-    # files 10 + mutation 15 + left 2 + summary 2 + setup, rounded up.
-    timeout-minutes: 90
+    # files 10 + (job 1: web 25 + up 12 + tree 3 + down 6 + after 2 +
+    # mutation 15) + left 2 + summary 2 + setup, rounded up.
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v5
 
@@ -194,6 +201,107 @@ jobs:
           done
           exit 0
 
+      # ── A real `up --detach`, then `down` (job 1 only) ─────────────────────
+      # The web is built as M5's Linux job builds it (run 50498768125); the
+      # install home is written as the signal file of the CLI writes one
+      # (`.github/measure/b-install.mjs`); `up` runs from source as that file
+      # runs it. Each wait is bounded by `timeout`.
+      - name: Build the web app (job 1 only)
+        id: web-build
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 25
+        run: pnpm turbo run build --filter=@nodal-agents/web
+
+      - name: A real up --detach in a temporary home (job 1 only)
+        id: up-detach
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set +e +o pipefail
+          clean() { sed -E 's/\x1b\[[0-9;]*m//g'; }
+          home="$RUNNER_TEMP/nodal-upd-home"
+          out="$RUNNER_TEMP/file-up-detach.txt"
+          node .github/measure/b-install.mjs "$home" 2>&1 | clean | tee "$out"
+          cd apps/cli
+          began=$(date +%s)
+          NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 600 node --import tsx src/index.ts up --detach --skip-renderer-install 2>&1 | clean >> "$out"
+          code=${PIPESTATUS[0]}
+          echo "up-detach exit=$code seconds=$(( $(date +%s) - began ))" | tee -a "$RUNNER_TEMP/measure-summary.txt"
+          echo "up-detach" >> "$RUNNER_TEMP/whole.txt"
+          exit 0
+
+      - name: What up --detach left running, read (job 1 only)
+        id: up-tree
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          try {
+            & ./.github/measure/b-tree.ps1 -NodalHome "$env:RUNNER_TEMP\nodal-upd-home" -Label AFTER-UP 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\file-up-tree.txt"
+            Select-String -Path "$env:RUNNER_TEMP\file-up-tree.txt" -Pattern 'SUMMARY' | ForEach-Object { $_.Line } | Add-Content -Path "$env:RUNNER_TEMP\measure-summary.txt"
+          } catch { "NOT READ: $($_.Exception.Message)" }
+          exit 0
+
+      - name: down (job 1 only)
+        id: down
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set +e +o pipefail
+          clean() { sed -E 's/\x1b\[[0-9;]*m//g'; }
+          home="$RUNNER_TEMP/nodal-upd-home"
+          out="$RUNNER_TEMP/file-down.txt"
+          cd apps/cli
+          began=$(date +%s)
+          NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts down 2>&1 | clean > "$out"
+          code=${PIPESTATUS[0]}
+          echo "down exit=$code seconds=$(( $(date +%s) - began ))" | tee -a "$RUNNER_TEMP/measure-summary.txt"
+          echo "down" >> "$RUNNER_TEMP/whole.txt"
+          exit 0
+
+      # Read again until the recorded services, every process naming the home
+      # and every Postgres process are gone, 30 s at most; then what is left.
+      - name: Nothing left after down (job 1 only)
+        id: after-down
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          try {
+            $home_ = "$env:RUNNER_TEMP\nodal-upd-home"
+            $tree = "$env:RUNNER_TEMP\file-up-tree.txt"
+            $recorded = @()
+            if (Test-Path $tree) {
+              foreach ($m in (Select-String -Path $tree -Pattern 'RECORDED \w+ (\d+): ')) { $recorded += [int]$m.Matches[0].Groups[1].Value }
+            }
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              $left = @(Get-CimInstance Win32_Process | Where-Object {
+                ($recorded -contains [int]$_.ProcessId) -or ([string]$_.CommandLine).Contains($home_) -or ($_.Name -in @('postgres.exe', 'pg_ctl.exe'))
+              })
+              if ($left.Count -eq 0) { break }
+              Start-Sleep -Milliseconds 500
+            } while ((Get-Date) -lt $deadline)
+            $line = "after-down left=$($left.Count) recorded=$($recorded -join ',')"
+            $line
+            Add-Content -Path "$env:RUNNER_TEMP\measure-summary.txt" -Value $line
+            foreach ($p in $left) {
+              $cl = [string]$p.CommandLine
+              if ($cl.Length -gt 180) { $cl = $cl.Substring(0, 180) }
+              "  LEFT $($p.ProcessId) parent=$($p.ParentProcessId) $($p.Name) $cl"
+            }
+          } catch { "NOT READ: $($_.Exception.Message)" }
+          exit 0
+
       # The form before B, put back in the two files for one run, then
       # restored. Expected red: the output is what is read.
       - name: MUTATION, the form before B (job 1 only)
@@ -238,7 +346,8 @@ jobs:
           exit 0
 
       # Only what the console file started (its scratch folders are named
-      # `nodal-console-probe-`): never a process of the runner itself.
+      # `nodal-console-probe-`), what names the home of the real `up --detach`,
+      # and Postgres: never a process of the runner itself.
       - name: What is still running, ended
         id: left
         if: always()
@@ -246,7 +355,7 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: |
-          $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*nodal-console-probe-*' }
+          $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*nodal-console-probe-*' -or $_.CommandLine -like '*nodal-upd-home*' -or $_.Name -in @('postgres.exe', 'pg_ctl.exe') }
           if (-not $left) { 'nothing left' } else {
             foreach ($p in $left) {
               $line = "$($p.ProcessId) $($p.Name) $($p.CommandLine)"
@@ -263,7 +372,7 @@ jobs:
         shell: bash
         run: |
           set +e +o pipefail
-          echo "install=${{ steps.install.outcome }} deps=${{ steps.deps.outcome }} conhost=${{ steps.conhost.outcome }} console=${{ steps.console.outcome }} files=${{ steps.files.outcome }} mutation=${{ steps.mutation.outcome }} left=${{ steps.left.outcome }}"
+          echo "install=${{ steps.install.outcome }} deps=${{ steps.deps.outcome }} conhost=${{ steps.conhost.outcome }} console=${{ steps.console.outcome }} files=${{ steps.files.outcome }} web-build=${{ steps.web-build.outcome }} up-detach=${{ steps.up-detach.outcome }} up-tree=${{ steps.up-tree.outcome }} down=${{ steps.down.outcome }} after-down=${{ steps.after-down.outcome }} mutation=${{ steps.mutation.outcome }} left=${{ steps.left.outcome }}"
           sum="$RUNNER_TEMP/measure-summary.txt"
           if [ ! -f "$sum" ]; then echo 'no summary file'; exit 0; fi
           cat "$sum"
@@ -275,7 +384,7 @@ jobs:
           done
           if [ ! -f "$RUNNER_TEMP/whole.txt" ]; then echo "======== no file failed or warned"; exit 0; fi
           while read -r round f; do
-            out="$RUNNER_TEMP/file-$round-$f.txt"
+            out="$RUNNER_TEMP/file-$round${f:+-$f}.txt"
             echo "======== $f, $round: WHOLE output (failed, teardown warning, or the mutation)"
             if [ ! -f "$out" ]; then echo "no output"; continue; fi
             n=$(wc -l < "$out")
