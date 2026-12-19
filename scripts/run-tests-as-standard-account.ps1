@@ -28,7 +28,11 @@ param(
   [Parameter(Mandatory = $true)][string]$Files,
   [int]$Minutes = 15
 )
-$ErrorActionPreference = 'Stop'
+# Continue, not Stop: Windows PowerShell 5.1 turns what a native program
+# writes on stderr into errors, and Stop would end the script on them. Every
+# native call's exit code is checked instead, and each cmdlet that matters
+# says -ErrorAction Stop.
+$ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $testFiles = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
@@ -41,7 +45,7 @@ if (-not (Test-Path -LiteralPath $vitest)) { throw "vitest is not installed unde
 
 # Where the account writes what the job reads: a folder it may change.
 $work = Join-Path $env:RUNNER_TEMP 'standard-account'
-New-Item -ItemType Directory -Force -Path $work | Out-Null
+New-Item -ItemType Directory -Force -Path $work -ErrorAction Stop | Out-Null
 & icacls.exe $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "icacls.exe could not let Users write in $work (exit $LASTEXITCODE)" }
 
@@ -62,7 +66,7 @@ function Invoke-AsAccount([string]$label, [string]$file, [string[]]$argList, [st
   $err = "$out.err"
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $p = Start-Process -FilePath $file -ArgumentList $argList -Credential $credential -LoadUserProfile `
-    -WorkingDirectory $dir -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+    -WorkingDirectory $dir -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -ErrorAction Stop
   $done = $p.WaitForExit($seconds * 1000)
   if (-not $done) { & taskkill.exe /T /F /PID $p.Id | Out-Null }
   foreach ($f in @($out, $err)) {
@@ -73,20 +77,33 @@ function Invoke-AsAccount([string]$label, [string]$file, [string[]]$argList, [st
   return $out
 }
 
+# Run one of the job's checks (a node script), as this process's account:
+# its exit code is readable then. Its output is printed; returns the code.
+function Invoke-Check([string]$label, [string[]]$argList) {
+  $out = Join-Path $work ("check-$label.out.txt" -replace '[^A-Za-z0-9.]', '-')
+  $err = "$out.err"
+  $p = Start-Process -FilePath $node -ArgumentList ($argList | ForEach-Object { '"' + $_ + '"' }) `
+    -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
+  foreach ($f in @($out, $err)) {
+    if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f | ForEach-Object { Write-Host $_ } }
+  }
+  return $p.ExitCode
+}
+
 $verdict = 1
 try {
   $premise = Invoke-AsAccount 'whoami' 'cmd.exe' @(
     '/c', 'whoami /user /fo csv /nh & whoami /groups /fo csv /nh & whoami /priv /fo csv /nh') $work 120
-  & $node (Join-Path $root 'scripts\expect-standard-account.mjs') $premise
-  if ($LASTEXITCODE -ne 0) { throw 'the account is not an ordinary user: no test was run' }
+  $code = Invoke-Check 'premise' @((Join-Path $root 'scripts\expect-standard-account.mjs'), $premise)
+  if ($code -ne 0) { throw "the account is not an ordinary user (exit $code): no test was run" }
 
   $report = Join-Path $work 'vitest-report.json'
   $vitestArgs = @($vitest, 'run') + $testFiles + @(
     '--reporter=default', '--reporter=json', "--outputFile=$report", '--maxWorkers=2')
   Invoke-AsAccount 'vitest' $node $vitestArgs $cwd ($Minutes * 60) | Out-Null
   if (-not (Test-Path -LiteralPath $report)) { throw "vitest wrote no report at ${report}, so there is no verdict" }
-  & $node (Join-Path $root 'scripts\expect-tests-ran.mjs') $report @testFiles
-  $verdict = $LASTEXITCODE
+  $verdict = Invoke-Check 'report' (@((Join-Path $root 'scripts\expect-tests-ran.mjs'), $report) + $testFiles)
+  if ($null -eq $verdict) { throw 'the check of the report gave no exit code' }
 } catch {
   Write-Host "ERROR: $($_.Exception.Message)"
   $verdict = 1

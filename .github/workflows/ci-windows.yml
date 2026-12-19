@@ -314,7 +314,9 @@ jobs:
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile
 
+      # Under cmd: a powershell step would take what the script's programs
+      # write on stderr for errors.
       - name: The permission reader and writer, as a standard account
         timeout-minutes: 20
-        shell: powershell
+        shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-tests-as-standard-account.ps1 -Package packages/shared -Files "src/tests/nodal-instances.test.ts,src/tests/state-files.test.ts,src/tests/windows-powershell.test.ts"
