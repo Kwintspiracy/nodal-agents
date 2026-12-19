@@ -4,12 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSkillScriptTool, resolvePythonInterpreter } from '../builtin/run-skill-script.ts';
 import type { ToolContext } from '../types.ts';
-import {
-  closeJobProcessScope,
-  getSandboxStatus,
-  isProcessAlive,
-  type RefusedWrite,
-} from '@nodal-agents/sandbox';
+import { closeJobProcessScope, getSandboxStatus, type RefusedWrite } from '@nodal-agents/sandbox';
+import { mustDie, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { SandboxReport } from '../builtin/shell-engine';
@@ -249,6 +245,7 @@ describe('run_skill_script', () => {
     );
     const stop = new AbortController();
     const started = Date.now();
+    let held: ProcessWatch | undefined;
     try {
       const running = runSkillScriptTool.execute(
         {
@@ -263,22 +260,21 @@ describe('run_skill_script', () => {
         await new Promise((r) => setTimeout(r, 50));
       }
       const pid = Number(await readFile(pidFile, 'utf8'));
+      // Held while it runs (#1319): its death is read on the process held,
+      // never on its number, which another process may carry once it ended.
+      held = await watchProcess(pid);
       stop.abort();
       const out = await running;
       expect(Date.now() - started).toBeLessThan(30_000);
       expect(out.exitCode).toBeNull();
       expect(out.stderr).toContain('spawn_error: ABORTED');
-      let dead = false;
-      for (let i = 0; i < 100 && !dead; i++) {
-        dead = !isProcessAlive(pid);
-        if (!dead) await new Promise((r) => setTimeout(r, 50));
-      }
-      expect(dead).toBe(true);
+      await mustDie(held, 'the skill script', 'the Stop', 5_000);
       const frozen = await readFile(marker, 'utf8');
       await new Promise((r) => setTimeout(r, 400));
       expect(await readFile(marker, 'utf8')).toBe(frozen);
     } finally {
       await closeJobProcessScope(jobId);
+      held?.release();
       await rm(sharedDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     }
   }, 60_000);

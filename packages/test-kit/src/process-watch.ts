@@ -40,6 +40,7 @@
 // `src/tests/no-kill-by-pid.test.ts` refuse un `process.kill(pid, signal)` écrit
 // ailleurs qu'ici.
 
+import { spawn } from 'node:child_process';
 import type * as KoffiModule from 'koffi';
 
 /** Un processus surveillé par le test. `release()` quand le test en a fini. */
@@ -272,9 +273,16 @@ export async function mustDie(
   if (!wait.dead) throw new Error(survivalMessage(watch, wait, what, after));
 }
 
-/** Les veilles d'un fichier de test : `hold(pid)` à chaque pid lu, `releaseAll()` dans `afterEach`. */
+/**
+ * Les veilles d'un fichier de test : `hold(pid)` à chaque pid lu, `of(pid)`
+ * pour relire celle d'un pid tenu, `releaseAll()` dans `afterEach`.
+ *
+ * `of` lève sur un pid que le registre ne tient pas : un cas qui lirait la
+ * mort d'un processus qu'il n'a jamais tenu la lirait sur son numéro (#1319).
+ */
 export function watchRegistry(): {
   hold(pid: number): Promise<ProcessWatch>;
+  of(pid: number): ProcessWatch;
   releaseAll(): void;
 } {
   const open: ProcessWatch[] = [];
@@ -284,8 +292,51 @@ export function watchRegistry(): {
       open.push(watch);
       return watch;
     },
+    of(pid) {
+      const watch = open.find((w) => w.pid === pid);
+      if (watch === undefined) throw new Error(`watchRegistry: pid ${String(pid)} is not held`);
+      return watch;
+    },
     releaseAll() {
       for (const w of open.splice(0)) w.release();
     },
   };
+}
+
+/**
+ * Un processus TERMINÉ dont le numéro reste tenu (#1319) : le « titulaire mort »
+ * qu'un test donne à un verrou, ou le pid qu'il donne pour « disparu ».
+ *
+ * Lancé, tenu dès que son numéro est connu, puis terminé par son handle. Tant
+ * que la veille rendue est ouverte, sous Windows, ce numéro ne peut nommer aucun
+ * autre processus : un numéro pris à un processus terminé SANS veille peut déjà
+ * servir à un inconnu quand le cas le lit, et le cas ne teste plus ce qu'il dit.
+ * Sous Unix la veille ne tient rien, et un numéro n'y revient pas à l'échelle
+ * d'un test (voir plus haut). L'appelant relâche la veille quand le cas n'a plus
+ * besoin du numéro.
+ */
+export async function endedProcess(): Promise<ProcessWatch> {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', () => resolve());
+    child.once('error', reject);
+  });
+  let watch: ProcessWatch;
+  try {
+    watch = await watchProcess(child.pid as number);
+  } finally {
+    // Par son handle, jamais par le numéro (#841) ; tenu ou non, il s'arrête.
+    child.kill('SIGKILL');
+  }
+  await exited;
+  const wait = await waitForDeath(watch, 10_000);
+  if (!wait.dead) {
+    watch.release();
+    throw new Error(survivalMessage(watch, wait, 'endedProcess', 'SIGKILL'));
+  }
+  return watch;
 }

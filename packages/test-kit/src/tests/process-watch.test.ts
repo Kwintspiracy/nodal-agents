@@ -24,7 +24,13 @@
 import { describe, it, expect } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type * as KoffiModule from 'koffi';
-import { survivalMessage, waitForDeath, watchProcess } from '../process-watch';
+import {
+  endedProcess,
+  survivalMessage,
+  waitForDeath,
+  watchProcess,
+  watchRegistry,
+} from '../process-watch';
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
@@ -218,5 +224,51 @@ describe('waitForDeath: a bounded wait on the held process, which says how long 
     } finally {
       watch.release();
     }
+  });
+});
+
+// #1319 : le « titulaire mort » d'un verrou, ou le pid donné pour disparu, est
+// un processus terminé dont le numéro reste tenu : il ne nomme personne d'autre.
+describe('endedProcess: an ended process whose number no other process can be given (#1319)', () => {
+  it('ended, read as dead by its watch and by its number', async () => {
+    const watch = await endedProcess();
+    try {
+      expect(watch.alive()).toBe(false);
+      expect(() => process.kill(watch.pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      expect(watch.kill('SIGKILL')).toBe(false);
+    } finally {
+      watch.release();
+    }
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'its number stays reserved by the system while the watch is open',
+    async () => {
+      const watch = await endedProcess();
+      try {
+        expect(await staysTrue(() => pidIsReserved(watch.pid))).toBe(true);
+      } finally {
+        watch.release();
+      }
+    },
+  );
+});
+
+describe('watchRegistry.of: the watch a case holds on a pid, never a reading of the bare number (#1319)', () => {
+  it('gives back the watch held on that pid, and refuses a pid it does not hold', async () => {
+    const watches = watchRegistry();
+    const pid = await sleeper();
+    try {
+      const held = await watches.hold(pid);
+      expect(watches.of(pid)).toBe(held);
+      expect(() => watches.of(pid + 1)).toThrow(
+        `watchRegistry: pid ${String(pid + 1)} is not held`,
+      );
+      held.kill('SIGKILL');
+      expect((await waitForDeath(watches.of(pid), 10_000)).dead).toBe(true);
+    } finally {
+      watches.releaseAll();
+    }
+    expect(() => watches.of(pid)).toThrow(`watchRegistry: pid ${String(pid)} is not held`);
   });
 });
