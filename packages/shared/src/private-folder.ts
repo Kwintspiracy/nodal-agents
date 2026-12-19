@@ -751,7 +751,7 @@ function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
     let fault: string | null;
     try {
       const st = lstatSync(work, { throwIfNoEntry: false });
-      if (st === undefined || Date.now() - st.mtimeMs < toolTimeoutMs) continue;
+      if (st === undefined) continue;
       fault = workFolderFault(work, deadline, { empty: false });
     } catch (err) {
       if (err instanceof PrivateFolderError) {
