@@ -60,9 +60,21 @@ async function withFake(
   };
   try {
     await body(sdk, dirname(sdk.sdkFrom), cleanup);
-  } finally {
-    if (!cleaned) sdk.cleanup();
+  } catch (err) {
+    // Le corps a rougi avant de ranger le faux. Le rangement de secours garde
+    // l'erreur du CORPS, celle qui explique le rouge : l'erreur de `cleanup()`
+    // est ici attendue, puisque le cas a lui-même écrit la ligne ou le fichier
+    // faux qu'elle dit.
+    if (!cleaned) {
+      try {
+        sdk.cleanup();
+      } catch {
+        /* attendue, voir plus haut */
+      }
+    }
+    throw err;
   }
+  if (!cleaned) sdk.cleanup();
 }
 
 const FILES = [

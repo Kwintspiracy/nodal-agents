@@ -185,8 +185,12 @@ export async function spawn(request) {
   // pas) est GARDÉE, et `cleanup()` (que chaque test appelle dans son
   // `finally`) la lève, après avoir fait son travail. Une seule voie.
   // Choix : une erreur gardée le reste, même si une lecture suivante réussit.
-  // Un fichier de pids qui a été faux une fois dit un défaut de l'écrivain, pas
-  // un instant de l'écriture (`readLines` ne rend que des lignes complètes).
+  // Une ligne fausse dit un défaut de l'écrivain, pas un instant de l'écriture
+  // (`readLines` ne rend que des lignes complètes). Une lecture qui échoue
+  // n'est pas le fait de l'écrivain, mais du fichier ou de la machine (le
+  // chemin n'est pas un fichier, l'accès est refusé) : pendant qu'elle échouait,
+  // les pids de ce fichier n'étaient pas tenus, et un succès suivant ne dit pas
+  // que rien n'a été manqué. Elle reste donc dite elle aussi.
   //
   // Une erreur que ce scan ne garde PAS : `watchProcess(pid)` peut rejeter
   // (une prise refusée sous Windows). Sa promesse est rangée telle quelle : si
