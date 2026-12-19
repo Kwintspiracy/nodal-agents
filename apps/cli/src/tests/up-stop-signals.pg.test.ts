@@ -269,8 +269,9 @@ async function startThenStop(
   expect(log.filter((l) => / shutdown cause=/.test(l)).at(-1), log.join('\n')).toMatch(
     new RegExp(` shutdown cause=${signal}$`),
   );
+  // The start had returned: `up` had said `started`.
   expect(log.filter((l) => / shutdown-database /.test(l)).at(-1), log.join('\n')).toMatch(
-    / shutdown-database state=stopped budgetMs=\d+$/,
+    / shutdown-database state=stopped budgetMs=\d+ start=returned$/,
   );
 
   // A CLEAN stop, not only a database that is no longer there: after the last
@@ -325,8 +326,11 @@ async function signalDuringStart(
     log.some((l) => new RegExp(` shutdown cause=${signal}$`).test(l)),
     log.join('\n'),
   ).toBe(true);
+  // The start reads the stop request before each of its steps and after its
+  // last one (`prepareStartedCluster`): a signal while it runs ends it as
+  // failed, never as returned.
   expect(
-    log.some((l) => / shutdown-database state=(stopped|absent) budgetMs=\d+$/.test(l)),
+    log.some((l) => / shutdown-database state=(stopped|absent) budgetMs=\d+ start=failed$/.test(l)),
     log.join('\n'),
   ).toBe(true);
 }

@@ -32,7 +32,8 @@ import {
   type PostgresHandle,
   type StopRequest,
 } from '../lib/postgres.ts';
-import { shutdownReport, stopSignalsOf } from '../lib/stop-signals.ts';
+import { databaseAtShutdown, shutdownReport, stopSignalsOf } from '../lib/stop-signals.ts';
+import { absorbWriteErrors, exitAfterWrites, writeTolerant } from '../lib/exit-after-writes.ts';
 import {
   probeEmbeddedPostgres,
   hydrateEmbeddedPostgres,
@@ -895,44 +896,62 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       // Written BEFORE the teardown, not after: a shutdown that hangs or is
       // itself killed must still have said why it started (issue #111, point 3).
       logLauncherEvent('shutdown', `cause=${cause}`);
+      // From here on, a standard output or error that takes nothing more (its
+      // reader gone: a closed terminal, a supervisor's closed pipe) cannot
+      // turn the shutdown into an uncaught error (`absorbWriteErrors`).
+      absorbWriteErrors(process.stdout);
+      absorbWriteErrors(process.stderr);
       console.log('\n' + chalk.yellow('  Stopping Nodal-Agents…'));
       stopRequest.abort({ deadline: stopDeadline } satisfies StopRequest);
-      // The start, ended or finished: a handle, or the error that says what
-      // it left.
-      const start = await pgStart.then(
-        (handle) => ({ handle, error: null as unknown }),
-        (error: unknown) => ({ handle: null, error }),
-      );
-      // Read the tree BEFORE killing: clearPids() wipes it at the end, and on
-      // Ctrl+C the live parent/child links are already collapsing (see
+      // The start is waited for up to the deadline, never longer; then the
+      // services are stopped, then the database by its one stop
+      // (`stopCluster`), the fast-shutdown request, which releases the Win32
+      // shared-memory section, then the state read again and said
+      // (`databaseAtShutdown`).
+      //
+      // The pids are read BEFORE killing: clearPids() wipes them at the end,
+      // and on Ctrl+C the live parent/child links are already collapsing (see
       // recordServiceTree for the full account).
-      const recorded = readPids()?.children ?? [];
-      await Promise.allSettled(
-        [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
-      );
-      // Whatever the tree walk could no longer reach — in dev that is the Next
-      // server behind the `next dev` launcher, which outlives its own parent.
-      const swept = await sweepRecordedChildren(recorded);
-      if (swept.length > 0) {
-        console.log(
-          chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`),
-        );
-      }
-      // The one stop (`stopCluster`): the fast-shutdown request, which releases
-      // the Win32 shared-memory section, then the state read again and said.
-      const stopBudgetMs = Math.max(0, stopDeadline - Date.now());
-      const database =
-        start.handle !== null
-          ? await start.handle.stop(stopBudgetMs)
-          : (databaseStateOf(start.error) ?? {
-              state: 'absent' as const,
-              detail: 'the start ended before it launched the database',
-            });
+      const {
+        database,
+        budgetMs: stopBudgetMs,
+        start,
+      } = await databaseAtShutdown({
+        start: pgStart,
+        deadline: stopDeadline,
+        stopServices: async () => {
+          const recorded = readPids()?.children ?? [];
+          await Promise.allSettled(
+            [running.runner, running.web]
+              .filter((c): c is SpawnResult => c !== null)
+              .map(killSilent),
+          );
+          // Whatever the tree walk could no longer reach — in dev that is the
+          // Next server behind the `next dev` launcher, which outlives its own
+          // parent.
+          const swept = await sweepRecordedChildren(recorded);
+          if (swept.length > 0) {
+            console.log(
+              chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`),
+            );
+          }
+        },
+        // A start still running at the deadline has no handle yet. Intention:
+        // whatever runs in the folder; this process holds the start lock.
+        stopFolder: (budgetMs) => stopCluster(PG_DATA_DIR, budgetMs),
+        stateOfFailure: (error) =>
+          databaseStateOf(error) ?? {
+            state: 'absent',
+            detail: 'the start ended before it launched the database',
+          },
+      });
       const report = shutdownReport(PG_DATA_DIR, database, stopBudgetMs);
       // The budget is said with the state: a `still-running` here is the bound
       // reached, the one line left of it once the launcher is gone.
-      logLauncherEvent('shutdown-database', report.log);
-      for (const line of report.stderr) process.stderr.write(`${line}\n`);
+      logLauncherEvent('shutdown-database', `${report.log} start=${start}`);
+      // Written so that a standard error that takes nothing more cannot stop
+      // what follows (`writeTolerant`).
+      for (const line of report.stderr) writeTolerant(process.stderr, `${line}\n`);
       clearPids();
       for (const line of report.stdout) console.log(chalk[line.tone](`  ${line.text}`));
       // Exit 0 whatever the database was left as, on purpose: this stop was
@@ -940,7 +959,8 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       // `up` on a non-zero exit (`autostart.ts`: launchd `KeepAlive` with
       // `SuccessfulExit` false, systemd `Restart=on-failure`). What was left is
       // said by the report above, with `nodal-agents down`, which stops it.
-      process.exit(0);
+      // Once the lines above have reached stdout and stderr.
+      await exitAfterWrites(0);
     })());
 
   for (const signal of stopSignalsOf(process.platform)) {

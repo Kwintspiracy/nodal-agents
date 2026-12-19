@@ -1260,6 +1260,81 @@ function atStopDeadline(request: AbortSignal): AbortSignal {
   return at.signal;
 }
 
+const PGVECTOR_WARNING =
+  '\x1b[33m[nodalai] pgvector extension not available — semantic memory search disabled.\n' +
+  '  To enable: install pgvector (Mac: brew install pgvector; Win: see README).\n' +
+  '  Continuing in keyword-only memory mode (vector columns rewritten to text).\x1b[0m\n';
+
+/**
+ * What a start does on its cluster once `pg_ctl start` has returned, in this
+ * order: the role answers to `password`, or the start stops there
+ * (`ensureRolePassword`, before any caller gets a URL); the database is
+ * created when missing; pgvector is tried, and said when it is not there.
+ *
+ * A stop asked (`stopAsked`) is read before each step and after the last: the
+ * start stops there, through `stopStarted` (the cluster by its identity), and
+ * throws EMBEDDED_POSTGRES_START_STOPPED carrying that stop's state. No later
+ * step is launched. A step that failed while a stop was asked says nothing of
+ * its own: it failed because of that stop. A step in flight is not
+ * interrupted: it is waited for, or left to the process's exit (`up`'s
+ * shutdown bounds that wait, `databaseAtShutdown`).
+ *
+ * Sessions are injected so this can be proven without a cluster.
+ */
+export async function prepareStartedCluster(deps: {
+  password: string;
+  session: (password: string, database: string) => RoleSession;
+  stopAsked: () => boolean;
+  stopStarted: () => Promise<StopResult>;
+  warn: (text: string) => void;
+}): Promise<{ passwordReplaced: boolean; vectorAvailable: boolean }> {
+  const stopIfAsked = async (): Promise<void> => {
+    if (!deps.stopAsked()) return;
+    throw withDatabaseState(
+      startStoppedError('the database was starting; it was started, then stopped'),
+      await deps.stopStarted(),
+    );
+  };
+
+  await stopIfAsked();
+  let passwordReplaced: boolean;
+  try {
+    passwordReplaced =
+      (await ensureRolePassword((pw) => deps.session(pw, 'postgres'), deps.password)) ===
+      'replaced';
+  } catch (err) {
+    await stopIfAsked();
+    throw withDatabaseState(err, await deps.stopStarted());
+  }
+
+  await stopIfAsked();
+  const admin = deps.session(deps.password, 'postgres');
+  try {
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${quoteIdentifier(PG_DATABASE)}`);
+  } catch {
+    // Database already exists — ignore
+  } finally {
+    await admin.end().catch(() => {});
+  }
+
+  await stopIfAsked();
+  let vectorAvailable = false;
+  const client = deps.session(deps.password, PG_DATABASE);
+  try {
+    await client.connect();
+    await client.query('CREATE EXTENSION IF NOT EXISTS vector');
+    vectorAvailable = true;
+  } catch {
+    if (!deps.stopAsked()) deps.warn(PGVECTOR_WARNING);
+  } finally {
+    await client.end().catch(() => {});
+  }
+
+  await stopIfAsked();
+  return { passwordReplaced, vectorAvailable };
+}
+
 /**
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
@@ -1290,7 +1365,8 @@ function atStopDeadline(request: AbortSignal): AbortSignal {
  *     finds it. Ended earlier, pg_ctl could leave a postmaster that had not
  *     claimed it yet, which no reading would find;
  *   · a start that has returned from pg_ctl stops its postmaster by its
- *     identity before handing anything back.
+ *     identity before its next step and before handing anything back
+ *     (`prepareStartedCluster`).
  * Each ends in an EMBEDDED_POSTGRES_START_STOPPED error, carrying the state
  * of the database when a launch happened (`databaseStateOf`).
  */
@@ -1362,54 +1438,17 @@ export async function startEmbeddedPostgres(
     throw failed;
   }
 
-  // The role answers to `password`, or the start stops here — before the
-  // database is created, before pgvector, before any caller gets a URL.
-  let passwordReplaced: boolean;
-  try {
-    passwordReplaced =
-      (await ensureRolePassword((pw) => installSession(port, pw, 'postgres'), password)) ===
-      'replaced';
-  } catch (err) {
+  // The role answers to `password`, the database exists, pgvector is tried,
+  // a stop asked on the way stopping the start there.
+  const { passwordReplaced, vectorAvailable } = await prepareStartedCluster({
+    password,
+    session: (pw, database) => installSession(port, pw, database),
+    stopAsked,
     // Intention: the cluster this start began.
-    throw withDatabaseState(err, await stopCluster(dataDir, stopBudget(), {}, identity));
-  }
-
-  // Create the database if it doesn't exist.
-  const admin = installSession(port, password, 'postgres');
-  try {
-    await admin.connect();
-    await admin.query(`CREATE DATABASE ${quoteIdentifier(PG_DATABASE)}`);
-  } catch {
-    // Database already exists — ignore
-  } finally {
-    await admin.end().catch(() => {});
-  }
-
+    stopStarted: () => stopCluster(dataDir, stopBudget(), {}, identity),
+    warn: (text) => process.stderr.write(text),
+  });
   const url = buildPgUrl(port, password);
-
-  // Try to enable pgvector; if unavailable, warn and continue
-  let vectorAvailable = false;
-  const client = installSession(port, password, PG_DATABASE);
-  try {
-    await client.connect();
-    await client.query('CREATE EXTENSION IF NOT EXISTS vector');
-    vectorAvailable = true;
-  } catch {
-    process.stderr.write(
-      '\x1b[33m[nodalai] pgvector extension not available — semantic memory search disabled.\n' +
-        '  To enable: install pgvector (Mac: brew install pgvector; Win: see README).\n' +
-        '  Continuing in keyword-only memory mode (vector columns rewritten to text).\x1b[0m\n',
-    );
-  } finally {
-    await client.end().catch(() => {});
-  }
-
-  if (stopAsked()) {
-    throw withDatabaseState(
-      startStoppedError('the database was starting; it was started, then stopped'),
-      await stopCluster(dataDir, stopBudget(), {}, identity),
-    );
-  }
 
   return {
     url,

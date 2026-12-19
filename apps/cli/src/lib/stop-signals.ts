@@ -84,3 +84,51 @@ export function shutdownReport(
     stderr: [left],
   };
 }
+
+/** What the database's start had become when the shutdown read it. */
+export type StartAtShutdown = 'returned' | 'failed' | 'late';
+
+/**
+ * The database's state at the end of `up`'s shutdown, by the stop's
+ * `deadline` whatever step the start is at:
+ *   · the start is waited for up to the deadline, never longer;
+ *   · the services are stopped (`stopServices`);
+ *   · a start that returned is stopped through its handle, with what remains
+ *     of the budget; a start that failed carries the state its own stop read
+ *     (`stateOfFailure`); a start still running at the deadline gets the
+ *     folder's stop (`stopFolder`) with what remains, zero at that point: the
+ *     stop request goes out, and the state is read once.
+ * A step of the start in flight at the deadline is not interrupted: it is
+ * left to the process's exit.
+ */
+export async function databaseAtShutdown<
+  H extends { stop(budgetMs: number): Promise<StopResult> },
+>(deps: {
+  start: Promise<H>;
+  deadline: number;
+  stopServices: () => Promise<void>;
+  stopFolder: (budgetMs: number) => Promise<StopResult>;
+  stateOfFailure: (error: unknown) => StopResult;
+}): Promise<{ database: StopResult; budgetMs: number; start: StartAtShutdown }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<{ kind: 'late' }>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: 'late' }), Math.max(0, deps.deadline - Date.now()));
+  });
+  const start = await Promise.race([
+    deps.start.then(
+      (handle) => ({ kind: 'returned' as const, handle }),
+      (error: unknown) => ({ kind: 'failed' as const, error }),
+    ),
+    late,
+  ]);
+  clearTimeout(timer);
+  await deps.stopServices();
+  const budgetMs = Math.max(0, deps.deadline - Date.now());
+  const database =
+    start.kind === 'returned'
+      ? await start.handle.stop(budgetMs)
+      : start.kind === 'failed'
+        ? deps.stateOfFailure(start.error)
+        : await deps.stopFolder(budgetMs);
+  return { database, budgetMs, start: start.kind };
+}
