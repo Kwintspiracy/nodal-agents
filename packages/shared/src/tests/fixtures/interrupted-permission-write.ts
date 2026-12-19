@@ -5,9 +5,10 @@
 // here.
 //
 // Windows: the readings (before, of the list file's folder, after) are the
-// real PowerShell. The write is icacls.exe: the folder's list by `/restore`
-// (run on the folder's parent), then each secret file by `/reset`. The
-// folder's `/restore` is the real tool, but:
+// real PowerShell. The write is icacls.exe: its working folder made private
+// (the real tool, always), the folder's list by `/restore` (run on the folder
+// itself), then each secret file by `/reset`. The folder's `/restore` is the
+// real tool, but:
 //   - `fail`: the first `/reset` of a file of the folder is not run, and
 //     stops as a failed tool stops (an error with its stderr): the folder
 //     really is set and its files are not;
@@ -54,7 +55,7 @@ export function interruptPermissionWrite(
   ) => {
     const isIcacls = /(^|[\\/])icacls\.exe$/i.test(file);
     const target = resolve(args[0] ?? '');
-    const restoresFolder = isIcacls && args[1] === '/restore' && target === dirname(folder);
+    const restoresFolder = isIcacls && args[1] === '/restore' && target === folder;
     const resetsAFile = isIcacls && args[1] === '/reset' && dirname(target) === folder;
     if (restoresFolder) {
       return realExec(file, args, (how === 'hang' ? { ...options, timeout: 1 } : options) as never);

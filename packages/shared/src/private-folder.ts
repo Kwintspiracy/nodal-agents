@@ -63,14 +63,15 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join, resolve, win32 } from 'node:path';
 import { windowsPowerShellArgs, windowsPowerShellPath } from './windows-powershell';
 import { systemToolPath } from './windows-system-tools';
@@ -156,6 +157,9 @@ export interface PrivacyChange {
 
 /** The change in one line, for a log or a terminal. */
 export function describePrivacyChange(change: PrivacyChange): string {
+  if (change.after === 'removed') {
+    return `Nodal removed ${change.path}, ${change.before} while setting the folder's permissions.`;
+  }
   return (
     `Nodal made ${change.path} private to the account running it. ` +
     `Its permissions were: ${change.before}. They are now: ${change.after}.`
@@ -568,38 +572,47 @@ function writeAndRead(
 }
 
 /**
+ * The name every working folder starts with (`setFolderList`), followed by a
+ * random suffix. Fixed, so that one left by a start cut short is found by the
+ * next (`clearLeftoverWorkFolders`).
+ */
+export const WORK_FOLDER_PREFIX = '.nodal-acl-';
+
+/**
  * Set `dir`'s list to exactly the private one: icacls.exe `/restore`, run on
- * the folder's parent, reads the name and the list from a file. The command-
- * line form (`/inheritance:r /grant:r`) does not give that list on a folder
- * that already has entries: it keeps the account's other entries and the deny
- * entries, and runs one pass over the folder's contents per change (measured,
- * #1217); `/restore` sets the exact list in one pass.
+ * the folder itself with the name `.`, reads the list from a file. The folder
+ * itself, not its parent: it works the same for a folder at the root of a
+ * drive, which has none (measured, #1217). The command-line form
+ * (`/inheritance:r /grant:r`) does not give that list on a folder that already
+ * has entries: it keeps the account's other entries and the deny entries, and
+ * runs one pass over the folder's contents per change (measured); `/restore`
+ * sets the exact list in one pass.
  *
- * WHERE THAT FILE IS WRITTEN: in a new folder of the temporary directory. A
- * temporary directory is not always private (a tool installed on the machine
- * may hand other accounts the right to change what is in it), and a new
- * folder takes its list from it. So the new folder is made private first,
- * with the command-line form, which on an empty folder gives exactly the
- * private list (measured), then read like any folder, and refused unless it
- * belongs to the account (or SYSTEM, or Administrators) and is private: a
- * folder another account put in its place, between its creation and its
- * change, belongs to that account. Then the list file is created exclusively
- * in it, so a file already there under that name refuses the write. Once the
- * folder is private, no other account can open, replace or remove that file.
- * The file holds no secret (a SID and a list), and the folder is removed on
- * every path; a removal that fails after a successful write is a refusal,
- * said with the folder's path.
+ * WHERE THAT FILE IS WRITTEN: in a working folder created in `dir` itself, so
+ * that nothing outside the folder being made private is relied on (a temporary
+ * directory is not always private). It is made private first, by the command-
+ * line form, which on a new folder gives exactly the private list (measured,
+ * also under a parent that lets another account change it), with `/L`, which
+ * makes icacls act on a link itself and not on its target (measured: without
+ * it, a directory link's target is changed). Then, before anything is written
+ * in it, it is checked to be a real folder, owned by the account, private and
+ * empty (`workFolderFault`). Then the list file is created exclusively in it.
+ * It is removed on every path; a removal that fails after a successful write
+ * is a refusal, said with its path, and one left by a start cut short is said
+ * and removed by the next (`clearLeftoverWorkFolders`).
  */
 function setFolderList(dir: string, me: string, deadline: number): void {
   const icacls = systemToolPath('icacls.exe');
-  const scratch = mkdtempSync(join(tmpdir(), 'nodal-acl-'));
+  const work = mkdtempSync(join(dir, WORK_FOLDER_PREFIX));
   let failure: unknown = null;
+  let changed: string | null = null;
   try {
     runTool(
       dir,
       icacls,
       [
-        scratch,
+        work,
+        '/L',
         '/inheritance:r',
         '/grant:r',
         `*${me}:(OI)(CI)F`,
@@ -610,46 +623,107 @@ function setFolderList(dir: string, me: string, deadline: number): void {
       'setting the permissions',
       deadline,
     );
-    const where = read(scratch, [], deadline);
-    const fault = faultOf(scratch, where);
-    if (fault !== null) {
-      throw new PrivateFolderError(
-        'PRIVATE_FOLDER_TOOL_FAILED',
+    changed = workFolderFault(work, deadline, { empty: true });
+    if (changed === null) {
+      const list = join(work, 'list.txt');
+      writeFileSync(list, Buffer.from(`.\r\n${privateFolderSddl(me)}\r\n`, 'utf16le'), {
+        flag: 'wx',
+      });
+      runTool(
         dir,
-        `the temporary folder ${scratch}, where Nodal writes the list it gives icacls.exe, ` +
-          `is not private to the account running Nodal once made private: ${fault}`,
+        icacls,
+        [dir, '/restore', list],
+        process.env,
+        'setting the permissions',
+        deadline,
       );
     }
-    const list = join(scratch, 'list.txt');
-    writeFileSync(
-      list,
-      Buffer.from(`${win32.basename(dir)}\r\n${privateFolderSddl(me)}\r\n`, 'utf16le'),
-      { flag: 'wx' },
-    );
-    runTool(
-      dir,
-      icacls,
-      [win32.dirname(dir), '/restore', list],
-      process.env,
-      'setting the permissions',
-      deadline,
-    );
   } catch (err) {
     failure = err;
   }
+  let removal: string | null = null;
   try {
-    rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch (err) {
-    if (failure === null) {
-      throw new PrivateFolderError(
-        'PRIVATE_FOLDER_TOOL_FAILED',
-        dir,
-        `the temporary folder ${scratch}, where Nodal wrote the list it gave icacls.exe, ` +
-          `could not be removed: ${toolOutput(err)}`,
-      );
-    }
+    removal = toolOutput(err);
   }
   if (failure !== null) throw failure;
+  if (changed !== null) {
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_NOT_PRIVATE',
+      dir,
+      `the working folder ${work}, which Nodal created in it to set its permissions, ${changed}: ` +
+        'another account can write in this folder and changed it before Nodal made it private. ' +
+        'Nothing was written in it; ' +
+        (removal === null
+          ? 'it was removed'
+          : `it could not be removed (${removal}): remove it before starting again`),
+      'setting',
+    );
+  }
+  if (removal !== null) {
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_TOOL_FAILED',
+      dir,
+      `the working folder ${work}, where Nodal wrote the list it gave icacls.exe, ` +
+        `could not be removed: ${removal}`,
+      'setting',
+    );
+  }
+}
+
+/**
+ * What is wrong with a working folder, or null: it must be a real folder (not
+ * a link, not a junction), owned by the account, private, and, before
+ * anything is written in it, empty. One function for the working folder of
+ * this start and for one an earlier start left.
+ */
+function workFolderFault(
+  work: string,
+  deadline: number,
+  { empty }: { readonly empty: boolean },
+): string | null {
+  const st = lstatSync(work, { throwIfNoEntry: false });
+  if (st === undefined) return 'is no longer there';
+  if (st.isSymbolicLink() || !st.isDirectory())
+    return 'is not a real folder (a link or a junction)';
+  const fault = faultOf(work, read(work, [], deadline));
+  if (fault !== null) return `is not private to the account running Nodal (${fault})`;
+  if (empty) {
+    const inside = readdirSync(work);
+    if (inside.length > 0) return `is not empty (it holds ${inside.join(', ')})`;
+  }
+  return null;
+}
+
+/**
+ * The working folders an earlier start left in `dir` (cut short between their
+ * creation and their removal): each one that is a real folder, the account's
+ * and private is removed, and said; any other refuses the opening, named, and
+ * nothing is changed in it. No start goes past one in silence.
+ */
+function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
+  const left = readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX));
+  const removed: PrivacyChange[] = [];
+  for (const name of left) {
+    const work = join(dir, name);
+    const fault = workFolderFault(work, boundFromNow(), { empty: false });
+    if (fault !== null) {
+      throw new PrivateFolderError(
+        'PRIVATE_FOLDER_NOT_PRIVATE',
+        dir,
+        `${work}, a working folder an earlier start of Nodal left in it, ${fault}. ` +
+          'Nothing was changed in it: remove it, then start again',
+      );
+    }
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removed.push({
+      path: work,
+      before: 'a working folder an earlier start left',
+      after: 'removed',
+    });
+  }
+  return removed;
 }
 
 /**
@@ -753,8 +827,9 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     );
   }
   if (plan.change.length === 0) {
+    const removed = clearLeftoverWorkFolders(key);
     rememberPrivate(key, named);
-    return [];
+    return removed;
   }
   // From here on, a refusal may come after some paths were changed: each one
   // says which paths were being changed, and what they were.
@@ -785,12 +860,14 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
       'setting',
     );
   }
-  rememberPrivate(key, named);
-  return plan.change.map((path) => {
+  const changes = plan.change.map((path) => {
     const was = path === key ? before.folder : before.files.get(path);
     const now = path === key ? after.folder : after.files.get(path);
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
+  const removed = clearLeftoverWorkFolders(key);
+  rememberPrivate(key, named);
+  return [...changes, ...removed];
 }
 
 /**
