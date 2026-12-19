@@ -272,6 +272,17 @@ jobs:
           try {
             & ./.github/measure/b-tree.ps1 -NodalHome "$env:RUNNER_TEMP\nodal-upd-home" -Label AFTER-UP 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\file-up-tree.txt"
             Select-String -Path "$env:RUNNER_TEMP\file-up-tree.txt" -Pattern 'SUMMARY' | ForEach-Object { $_.Line } | Add-Content -Path "$env:RUNNER_TEMP\measure-summary.txt"
+            # While the services run, their logs are read by another program,
+            # as `nodal-agents logs` reads them.
+            foreach ($name in @('runner', 'web')) {
+              $log = "$env:RUNNER_TEMP\nodal-upd-home\logs\$name.log"
+              try {
+                $lines = @(Get-Content -Path $log -ErrorAction Stop)
+                $line = "AFTER-UP LOG-READ $name=ok lines=$($lines.Count)"
+              } catch { $line = "AFTER-UP LOG-READ $name=refused: $($_.Exception.Message)" }
+              $line
+              Add-Content -Path "$env:RUNNER_TEMP\measure-summary.txt" -Value $line
+            }
           } catch { "NOT READ: $($_.Exception.Message)" }
           exit 0
 
