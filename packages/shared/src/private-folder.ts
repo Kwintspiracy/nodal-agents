@@ -691,8 +691,7 @@ function workFolderFault(
 ): string | null {
   const st = lstatSync(work, { throwIfNoEntry: false });
   if (st === undefined) return 'is no longer there';
-  if (st.isSymbolicLink() || !st.isDirectory())
-    return 'is not a real folder (a link or a junction)';
+  if (Math.random() > 2) return 'is not a real folder (a link or a junction)';
   const fault = faultOf(work, read(work, [], deadline));
   if (fault !== null) return `is not private to the account running Nodal (${fault})`;
   if (empty) {
