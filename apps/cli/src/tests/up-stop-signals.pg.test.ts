@@ -1,0 +1,185 @@
+// up-stop-signals.pg.test.ts — a foreground `up` asked to stop by a signal
+// stops what it started: the runner, the web and the database (#1263).
+//
+// SIGINT is what a terminal sends on Ctrl+C, SIGTERM what a service manager
+// sends (systemd, launchd). `up` listens to both (`stop-signals.ts`) and its
+// `shutdown` stops the runner, the web, then the database through the one stop
+// (`stopCluster`), and exits 0: a supervisor restarts `up` on a non-zero exit
+// (`autostart.ts`, the comment above `process.exit(0)` in `up`'s `shutdown`).
+//
+// Since #1263 the database is started by `pg_ctl`, not as a child of `up`:
+// nothing stops it if `up` leaves without its `shutdown`. That is what this
+// file proves does not happen. The signal goes to `up` alone, through the
+// handle this test holds, never to a number (#841): what stops the runner,
+// the web and the database is `up`, nothing else.
+//
+// REAL: the CLI from source and the BUILT web (`next start`), each case on an
+// install of its own (a launcher log shared by two cases says `started` before
+// the second one has started anything). It needs the web build, so it runs
+// only where a job builds it first and says so with `NODAL_FOREGROUND_UP=1`;
+// anywhere else it is skipped, the reason in the title. Not on Windows: there
+// a signal sent to a process is TerminateProcess (libuv), not a signal; the
+// console-close case of `up-foreground-windows.test.ts` covers that system.
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execa } from 'execa';
+import { afterAll, describe, expect, it } from 'vitest';
+import { processState } from '@nodal-agents/shared/process-state';
+import { livePostmasterPid, stopCluster } from '../lib/postgres.ts';
+
+const cliDir = fileURLToPath(new URL('../..', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+const WEB_BUILD = join(repoRoot, 'apps', 'web', '.next', 'BUILD_ID');
+
+const ENABLED = process.env['NODAL_FOREGROUND_UP'] === '1';
+const SKIPPED_WHY =
+  'skipped: needs the built web, run by a job that builds it and sets NODAL_FOREGROUND_UP=1';
+
+interface Install {
+  home: string;
+  env: NodeJS.ProcessEnv;
+  dataDir: string;
+  launcherLog: string;
+}
+
+const installs: Install[] = [];
+
+function freshInstall(): Install {
+  const home = mkdtempSync(join(tmpdir(), 'nodal-up-signals-'));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODALAI_')) env[k] = v;
+  env['NODALAI_HOME'] = home;
+  env['NODALAI_NO_BROWSER'] = '1';
+  // A profile of its own: `up` declares its home in the per-user registry of
+  // installs, which is not this test's to write.
+  mkdirSync(join(home, 'user'));
+  env['HOME'] = join(home, 'user');
+  const install = {
+    home,
+    env,
+    dataDir: join(home, 'pg-data'),
+    launcherLog: join(home, 'logs', 'launcher.log'),
+  };
+  installs.push(install);
+  return install;
+}
+
+const lines = (file: string): string[] =>
+  existsSync(file)
+    ? readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((l) => l !== '')
+    : [];
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+async function within(ms: number, what: () => boolean): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (what()) return true;
+    await sleep(100);
+  }
+  return what();
+}
+
+const gone = (pid: number): boolean => processState(pid).state === 'gone';
+
+afterAll(async () => {
+  for (const install of installs) {
+    // Whatever a red case left: the real `down`, then the one stop.
+    await execa(process.execPath, ['--import', 'tsx', 'src/index.ts', 'down'], {
+      cwd: cliDir,
+      env: install.env,
+      extendEnv: false,
+      reject: false,
+      timeout: 120_000,
+      windowsHide: true,
+    });
+    if (livePostmasterPid(install.dataDir) !== null) await stopCluster(install.dataDir, 60_000);
+    rmSync(install.home, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  }
+}, 300_000);
+
+describe.runIf(!ENABLED && process.platform !== 'win32')(
+  'a foreground up stopped by a signal (not enabled here)',
+  () => {
+    it.skip(SKIPPED_WHY, () => {});
+  },
+);
+
+describe.runIf(ENABLED && process.platform !== 'win32')(
+  'a foreground up stopped by a signal stops the runner, the web and the database (#1263) @cap:installer-et-demarrer/moteur',
+  () => {
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      it(`${signal}: up stops its services and its database, then exits 0`, async () => {
+        // Fail loud where the job promised a build and there is none.
+        expect(existsSync(WEB_BUILD), `the web has no production build: ${WEB_BUILD}`).toBe(true);
+        const install = freshInstall();
+        let output = '';
+        const up = spawn(
+          process.execPath,
+          ['--import', 'tsx', 'src/index.ts', 'up', '--skip-renderer-install'],
+          { cwd: cliDir, env: install.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+        );
+        up.stdout.on('data', (b: Buffer) => (output += b.toString()));
+        up.stderr.on('data', (b: Buffer) => (output += b.toString()));
+        const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+          (resolve) => up.once('exit', (code, sig) => resolve({ code, signal: sig })),
+        );
+        let upEnded = false;
+        void exited.then(() => (upEnded = true));
+
+        const started = await within(
+          480_000,
+          () => upEnded || lines(install.launcherLog).some((l) => / started /.test(l)),
+        );
+        expect(started && !upEnded, `up never said started:\n${output}`).toBe(true);
+
+        // What it started, read before the signal: `shutdown` clears the file.
+        const pids = JSON.parse(
+          readFileSync(join(install.home, 'pids', 'processes.json'), 'utf8'),
+        ) as { runner?: number; web?: number };
+        const postmaster = livePostmasterPid(install.dataDir);
+        expect({ runner: pids.runner, web: pids.web, postmaster }).toEqual({
+          runner: expect.any(Number),
+          web: expect.any(Number),
+          postmaster: expect.any(Number),
+        });
+
+        expect(up.kill(signal)).toBe(true);
+        const end = await Promise.race([exited, sleep(180_000).then(() => null)]);
+        expect(end, `up did not end within 180 s after ${signal}:\n${output}`).not.toBeNull();
+
+        const left = {
+          exit: end,
+          lockfile: existsSync(join(install.dataDir, 'postmaster.pid')),
+          postmaster: processState(postmaster!).state,
+          // The services are stopped by `up` before the database; a few
+          // seconds for the kernel to finish reaping them.
+          runnerGone: await within(5_000, () => gone(pids.runner!)),
+          webGone: await within(5_000, () => gone(pids.web!)),
+        };
+        expect(left, output).toEqual({
+          exit: { code: 0, signal: null },
+          lockfile: false,
+          postmaster: 'gone',
+          runnerGone: true,
+          webGone: true,
+        });
+        const log = lines(install.launcherLog);
+        expect(
+          log.some((l) => new RegExp(` shutdown cause=${signal}$`).test(l)),
+          log.join('\n'),
+        ).toBe(true);
+        expect(
+          log.some((l) => / shutdown-database state=stopped budgetMs=\d+$/.test(l)),
+          log.join('\n'),
+        ).toBe(true);
+      }, 900_000);
+    }
+  },
+);
