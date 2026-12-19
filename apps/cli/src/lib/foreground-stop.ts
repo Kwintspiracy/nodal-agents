@@ -5,8 +5,17 @@
 // The record (`processes.json`) is read first, to find the workers a service
 // left behind, and cleared last. Neither may cut the teardown short: a record
 // that cannot be read is said, and what this process holds is still stopped,
-// database included; a record that cannot be written is said, and the exit
-// code is 1, because the next `up` or `down` will read the old one.
+// database included; a record that cannot be written is said, on stderr and in
+// the launcher's log, with the file and what the next `up` or `down` will read.
+//
+// THE EXIT CODE IS 0 on that path too, and the reason is the supervisors. The
+// starts Nodal installs restart `up` when it exits with a failure (systemd
+// `Restart=on-failure`, launchd `KeepAlive` / `SuccessfulExit`, autostart.ts):
+// a 1 here, after a stop that was asked for and that stopped everything, would
+// start the stack again ten seconds later, and the next start would likely
+// meet the same folder it could not write. The code says what the supervisor
+// needs to know, "stopped as asked"; what went wrong is said where a person
+// reads it, under a supervisor too: stderr and the launcher's log.
 
 import chalk from 'chalk';
 import type { ProcessRecord } from './processes.ts';
@@ -22,14 +31,16 @@ export interface ForegroundStopSteps {
   readonly stopDatabase: () => Promise<void>;
   /** Clear the record. Throws when it cannot be written. */
   readonly clearRecord: () => void;
+  /** Write one line in the launcher's log (never throws). */
+  readonly logEvent: (detail: string) => void;
 }
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Stop everything, in reverse order of start. Returns the exit code. */
-export async function stopForeground(steps: ForegroundStopSteps): Promise<0 | 1> {
+/** Stop everything, in reverse order of start. Returns the exit code: 0, see the header. */
+export async function stopForeground(steps: ForegroundStopSteps): Promise<0> {
   // Read the tree BEFORE killing: the record is cleared at the end, and on
   // Ctrl+C the live parent/child links are already collapsing.
   let recorded: ProcessRecord[] = [];
@@ -51,9 +62,15 @@ export async function stopForeground(steps: ForegroundStopSteps): Promise<0 | 1>
   try {
     steps.clearRecord();
   } catch (err) {
+    const next =
+      'Everything was stopped. The next `nodal-agents up` or `down` reads this old record: ' +
+      'every process it names was stopped here.';
     console.error(chalk.red(`  ${messageOf(err)}`));
-    console.log(chalk.yellow('  Stopped, but the record of the processes was not cleared.'));
-    return 1;
+    console.error(
+      chalk.yellow(`  Stopped, but the record of the processes was not cleared. ${next}`),
+    );
+    steps.logEvent(`the record of the processes was not cleared: ${messageOf(err)} ${next}`);
+    return 0;
   }
   console.log(chalk.green('  Stopped. Goodbye!'));
   return 0;

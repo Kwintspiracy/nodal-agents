@@ -907,6 +907,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
         sweep: (recorded) => sweepRecordedChildren(recorded),
         stopDatabase: () => pg.stop(),
         clearRecord: clearPids,
+        logEvent: (detail) => logLauncherEvent('record-not-cleared', detail),
       }),
     );
   };

@@ -32,6 +32,8 @@ export type LauncherEvent =
   | 'child-exited'
   | 'shutdown'
   | 'refused-kill'
+  // A foreground stop that stopped everything but could not clear the record of the processes.
+  | 'record-not-cleared'
   // The page renderer's start-time install (#1082): installed, ready, off, failed, busy.
   | 'page-renderer';
 

@@ -2,6 +2,11 @@
 // processes never cuts the teardown short.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { stopForeground, type ForegroundStopSteps } from '../lib/foreground-stop.ts';
 import type { ProcessRecord } from '../lib/processes.ts';
 
@@ -21,6 +26,9 @@ const WORKER: ProcessRecord = { pid: 4242, name: 'next-server' } as ProcessRecor
 /** The steps, each writing what it did into `done`; `fail` names those that throw. */
 function steps(done: string[], fail: { read?: Error; clear?: Error } = {}): ForegroundStopSteps {
   return {
+    logEvent: (detail) => {
+      done.push(`logged: ${detail}`);
+    },
     readRecorded: () => {
       if (fail.read) throw fail.read;
       done.push('read');
@@ -67,18 +75,79 @@ describe('up in the foreground, stopped @cap:installer-et-demarrer/moteur', () =
     expect(code).toBe(0);
   });
 
-  it('a record that cannot be written is said, after everything is stopped, and the exit code is 1', async () => {
+  // Exit code 0, because the starts Nodal installs restart `up` on a failure
+  // (foreground-stop.ts, header): everything WAS stopped, as asked.
+  it('a record that cannot be written: said on stderr and in the launcher log, after everything is stopped; exit code 0', async () => {
     const done: string[] = [];
+    const errors: string[] = [];
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(' '));
+    });
     const code = await stopForeground(
       steps(done, {
         clear: new Error('The record of the processes at X could not be written: ENOSPC'),
       }),
     );
-    expect(done).toEqual(['read', 'held stopped', 'swept 4242', 'database stopped']);
-    const out = printed.join('\n');
-    expect(out).toContain('could not be written: ENOSPC');
-    expect(out).toContain('Stopped, but the record of the processes was not cleared.');
-    expect(out).not.toContain('Goodbye');
-    expect(code).toBe(1);
+    expect(done.slice(0, 4)).toEqual(['read', 'held stopped', 'swept 4242', 'database stopped']);
+    expect(done.slice(4)).toEqual([
+      'logged: the record of the processes was not cleared: The record of the processes at X ' +
+        'could not be written: ENOSPC Everything was stopped. The next `nodal-agents up` or ' +
+        '`down` reads this old record: every process it names was stopped here.',
+    ]);
+    const err = errors.join('\n');
+    expect(err).toContain('could not be written: ENOSPC');
+    expect(err).toContain('Stopped, but the record of the processes was not cleared.');
+    expect(err).toContain('The next `nodal-agents up` or `down` reads this old record');
+    expect(printed.join('\n')).not.toContain('Goodbye');
+    expect(code).toBe(0);
   });
+});
+
+describe('up in the foreground, stopped: the exit code the process ends with @cap:installer-et-demarrer/moteur', () => {
+  const cliDir = fileURLToPath(new URL('../..', import.meta.url));
+  const fixture = fileURLToPath(
+    new URL('./fixtures/foreground-stop-exit.fixture.ts', import.meta.url),
+  );
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'nodal-fg-stop-'));
+    mkdirSync(join(home, 'logs'));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  function run(
+    mode: 'clearable' | 'unclearable',
+  ): Promise<{ code: number | null; stderr: string }> {
+    const child = spawn(process.execPath, ['--import', 'tsx', fixture, mode], {
+      cwd: cliDir,
+      env: { ...process.env, NODALAI_HOME: home },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr.on('data', (b: Buffer) => (stderr += b.toString()));
+    child.stdout.resume();
+    return new Promise((resolve) => child.once('exit', (code) => resolve({ code, stderr })));
+  }
+
+  it('the record cannot be cleared: the process exits 0, said on stderr and in the launcher log', async () => {
+    const { code, stderr } = await run('unclearable');
+    expect(stderr).toContain('Stopped, but the record of the processes was not cleared.');
+    expect(code).toBe(0);
+    expect(readFileSync(join(home, 'logs', 'launcher.log'), 'utf-8')).toMatch(
+      / record-not-cleared the record of the processes was not cleared: The record of the processes at X could not be written: EACCES Everything was stopped\./,
+    );
+  }, 60_000);
+
+  it('the record cleared: the process exits 0, and the launcher log says nothing of a record', async () => {
+    const { code } = await run('clearable');
+    expect(code).toBe(0);
+    let log = '';
+    try {
+      log = readFileSync(join(home, 'logs', 'launcher.log'), 'utf-8');
+    } catch {
+      log = '';
+    }
+    expect(log).not.toContain('record-not-cleared');
+  }, 60_000);
 });
