@@ -208,9 +208,23 @@ describe.runIf(PROBE && ON_WINDOWS)(
       300_000,
     );
 
-    for (const name of ['a b', 'a&b', "a'b", 'a(b)', 'a;b,c', 'a^b']) {
+    // `a;b` and `a,b` apart: `a;b,c` passed the shell's question, then pg_ctl
+    // exited 0xC0000135 (STATUS_DLL_NOT_FOUND, run 50450592073).
+    for (const name of ['a b', 'a&b', "a'b", 'a(b)', 'a;b', 'a,b', 'a^b']) {
       it(`a name the shell leaves as it is (${name}): created, started, stopped`, async () => {
-        const { home } = await installIn(name);
+        const { bin, home } = await installIn(name);
+        // Each program of the folder loads there, asked directly (no shell,
+        // no window): an exit 0xC0000135 names the one whose libraries the
+        // system did not find.
+        const loads: Record<string, string> = {};
+        for (const exe of ['pg_ctl', 'initdb', 'postgres']) {
+          const r = await execa(join(bin, `${exe}.exe`), ['-V'], {
+            reject: false,
+            timeout: 60_000,
+          });
+          loads[exe] = `exit ${String(r.exitCode)}${r.exitCode === 0 ? '' : ` ${r.stderr}`}`;
+        }
+        expect(loads).toEqual({ pg_ctl: 'exit 0', initdb: 'exit 0', postgres: 'exit 0' });
         const { result } = await startFrom(home);
         const handle = (await result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
         expect((await handle.stop()).state).toBe('stopped');
