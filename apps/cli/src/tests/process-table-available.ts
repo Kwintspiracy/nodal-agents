@@ -20,9 +20,10 @@
 //
 // This is a skip, not a silencing. Three things hold:
 //
-//   1. The LOGIC is still tested everywhere, unconditionally. `walkDescendants`
-//      is a pure function over a snapshot — tree walking, root exclusion, cycle
-//      safety — and those cases never skip. Only the cases that need the real
+//   1. The LOGIC is still tested everywhere, unconditionally. `descendantsOf`
+//      (@nodal-agents/shared/process-tree) is a pure function over a snapshot —
+//      tree walking, the parentage rule, root exclusion, cycle safety — and
+//      those cases never skip. Only the cases that need the real
 //      OS table are conditional.
 //   2. The PRODUCT is unaffected. `processSnapshotWin` already degrades on
 //      exactly this failure: it reports the reason on stderr and the caller
@@ -70,7 +71,7 @@ export const processTable: ProcessTableProbe = await probe();
 if (!processTable.available && process.platform === 'win32') {
   console.warn(
     `\n[tests] SKIPPING the OS-level process-tree cases: ${processTable.reason}\n` +
-      '        The tree-walking logic still runs (walkDescendants); what is skipped\n' +
+      '        The tree-walking logic still runs (descendantsOf); what is skipped\n' +
       '        is only what needs a real process table. See this file for why, and\n' +
       '        docs/protocole-install-upgrade.md step 3 for the manual coverage.\n',
   );

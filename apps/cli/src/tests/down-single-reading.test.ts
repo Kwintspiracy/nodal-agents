@@ -35,6 +35,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execa } from 'execa';
+import { descendantsOf } from '@nodal-agents/shared/process-tree';
 import { runDown } from '../commands/down.ts';
 import { isPidAlive, readPids, waitForPidDead, type ProcessRecord } from '../lib/processes.ts';
 
@@ -81,13 +82,13 @@ function spawnIdle(): ChildProcess {
 function drive(answers: readonly Answer[], missedByTreeKill: readonly number[] = []): void {
   let n = 0;
   const tree = answers.find((a): a is ProcessRecord[] => a !== 'timeout') ?? [];
-  const subtree = (root: number): number[] => {
-    const out = [root];
-    for (let i = 0; i < out.length; i++) {
-      for (const row of tree) if (row.ppid === out[i]) out.push(row.pid);
-    }
-    return out;
-  };
+  // The tree a real `/T` would end, drawn by the one parentage rule (#844), so
+  // a row older than the process it names as its parent is not in it.
+  const table = new Map(tree.map((row) => [row.pid, row]));
+  const subtree = (root: number): number[] => [
+    root,
+    ...descendantsOf(table, root).map((row) => row.pid),
+  ];
   const ok = (stdout: string) =>
     Promise.resolve({ stdout, stderr: '', exitCode: 0, timedOut: false });
   mockExeca.mockImplementation(((file: string, args: readonly string[]) => {

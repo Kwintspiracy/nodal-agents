@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
 import {
   clearPids,
+  pidsOwnedByRecord,
   readPids,
   recordServiceTree,
   recordedRoot,
@@ -299,6 +300,94 @@ describe('recording a start @cap:installer-et-demarrer/moteur', () => {
     expect(readPids()).toEqual({ runner: RUNNER, web: WEB });
     // No process table was ever asked.
     expect(mockExeca).not.toHaveBeenCalled();
+  });
+});
+
+describe("the children recorded with a start are the services' own (#844) @cap:installer-et-demarrer/moteur", () => {
+  // Windows never rewrites a parent pid. A process created by an EARLIER
+  // holder of the web's number still names it, and a walk by number alone
+  // wrote it to processes.json as one of ours, for the next `up` or `down` to
+  // sweep: the runner measure of 2026-12-20 found csrss, winlogon, fontdrvhost
+  // and dwm under a service pid.
+  const OLDER_THAN_WEB = '638000000000000000';
+  const STRANGER = 4_010;
+  const STRANGERS_CHILD = 4_011;
+
+  it('leaves out a process older than the service it names, and what that process created', async () => {
+    setPlatform('win32');
+    tableAnswers([
+      ...spawnTimeRows,
+      `${STRANGER}|${WEB}|${OLDER_THAN_WEB}|winlogon.exe`,
+      `${STRANGERS_CHILD}|${STRANGER}|638100000000000009|dwm.exe`,
+    ]);
+
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+
+    expect(readPids()?.children?.map((c) => c.pid)).toEqual([CHILD]);
+  });
+
+  it('keeps a child created at the same tick as its service', async () => {
+    setPlatform('win32');
+    tableAnswers([...spawnTimeRows, `${STRANGER}|${RUNNER}|${RUNNER_TICK}|node.exe`]);
+
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+
+    expect(
+      readPids()
+        ?.children?.map((c) => c.pid)
+        .sort(),
+    ).toEqual([CHILD, STRANGER]);
+  });
+});
+
+describe('what `up` may call its own before it probes the ports (#844) @cap:installer-et-demarrer/moteur', () => {
+  // A process holding one of our ports is stopped as an orphan only when it is
+  // ours; anything else makes `up` refuse to start and name it. A process
+  // created by an earlier holder of a recorded number is not ours, however it
+  // names that number.
+  const row = (pid: number, ppid: number, startedAt: string, name = 'node.exe') =>
+    [pid, { pid, ppid, startedAt, name }] as const;
+  const RECORD = {
+    runner: RUNNER,
+    web: WEB,
+    roots: [
+      { pid: RUNNER, ppid: 1, startedAt: RUNNER_TICK, name: 'node.exe' },
+      { pid: WEB, ppid: 1, startedAt: WEB_TICK, name: 'cmd.exe' },
+    ],
+  };
+  const OLD_STRANGER = 4_020;
+  const OUR_WORKER = 4_021;
+
+  it('a live service: its own worker is ours, an older process naming its pid is not', () => {
+    const table = new Map([
+      row(RUNNER, 1, RUNNER_TICK),
+      row(OUR_WORKER, RUNNER, '638100000000000005'),
+      row(OLD_STRANGER, RUNNER, '638000000000000000', 'httpd.exe'),
+    ]);
+
+    const owned = pidsOwnedByRecord(RECORD, table);
+
+    expect(owned.has(OUR_WORKER)).toBe(true);
+    expect(owned.has(OLD_STRANGER)).toBe(false);
+  });
+
+  it('a service that has exited: walked from its recorded tick, so its orphan is ours and the older process is not', () => {
+    const table = new Map([
+      row(OUR_WORKER, RUNNER, '638100000000000005'),
+      row(OLD_STRANGER, RUNNER, '638000000000000000', 'httpd.exe'),
+    ]);
+
+    const owned = pidsOwnedByRecord(RECORD, table);
+
+    expect([...owned].sort()).toEqual([RUNNER, WEB, OUR_WORKER].sort());
+  });
+
+  it('a service recorded as a bare number that has exited: nothing is walked from it', () => {
+    const table = new Map([row(OUR_WORKER, RUNNER, '638100000000000005')]);
+
+    const owned = pidsOwnedByRecord({ runner: RUNNER, web: WEB }, table);
+
+    expect([...owned].sort()).toEqual([RUNNER, WEB].sort());
   });
 });
 

@@ -531,3 +531,53 @@ describe('killPidTree — a root is judged on a look taken after the last signal
     expect(taskkills()).toEqual([['/T', '/F', '/PID', String(ROOT)]]);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("killPidTree — the members are the root's own, by the parentage rule (#844) @cap:installer-et-demarrer/moteur", () => {
+  // Windows never rewrites a parent pid. A process created by an EARLIER holder
+  // of the root's number still names it, and it was swept as a member: the walk
+  // followed numbers alone. A member is now created no earlier than its parent.
+  const OLDER = '637000000000000000';
+  const YOUNGER = '638000000000000001';
+  const RECORD = { pid: ROOT, name: 'node.exe', startedAt: TICK_RECORDED };
+
+  it('spares a process older than the root that names the root as its parent', async () => {
+    tableReturns([
+      { pid: ROOT, ppid: 4, ticks: TICK_RECORDED, name: 'node.exe' },
+      { pid: LIVE_MEMBER, ppid: ROOT, ticks: OLDER, name: 'winlogon.exe' },
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set(), await proofOf(RECORD));
+
+    expect(taskkills()).toEqual([['/T', '/F', '/PID', String(ROOT)]]);
+  });
+
+  it('still sweeps the children of a recorded root that has exited, walked from its recorded tick', async () => {
+    tableReturns([{ pid: LIVE_MEMBER, ppid: ROOT, ticks: YOUNGER, name: 'node.exe' }]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set(), await proofOf(RECORD));
+
+    expect(taskkills()).toEqual([['/F', '/PID', String(LIVE_MEMBER)]]);
+  });
+
+  it('spares a process older than a recorded root that has exited', async () => {
+    tableReturns([{ pid: LIVE_MEMBER, ppid: ROOT, ticks: OLDER, name: 'svchost.exe' }]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set(), await proofOf(RECORD));
+
+    expect(taskkills()).toEqual([]);
+  });
+
+  it('walks nothing from a handle whose process the table no longer lists: no date, no descent', async () => {
+    tableReturns([{ pid: LIVE_MEMBER, ppid: ROOT, ticks: YOUNGER, name: 'node.exe' }]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set());
+
+    expect(taskkills()).toEqual([]);
+  });
+});

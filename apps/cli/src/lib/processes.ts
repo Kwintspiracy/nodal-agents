@@ -9,6 +9,7 @@ import { createWriteStream, openSync, writeFileSync, readFileSync, existsSync } 
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'node:url';
 import { processNotGone } from '@nodal-agents/shared/process-state';
+import { descendantsOf, type WalkRoot } from '@nodal-agents/shared/process-tree';
 import { PID_DIR, LOG_DIR, CONFIG_DIR } from './config.ts';
 import { rotateLogIfNeeded } from './log-rotation.ts';
 import { installProof } from './install-proof.ts';
@@ -64,27 +65,6 @@ export async function killProcessTree(child: ResultPromise): Promise<void> {
  * held, and the next `up` failed on a port it had just been told was free. Kill
  * the tree instead, on both platforms.
  */
-/**
- * Every descendant PID of `root`, at any depth (Windows only).
- *
- * Built from one snapshot of the process table: WMI gives (pid, parentPid) for
- * everything running, and the tree is walked in memory. Returns [] on any
- * failure — this exists to catch stragglers, never to block a shutdown.
- *
- * Deliberately excludes `root` itself: the caller kills that one directly.
- *
- * Not cached across calls on purpose. A snapshot reused after the first kill can
- * name a PID Windows has already recycled, and killing a recycled PID means
- * killing a stranger's process — the exact failure the ownership guard in `up`
- * was just written to prevent. A shutdown that DOES hold one reading across
- * several kills goes through `ProcessReading`, which strikes every pid it
- * signals from that reading for exactly this reason (#1046).
- */
-export async function descendantPidsWin(root: number, timeoutMs?: number): Promise<number[]> {
-  const snapshot = await processSnapshotWin(timeoutMs);
-  return walkDescendants(snapshot, root).map((p) => p.pid);
-}
-
 /**
  * How long a snapshot may take before we give up on it.
  *
@@ -194,9 +174,12 @@ export class ProcessReading {
     return this.table.get(pid);
   }
 
-  /** Every descendant of `root` in this reading, `root` excluded. */
-  descendantsOf(root: number): ProcessRecord[] {
-    return walkDescendants(this.table, root);
+  /**
+   * Every descendant of `root` in this reading, `root` excluded, by the one
+   * parentage rule (`@nodal-agents/shared/process-tree`, #844).
+   */
+  descendantsOf(root: number | WalkRoot): ProcessRecord[] {
+    return descendantsOf(this.table, root);
   }
 
   /**
@@ -426,40 +409,6 @@ const PROCESS_TABLE_QUERIES = [
 export let lastSnapshotFailure: string | null = null;
 
 /**
- * Breadth-first walk of `snapshot` from `root`, excluding `root` itself: the
- * caller kills that one directly. The seen-set keeps a corrupt parent chain
- * from looping.
- */
-export function walkDescendants(
-  snapshot: Map<number, ProcessRecord>,
-  root: number,
-): ProcessRecord[] {
-  const childrenOf = new Map<number, ProcessRecord[]>();
-  for (const rec of snapshot.values()) {
-    const list = childrenOf.get(rec.ppid) ?? [];
-    list.push(rec);
-    childrenOf.set(rec.ppid, list);
-  }
-
-  const out: ProcessRecord[] = [];
-  const seen = new Set<number>([root]);
-  let frontier = [root];
-  while (frontier.length > 0) {
-    const next: number[] = [];
-    for (const p of frontier) {
-      for (const child of childrenOf.get(p) ?? []) {
-        if (seen.has(child.pid)) continue;
-        seen.add(child.pid);
-        out.push(child);
-        next.push(child.pid);
-      }
-    }
-    frontier = next;
-  }
-  return out;
-}
-
-/**
  * The postgres pids this install can PROVE are its own, asked of the one place
  * that decides (`postgresProcessesForDataDir`, the rule #98 arrived at).
  *
@@ -647,8 +596,14 @@ export async function killPidTree(
     const reading =
       proof?.reading ?? ProcessReading.of(await processSnapshotWin(SHUTDOWN_SNAPSHOT_BUDGET_MS));
     const recorded = proof?.recorded;
-    const descendants = reading.descendantsOf(pid);
     const rootRow = reading.get(pid);
+    // The walk starts from the root's row; a root the reading no longer lists
+    // is walked from the creation tick its record carries, so the children it
+    // left are still found, and only those created after it (#844). A handle
+    // with no row has no date to hold the first links to: nothing is walked.
+    const descendants = reading.descendantsOf(
+      rootRow ?? (recorded?.startedAt !== undefined ? { pid, startedAt: recorded.startedAt } : pid),
+    );
 
     // WHAT IS IN THE TREE, before `/T` empties it without saying (issue #100).
     //
@@ -1247,7 +1202,7 @@ export async function recordServiceTree(pids: PidFile): Promise<RecordOutcome> {
     const rec = snapshot.get(root) ?? priorRoots.find((r) => r.pid === root);
     if (rec) roots.push(rec);
     else unidentified.push(root);
-    for (const child of walkDescendants(snapshot, root)) {
+    for (const child of descendantsOf(snapshot, root)) {
       if (seen.has(child.pid)) continue;
       seen.add(child.pid);
       children.push(child);
@@ -1290,6 +1245,41 @@ export function recordedRoot(pids: PidFile | null, pid: number): RecordedProcess
   const found = pids?.roots?.find((r) => r.pid === pid);
   if (!found) return { pid };
   return { pid, startedAt: found.startedAt, ...(found.name ? { name: found.name } : {}) };
+}
+
+/**
+ * The pids `up` may call its own in `table`: the services and children the
+ * pid file records, and every descendant of those in the table.
+ *
+ * A recorded pid is walked from its row in the table, or, once it has exited,
+ * from the creation tick its record carries; a pid recorded as a bare number
+ * that the table no longer lists has no date to hold its first links to, and
+ * nothing is walked from it. The walk is the one parentage rule
+ * (`@nodal-agents/shared/process-tree`, #844): before it, a process created by
+ * an earlier holder of a recorded number, older than ours, was adopted, and a
+ * port it held read as our orphan instead of a stranger's port.
+ *
+ * Owning is not killing: every pid here still meets `confirmRecordedPid` on a
+ * fresh reading before it is signalled.
+ */
+export function pidsOwnedByRecord(
+  known: PidFile | null,
+  table: ReadonlyMap<number, ProcessRecord>,
+): Set<number> {
+  const recorded = new Map<number, ProcessRecord>();
+  for (const rec of [...(known?.roots ?? []), ...(known?.children ?? [])]) {
+    recorded.set(rec.pid, rec);
+  }
+  const owned = new Set<number>(
+    [known?.runner, known?.web].filter((p): p is number => typeof p === 'number' && p > 0),
+  );
+  for (const child of known?.children ?? []) owned.add(child.pid);
+  for (const pid of [...owned]) {
+    for (const rec of descendantsOf(table, table.get(pid) ?? recorded.get(pid) ?? pid)) {
+      owned.add(rec.pid);
+    }
+  }
+  return owned;
 }
 
 /**

@@ -20,7 +20,6 @@ import { describe, it, expect } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import {
   processSnapshotWin,
-  walkDescendants,
   sweepRecordedChildren,
   isPidAlive,
   lastSnapshotFailure,
@@ -96,42 +95,6 @@ describe('processSnapshotWin', () => {
 
   it.skipIf(onWindows)('is empty off Windows rather than throwing', async () => {
     expect((await processSnapshotWin()).size).toBe(0);
-  });
-});
-
-describe('walkDescendants', () => {
-  // Pure function over a snapshot — no processes needed, so these run
-  // everywhere and cost nothing.
-  const rec = (pid: number, ppid: number, startedAt = '1'): ProcessRecord => ({
-    pid,
-    ppid,
-    startedAt,
-  });
-  const asMap = (list: ProcessRecord[]) => new Map(list.map((r) => [r.pid, r]));
-
-  it('follows a chain two levels deep', () => {
-    const snap = asMap([rec(10, 1), rec(20, 10), rec(30, 20)]);
-    expect(
-      walkDescendants(snap, 10)
-        .map((r) => r.pid)
-        .sort(),
-    ).toEqual([20, 30]);
-  });
-
-  it('never returns the root — the caller kills that one directly', () => {
-    const snap = asMap([rec(10, 1), rec(20, 10)]);
-    expect(walkDescendants(snap, 10).map((r) => r.pid)).not.toContain(10);
-  });
-
-  it('ignores branches that are not ours', () => {
-    const snap = asMap([rec(10, 1), rec(20, 10), rec(99, 1), rec(98, 99)]);
-    expect(walkDescendants(snap, 10).map((r) => r.pid)).toEqual([20]);
-  });
-
-  it('terminates on a cycle instead of looping forever', () => {
-    // A corrupt parent chain must not hang a shutdown.
-    const snap = asMap([rec(10, 20), rec(20, 10)]);
-    expect(walkDescendants(snap, 10).map((r) => r.pid)).toEqual([20]);
   });
 });
 

@@ -6,13 +6,17 @@
 // survives, keeps :3000 held, and the next `up` reports it as an orphan —
 // reproduced on 2026-08-21 by interrupting `up` during the health wait.
 //
-// The fix snapshots descendants BEFORE killing, because once the parent dies the
-// parent/child link dies with it. These tests pin that snapshot against real
-// processes: no mocks, since the whole point is what the OS actually reports.
+// The fix snapshots descendants BEFORE killing. These tests pin that snapshot,
+// walked by the one parentage rule (`@nodal-agents/shared/process-tree`, #844),
+// against real processes: no mocks, since the whole point is what the OS
+// actually reports, creation ticks included. The rule itself is proved on
+// synthetic tables in packages/shared; what this file adds is that a REAL tree,
+// read from a real table, still passes it at every depth.
 
 import { describe, it, expect } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { descendantPidsWin } from '../lib/processes.ts';
+import { descendantsOf } from '@nodal-agents/shared/process-tree';
+import { processSnapshotWin } from '../lib/processes.ts';
 
 import { processTable } from './process-table-available.ts';
 
@@ -38,20 +42,21 @@ async function until(check: () => boolean | Promise<boolean>, budgetMs = 8000): 
   return false;
 }
 
-describe('descendantPidsWin', () => {
+/** The descendant pids of `root` in a fresh reading of the real table. */
+async function descendantPidsNow(root: number): Promise<number[]> {
+  return descendantsOf(await processSnapshotWin(), root).map((row) => row.pid);
+}
+
+describe('the descendants of a real process, read from the real table @cap:installer-et-demarrer/moteur', () => {
   it.skipIf(!canReadProcessTable)(
     'returns [] for a PID that has no children',
     async () => {
       // The test runner itself may have children, so use a PID that cannot:
       // one that does not exist at all.
-      expect(await descendantPidsWin(2_147_483_646)).toEqual([]);
+      expect(await descendantPidsNow(2_147_483_646)).toEqual([]);
     },
     WMI_BUDGET_MS,
   );
-
-  it.skipIf(onWindows)('returns [] off Windows rather than throwing', async () => {
-    expect(await descendantPidsWin(process.pid)).toEqual([]);
-  });
 
   it.skipIf(!canReadProcessTable)(
     'finds a grandchild that a dying parent would strand',
@@ -80,12 +85,12 @@ describe('descendantPidsWin', () => {
         // Each probe costs a full WMI call, so the budget has to hold several
         // of them on a slow machine — 8s used to allow barely one.
         const found = await until(
-          async () => (await descendantPidsWin(rootPid!)).length >= 2,
+          async () => (await descendantPidsNow(rootPid!)).length >= 2,
           40_000,
         );
         expect(found, 'the grandchild was never reported').toBe(true);
 
-        const descendants = await descendantPidsWin(rootPid!);
+        const descendants = await descendantPidsNow(rootPid!);
         expect(descendants.length).toBeGreaterThanOrEqual(2);
         // Never reports the root itself: the caller kills that one directly.
         expect(descendants).not.toContain(rootPid);
@@ -99,7 +104,7 @@ describe('descendantPidsWin', () => {
   it.skipIf(!canReadProcessTable)(
     'never returns the root, even when it has children',
     async () => {
-      const descendants = await descendantPidsWin(process.pid);
+      const descendants = await descendantPidsNow(process.pid);
       expect(descendants).not.toContain(process.pid);
     },
     WMI_BUDGET_MS,
