@@ -28,6 +28,12 @@
 // directory, plus the worker-exit lines: the job uploads that directory, so a
 // run whose log turbo flushed badly, or whose worker died with no output, still
 // leaves behind which files never reported.
+//
+// THE NODAL FOLDER. Every test file runs with a Nodal folder of its own, in
+// the temporary directory, removed after it (`NODAL_HOME_SETUP`, first of
+// every package's setup files): code under test that opens the Nodal folder
+// may change permissions in it, and the default one is the person's
+// (packages/test-kit/src/nodal-home-guard.ts says what happened without it).
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
@@ -55,6 +61,11 @@ export const WORKSPACES_ROOT_SETUP = fileURLToPath(
   new URL('./packages/test-kit/src/setup-workspaces-root.ts', import.meta.url),
 );
 
+/** Gives each test file its own Nodal folder (THE NODAL FOLDER above). */
+export const NODAL_HOME_SETUP = fileURLToPath(
+  new URL('./packages/test-kit/src/setup-nodal-home.ts', import.meta.url),
+);
+
 /** Where CI wants the report files; unset everywhere else. */
 export const REPORT_DIR_ENV = 'NODAL_VITEST_REPORT_DIR';
 
@@ -73,6 +84,7 @@ export const baseConfig = defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    setupFiles: [NODAL_HOME_SETUP],
     exclude: EXCLUDE,
     testTimeout: TEST_TIMEOUT_MS,
     hookTimeout: TEST_TIMEOUT_MS,

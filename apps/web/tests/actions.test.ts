@@ -11,6 +11,8 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { nodalHome } from '@nodal-agents/shared/nodal-home';
 import {
   _setMasterKeyForTests,
   _resetMasterKeyCacheForTests,
@@ -1015,7 +1017,7 @@ describe('Slack channel actions (K3)', () => {
 describe('WhatsApp channel actions (W3)', () => {
   const AGENT_ID = 'aaaaaaaa-0000-0000-0000-0000000000f1';
 
-  it('startWhatsAppPairingAction creates the channel_bindings row (sessionDir under ~/.nodalai/whatsapp/<id>) and POSTs the runner', async () => {
+  it('startWhatsAppPairingAction creates the channel_bindings row (sessionDir under <Nodal home>/whatsapp/<id>) and POSTs the runner', async () => {
     currentDb = makeDbMixed({
       // agent lookup, then getChannelBinding (no existing row).
       selectQueue: [[{ id: AGENT_ID }], []],
@@ -1039,9 +1041,7 @@ describe('WhatsApp channel actions (W3)', () => {
     const creds = parseStoredCredentials(insertArg['credentials'] as string) as {
       sessionDir: string;
     };
-    expect(creds.sessionDir).toContain('.nodalai');
-    expect(creds.sessionDir).toContain('whatsapp');
-    expect(creds.sessionDir).toContain(insertArg['id'] as string);
+    expect(creds.sessionDir).toBe(join(nodalHome(), 'whatsapp', insertArg['id'] as string));
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0]!;
