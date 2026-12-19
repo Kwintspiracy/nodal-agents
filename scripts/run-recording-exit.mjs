@@ -49,6 +49,10 @@
 //     be listened for, it never arrives. A console's Ctrl+C or close reaches
 //     every program of the console, the command included, so there is
 //     nothing to send on; and `kill()` there would not be a signal (below).
+//     One stop reaches the launcher alone: a console stop that comes after
+//     its first lines but before its command exists. The launcher does not
+//     end, and the command, which never got that stop, runs to its own end,
+//     which the file says; a second stop reaches both.
 //     (Read in Node's documentation; not measured: it needs a console.)
 //   · Windows, from another process: `subprocess.kill()` and `process.kill()`
 //     are not signals there. The documentation says the signal argument is
