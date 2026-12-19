@@ -178,8 +178,8 @@ describe('an unavailable sandbox holds nothing anymore: its broker stopped, its 
         // Ce que le test tient : l'enfant par sa poignée, le courtier par la veille du faux.
         child.kill();
         await sdk.stop();
-        sdk.cleanup();
         rmSync(dir, { recursive: true, force: true });
+        sdk.cleanup();
       }
     },
     60_000,
@@ -445,8 +445,8 @@ async function nodalDiesOutright(mode: 'run' | 'silent'): Promise<void> {
   } finally {
     child.kill();
     await sdk.stop();
-    sdk.cleanup();
     rmSync(dir, { recursive: true, force: true });
+    sdk.cleanup();
   }
 }
 

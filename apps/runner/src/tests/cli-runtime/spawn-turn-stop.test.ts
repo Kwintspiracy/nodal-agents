@@ -7,11 +7,11 @@
 
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openProcessScope } from '@nodal-agents/sandbox';
-import { watchProcess } from '@nodal-agents/test-kit';
+import { readCounter, waitForFile, watchProcess } from '@nodal-agents/test-kit';
 import { spawnCliTurn } from '../../cli-runtime/spawn-turn.ts';
 
 // La CLI tourne dans un périmètre de processus, comme dans un job (#750).
@@ -126,8 +126,10 @@ describe('spawnCliTurn — what the CLI leaves running belongs to its job (#750)
     const own = openProcessScope(`spawn-turn-leftover:${randomUUID()}`);
     const dir = mkdtempSync(join(tmpdir(), 'nodal-cli-leftover-'));
     const pidFile = join(dir, 'daemon.pid');
+    // Le pire instant de l'écrivain, rendu certain (#1278) : le fichier existe,
+    // vide, pendant 300 ms, puis reçoit le pid.
     const daemon =
-      "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)";
+      "const fs = require('fs'); fs.writeFileSync(process.argv[1], ''); setTimeout(() => fs.writeFileSync(process.argv[1], String(process.pid)), 300); setInterval(() => {}, 1000)";
     try {
       const outcome = await spawnCliTurn({
         argv: [
@@ -144,12 +146,11 @@ describe('spawnCliTurn — what the CLI leaves running belongs to its job (#750)
         finish: (o) => o,
       });
       expect(outcome.exitCode).toBe(0);
-      for (let i = 0; i < 200 && !existsSync(pidFile); i++) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      await waitForFile(pidFile, { timeoutMs: 10_000 });
       // Tenu dès que son pid est lu (#841) : le tuer ensuite ne peut atteindre
-      // que lui, même si son pid avait été redonné.
-      const daemonWatch = await watchProcess(Number(readFileSync(pidFile, 'utf8')));
+      // que lui, même si son pid avait été redonné. Relu jusqu'à un entier : le
+      // fichier existe avant que le pid y soit écrit (#1278).
+      const daemonWatch = await watchProcess(readCounter(pidFile));
       try {
         expect(daemonWatch.alive()).toBe(true);
         await own.close();

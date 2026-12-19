@@ -27,7 +27,14 @@ import {
 } from '@nodal-agents/sandbox';
 import { runShellCommand, runCommandSequence } from '../builtin/shell-engine';
 import { buildChildEnv } from '../builtin/child-env';
-import { mustDie, readCounter, watchProcess, watchRegistry } from '@nodal-agents/test-kit';
+import {
+  mustDie,
+  readCounter,
+  readJsonObject,
+  waitForFile,
+  watchProcess,
+  watchRegistry,
+} from '@nodal-agents/test-kit';
 
 let dir: string;
 let outside: string;
@@ -57,9 +64,11 @@ beforeAll(async () => {
     "require('fs').writeFileSync(process.argv[2], 'written'); console.log('ok');\n",
   );
   await writeFile(join(dir, 'env.cjs'), 'process.stdout.write(JSON.stringify(process.env));\n');
+  // Le serveur crée son fichier vide, puis y écrit son pid et son port 300 ms
+  // plus tard : le pire instant d'un `writeFileSync`, rendu certain (#1278).
   await writeFile(
     join(dir, 'server.cjs'),
-    "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(0, '127.0.0.1', function () { fs.writeFileSync(process.argv[2], JSON.stringify({ pid: process.pid, port: this.address().port })); });\n",
+    "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(0, '127.0.0.1', function () { const port = this.address().port; fs.writeFileSync(process.argv[2], ''); setTimeout(() => fs.writeFileSync(process.argv[2], JSON.stringify({ pid: process.pid, port })), 300); });\n",
   );
   await writeFile(
     join(dir, 'fetch.cjs'),
@@ -86,8 +95,10 @@ const logs = (): { codes: string[]; log: (code: string, f: Record<string, unknow
 const watches = watchRegistry();
 afterEach(() => watches.releaseAll());
 
-const waitForFile = async (path: string): Promise<void> => {
-  for (let i = 0; i < 200 && !existsSync(path); i++) await new Promise((r) => setTimeout(r, 50));
+/** Ce que `server.cjs` écrit : son pid et son port, une fois le fichier écrit (#1278). */
+const serverInfo = async (infoFile: string): Promise<{ pid: number; port: number }> => {
+  await waitForFile(infoFile, { timeoutMs: 10_000 });
+  return readJsonObject<{ pid: number; port: number }>(infoFile);
 };
 
 describe('runShellCommand — bac à sable indisponible @cap:executer-une-commande/moteur', () => {
@@ -295,7 +306,7 @@ describe('runShellCommand — le Stop du job (#750) @cap:executer-une-commande/m
       scope,
       signal: controller.signal,
     });
-    await waitForFile(pidFile);
+    await waitForFile(pidFile, { timeoutMs: 10_000 });
     const long = await watches.hold(readCounter(pidFile));
     controller.abort();
     const r = await running;
@@ -342,19 +353,6 @@ describe('runShellCommand — sans bac à sable, ce qu’une commande laisse tou
       confinement: { writableRoots: [dir], workspace: noWorkspaceSandbox },
       scope,
     });
-  // Le fichier peut exister avant que le serveur ait fini de l'écrire : on
-  // relit jusqu'à un JSON complet (vu en CI : « Unexpected end of JSON »).
-  const readInfo = async (infoFile: string): Promise<{ pid: number; port: number }> => {
-    await waitForFile(infoFile);
-    for (let i = 0; ; i++) {
-      try {
-        return JSON.parse(await readFile(infoFile, 'utf8')) as { pid: number; port: number };
-      } catch (e) {
-        if (i >= 100) throw e;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-    }
-  };
   const fetchFrom = (scope: JobProcessScope, port: number) =>
     runShellCommand({
       target: { file: node, args: [join(dir, 'fetch.cjs'), String(port)] },
@@ -370,7 +368,7 @@ describe('runShellCommand — sans bac à sable, ce qu’une commande laisse tou
     const infoFile = join(dir, 'server-a.json');
     const first = await startServer(scope, infoFile);
     expect(first.outcome).toEqual({ kind: 'exit', exitCode: 0 });
-    const { pid, port } = await readInfo(infoFile);
+    const { pid, port } = await serverInfo(infoFile);
     const server = await watches.hold(pid);
     const second = await fetchFrom(scope, port);
     expect(second.stdout.trim()).toBe(`pong ${pid}`);
@@ -386,8 +384,8 @@ describe('runShellCommand — sans bac à sable, ce qu’une commande laisse tou
     const infoB = join(dir, 'server-jb.json');
     await startServer(a, infoA);
     await startServer(b, infoB);
-    const pa = await readInfo(infoA);
-    const pb = await readInfo(infoB);
+    const pa = await serverInfo(infoA);
+    const pb = await serverInfo(infoB);
     const serverA = await watches.hold(pa.pid);
     const serverB = await watches.hold(pb.pid);
     await a.close();
@@ -491,8 +489,7 @@ describe('runShellCommand — contrat et environnement communs aux deux régimes
     });
     expect(r.outcome).toEqual({ kind: 'exit', exitCode: 0 });
     expect(Date.now() - started).toBeLessThan(10_000);
-    await waitForFile(info);
-    const { pid } = JSON.parse(await readFile(info, 'utf8')) as { pid: number };
+    const { pid } = await serverInfo(info);
     // Tenu dès que son pid est lu, quand il vit (il garde le tuyau) : après la
     // fermeture du périmètre il peut être mort, et son pid redonné (#841).
     const watch = await watchProcess(pid);

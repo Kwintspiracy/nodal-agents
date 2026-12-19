@@ -37,7 +37,8 @@ async function startCounting(
   spawn(process.execPath, [daemon, counter, pidFile], { stdio: 'ignore' }).unref();
   await waitForFile(pidFile, { timeoutMs: 10_000 });
   await waitForFile(counter, { timeoutMs: 10_000 });
-  const pid = Number(readFileSync(pidFile, 'utf8'));
+  // Relu jusqu'à un entier : le démon crée le fichier PUIS l'écrit (#1278).
+  const pid = readCounter(pidFile);
   return { pid, counter, watch: await watchProcess(pid) };
 }
 
@@ -142,7 +143,7 @@ describe('the counter file is never left empty, whatever the instant (#843, run 
     spawn(process.execPath, [daemon, counter, pidFile, '1'], { stdio: 'ignore' }).unref();
     await waitForFile(pidFile, { timeoutMs: 10_000 });
     await waitForFile(counter, { timeoutMs: 10_000 });
-    const watch = await watchProcess(Number(readFileSync(pidFile, 'utf8')));
+    const watch = await watchProcess(readCounter(pidFile));
     try {
       const seen: string[] = [];
       let reads = 0;

@@ -9,6 +9,10 @@
 //   argv[2]  the file that receives the server's pid
 //   argv[3]  the file that receives the helper's pid
 // What Nodal holds directly is only this launcher.
+//
+// Each pid file is created empty and receives its pid 300 ms later (#1278):
+// the worst instant of a `writeFileSync` (the file exists, nothing is written
+// yet) made certain, so that the test proves its reader on it at every run.
 
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -20,7 +24,11 @@ const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
   stdio: 'ignore',
 });
 helper.unref();
-writeFileSync(process.argv[3], String(helper.pid));
+const writeLate = (file, pid) => {
+  writeFileSync(file, '');
+  setTimeout(() => writeFileSync(file, String(pid)), 300);
+};
+writeLate(process.argv[3], helper.pid);
 const child = spawn(process.execPath, [server], { stdio: 'inherit' });
-writeFileSync(process.argv[2], String(child.pid));
+writeLate(process.argv[2], child.pid);
 child.on('exit', (code) => process.exit(code ?? 0));

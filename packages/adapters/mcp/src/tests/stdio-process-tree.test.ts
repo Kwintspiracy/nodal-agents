@@ -17,11 +17,11 @@
 
 import { describe, it, expect, afterAll, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
+import { readCounter, waitForFile, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import { openProcessScope } from '@nodal-agents/tools';
 import { connectMcp } from '../index.ts';
 
@@ -37,11 +37,11 @@ afterEach(() => {
   for (const w of watches.splice(0)) w.release();
 });
 
+// The launcher creates each file, then writes the pid into it (#1278): read
+// until a whole integer, never `Number('')`, which is 0.
 async function pidIn(file: string): Promise<ProcessWatch> {
-  for (let i = 0; i < 200 && !existsSync(file); i++) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  const watch = await watchProcess(Number(readFileSync(file, 'utf8')));
+  await waitForFile(file, { timeoutMs: 10_000 });
+  const watch = await watchProcess(readCounter(file));
   watches.push(watch);
   return watch;
 }
