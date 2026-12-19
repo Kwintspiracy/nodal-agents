@@ -23,6 +23,11 @@
 // server's start) and sends it at once; what it proves holds wherever it
 // landed. A job runs the file ten times to cover the race (M6 of #1297).
 //
+// The reader of `up`'s output may be gone when the stop comes (a closed
+// terminal, a supervisor that closed its pipe): one case closes both of the
+// test's pipes for good before the signal, and the stop still goes to its end.
+// What it did is then read from the system and from the launcher log only.
+//
 // REAL: the CLI from source and the BUILT web (`next start`). Each case is
 // independent of the others: an install of its own (a launcher log shared by
 // two cases says `started` before the second one has started anything), ports
@@ -220,12 +225,15 @@ const startedLines = (install: Install): number =>
 /**
  * Wait for `up` to say `started` (its `count`-th time in this install), then
  * stop it with `signal` and check that its services and its database are gone.
+ * With `readersGone`, the test closes both pipes it reads `up`'s output from,
+ * and waits for them to be closed, before the signal: `up`'s output is then
+ * not read, the rest is checked the same way.
  */
 async function startThenStop(
   install: Install,
   up: RunningUp,
   signal: NodeJS.Signals,
-  count = 1,
+  { count = 1, readersGone = false }: { count?: number; readersGone?: boolean } = {},
 ): Promise<void> {
   const started = await within(480_000, () => up.ended() || startedLines(install) >= count);
   expect(started && !up.ended(), `up never said started:\n${up.output()}`).toBe(true);
@@ -242,6 +250,14 @@ async function startThenStop(
     postmaster: expect.any(Number),
   });
 
+  if (readersGone) {
+    const closed = (s: NodeJS.ReadableStream & { destroy(): void }): Promise<void> =>
+      new Promise((resolve) => {
+        s.once('close', () => resolve());
+        s.destroy();
+      });
+    await Promise.all([closed(up.child.stdout!), closed(up.child.stderr!)]);
+  }
   expect(up.child.kill(signal)).toBe(true);
   const end = await Promise.race([up.exited, sleep(180_000).then(() => null)]);
   expect(end, `up did not end within 180 s after ${signal}:\n${up.output()}`).not.toBeNull();
@@ -264,13 +280,14 @@ async function startThenStop(
     webGone: true,
     postgresLeft: [],
   });
-  expect(up.output()).toMatch(/Stopped\. Goodbye!\s*$/);
+  if (!readersGone) expect(up.output()).toMatch(/Stopped\. Goodbye!\s*$/);
   const log = lines(install.launcherLog);
   expect(log.filter((l) => / shutdown cause=/.test(l)).at(-1), log.join('\n')).toMatch(
     new RegExp(` shutdown cause=${signal}$`),
   );
+  // The start had returned: `up` had said `started`.
   expect(log.filter((l) => / shutdown-database /.test(l)).at(-1), log.join('\n')).toMatch(
-    / shutdown-database state=stopped budgetMs=\d+$/,
+    / shutdown-database state=stopped budgetMs=\d+ start=returned$/,
   );
 
   // A CLEAN stop, not only a database that is no longer there: after the last
@@ -326,7 +343,11 @@ async function signalDuringStart(
     log.join('\n'),
   ).toBe(true);
   expect(
-    log.some((l) => / shutdown-database state=(stopped|absent) budgetMs=\d+$/.test(l)),
+    log.some((l) =>
+      / shutdown-database state=(stopped|absent) budgetMs=\d+ start=(returned|failed|late)$/.test(
+        l,
+      ),
+    ),
     log.join('\n'),
   ).toBe(true);
 }
@@ -362,6 +383,18 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
         }
       }, 900_000);
     }
+
+    it('the readers of its output gone: a signal still stops its services and its database, and up exits 0', async () => {
+      requireBuild();
+      const install = await freshInstall();
+      let up: RunningUp | null = null;
+      try {
+        up = launchUp(install);
+        await startThenStop(install, up, 'SIGTERM', { readersGone: true });
+      } finally {
+        await cleanUp(install, up?.child ?? null);
+      }
+    }, 900_000);
 
     it('a signal while the database is being created: initdb is ended, nothing is left, and the next up creates it and starts', async () => {
       requireBuild();
