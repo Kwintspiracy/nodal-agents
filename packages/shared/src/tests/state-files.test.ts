@@ -8,9 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -365,6 +367,12 @@ const PRIVATE_FILE_ACL = {
   entries: ['A;ID;FA;;;<me>', 'A;ID;FA;;;BA', 'A;ID;FA;;;SY'],
 };
 
+/** What a file that carries a secret carries: its own list, nothing inherited. */
+const SECRET_FILE_ACL = {
+  protectedList: true,
+  entries: ['A;;FA;;;<me>', 'A;;FA;;;BA', 'A;;FA;;;SY'],
+};
+
 /**
  * Whether this process runs as an elevated administrator: `net session`
  * answers 0 only to one (its output is localized, its exit code is not).
@@ -424,6 +432,64 @@ describe('a file that carries a secret is written only into a private folder @ca
     expect(existsSync(join(dir, 'secrets.key'))).toBe(false);
   });
 
+  // The tools are doubled here (nothing is set on this machine): what each
+  // icacls.exe call meets is what is checked. A file created in a folder that
+  // hands down a read entry is readable by that reader until its list is set,
+  // and a handle opened then keeps reading what is written later (measured on
+  // CI Windows, #1217): the new file is held with share mode 0 meanwhile, and
+  // empty. The flag is libuv's, not published by Node: this test is its proof.
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a new secret file is held with share mode 0, empty, while its own list is set: a second opening fails EBUSY (tools doubled)',
+    () => {
+      const ME = 'S-1-5-21-1-2-3-1001';
+      const FOLDER = `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`;
+      const OWN = `O:${ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${ME})`;
+      const met: { call: string[]; second: string; size: number }[] = [];
+      const exec = vi.mocked(execFileSync);
+      const passThrough = exec.getMockImplementation()!;
+      exec.mockImplementation(((file: string, args: readonly string[], options?: unknown) => {
+        if (/(^|[\\/])icacls\.exe$/i.test(file)) {
+          const target = args[0] ?? '';
+          let second = 'opened';
+          try {
+            closeSync(openSync(target, 'r'));
+          } catch (e) {
+            second = (e as NodeJS.ErrnoException).code ?? 'no code';
+          }
+          met.push({ call: [...args], second, size: statSync(target).size });
+          return '';
+        }
+        const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+        const paths = env?.['NODAL_PRIVATE_PATHS'];
+        if (paths === undefined) return passThrough(file, args, options as never);
+        const [, ...files] = paths.split('\n');
+        return [
+          `"host\\me","${ME}"`,
+          FOLDER,
+          ...files.map((f) => (existsSync(f) ? OWN : '-')),
+        ].join('\r\n');
+      }) as typeof execFileSync);
+      const file = join(dir, 'config.json');
+      try {
+        replaceStateFile(file, '{"n":1}', SECRET);
+      } finally {
+        exec.mockImplementation(passThrough);
+      }
+      expect(met.map((m) => m.call.slice(1))).toEqual([
+        ['/grant:r', `*${ME}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'],
+        ['/inheritance:r'],
+      ]);
+      for (const m of met) {
+        // The temporary file the config becomes, not the config itself.
+        expect(m.call[0]).toMatch(/config\.json\.\d+\.[0-9a-f]{12}\.tmp$/);
+        expect(m.second).toBe('EBUSY');
+        expect(m.size).toBe(0);
+      }
+      expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
+      expect(readdirSync(dir)).toEqual(['config.json']);
+    },
+  );
+
   it('a file without a secret is written there all the same, with no permission work', () => {
     openToOthers(dir);
     const file = join(dir, 'processes.json');
@@ -444,10 +510,10 @@ describe('a file that carries a secret is written only into a private folder @ca
     expect(readFileSync(lastGoodCopyPath(file), 'utf-8')).toBe('{"n":1}');
     if (process.platform === 'win32') {
       // The folder: protected, the three entries handed down to what it holds.
-      // The files: those entries, inherited, never set one by one.
+      // The files: their own list, nothing inherited.
       expect(aclOf(sddlOf(home))).toEqual(PRIVATE_FOLDER_ACL);
       for (const f of [file, lastGoodCopyPath(file)]) {
-        expect(aclOf(sddlOf(f))).toEqual(PRIVATE_FILE_ACL);
+        expect(aclOf(sddlOf(f))).toEqual(SECRET_FILE_ACL);
       }
     } else {
       expect(statSync(home).mode & 0o777).toBe(0o700);
@@ -621,11 +687,16 @@ describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarr
       expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICI;0x1200a9;;;${who})`, ME)).toBeNull();
     }
   });
-  it('a file that carries a secret: its owner, and nobody else let in, whatever it inherits', () => {
+  it('a file that carries a secret: its owner, nobody else let in, and a list of its own, nothing inherited', () => {
+    expect(privateFileFault(`O:${ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${ME})`, ME)).toBeNull();
+    expect(privateFileFault(`O:${ME}D:PAI(A;;FA;;;${ME})`, ME)).toBeNull();
+    // What a file of 0.9.11 carries: what its folder hands down, nobody else in
+    // it today, but whatever the folder hands down tomorrow.
     expect(
       privateFileFault(`O:${ME}G:${ME}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${ME})`, ME),
-    ).toBeNull();
-    expect(privateFileFault(`O:${ME}D:PAI(A;;FA;;;${ME})`, ME)).toBeNull();
+    ).toContain('it inherits its permissions from its folder instead of carrying its own');
+    // Not protected, even with no entry inherited yet.
+    expect(privateFileFault(`O:${ME}D:AI(A;;FA;;;${ME})`, ME)).toContain('it inherits');
     expect(privateFileFault(`O:${ME}D:PAI(A;;FA;;;${ME})(A;;FR;;;BU)`, ME)).toContain(
       'lets other accounts in (BU',
     );
@@ -899,22 +970,121 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     });
   }
 
-  it('Windows: the folder, then its secret files, in that order; a file is set back to what it inherits', () => {
+  /** The calls that give a secret file its own list, in place. */
+  const OWN = (file: string): string[][] => [
+    [file, '/grant:r', `*${ME}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'],
+    [file, '/inheritance:r'],
+  ];
+  const RESET = (file: string): string[] => [file, '/reset'];
+
+  it('Windows: the folder, then its secret files, in that order; each file given its own list, in place', () => {
+    const config = `${D}\\config.json`;
+    const key = `${D}\\secrets.key`;
     const plan = planPrivacy(
       D,
       folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`, [
-        [`${D}\\config.json`, `O:${ME}D:AI(A;ID;FA;;;${ME})`],
-        [`${D}\\secrets.key`, `O:${ME}D:AI(A;;FR;;;BU)(A;ID;FA;;;${ME})`],
+        [config, `O:${ME}D:AI(A;ID;FA;;;${ME})`],
+        [key, `O:${ME}D:AI(A;;FR;;;BU)(A;ID;FA;;;${ME})`],
       ]),
     );
     expect(plan).toEqual({
-      change: [D, `${D}\\secrets.key`],
+      change: [D, config, key],
       why: expect.stringContaining(
-        `; ${D}\\secrets.key: its access list lets other accounts in (BU`,
+        `; ${config}: it inherits its permissions from its folder instead of carrying its own (D:AI(A;ID;FA;;;${ME})); ${key}: its access list lets other accounts in (BU`,
       ),
-      icacls: [SET(D), CUT(D), [`${D}\\secrets.key`, '/reset']],
+      icacls: [SET(D), CUT(D), ...OWN(config), RESET(key), ...OWN(key)],
       readers: [],
     });
+  });
+
+  // Each row: a secret file's list as read, and the calls that give it its
+  // own (in place, its content never rewritten). "measured" rows are the
+  // shapes measure 3 read on CI Windows (#1217), SIDs replaced by the test's.
+  const fileRows: [string, string, readonly (readonly string[])[]][] = [
+    ['its own list already: nothing', `O:${ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${ME})`, []],
+    [
+      'what a 0.9.11 file inherits from a private folder: the two calls',
+      `O:${ME}G:${ME}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${ME})`,
+      OWN('C:\\n\\f'),
+    ],
+    [
+      'a read entry inherited from the folder, where someone set it (measured): the two calls, which drop it',
+      `O:${ME}D:AI(A;ID;0x1200a9;;;${GROUP})(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`,
+      OWN('C:\\n\\f'),
+    ],
+    [
+      'an entry set on the file for another account (measured: the two calls leave it): /reset first',
+      `O:${ME}D:AI(A;;FR;;;${GROUP})(A;ID;0x1200a9;;;${GROUP})(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`,
+      [RESET('C:\\n\\f'), ...OWN('C:\\n\\f')],
+    ],
+    [
+      'its own list, plus an entry set for another account: /reset first',
+      `O:${ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${ME})(A;;FR;;;BU)`,
+      [RESET('C:\\n\\f'), ...OWN('C:\\n\\f')],
+    ],
+    [
+      'owned by Administrators, inheriting: the two calls, the owner left',
+      `O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${ME})`,
+      OWN('C:\\n\\f'),
+    ],
+  ];
+  for (const [name, sddl, calls] of fileRows) {
+    it(`Windows, a secret file: ${name}`, () => {
+      const plan = planPrivacy(
+        D,
+        folder(`O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`, [
+          ['C:\\n\\f', sddl],
+        ]),
+      );
+      expect(plan).toMatchObject({
+        change: calls.length > 0 ? ['C:\\n\\f'] : [],
+        icacls: calls,
+      });
+    });
+  }
+
+  it('Windows: a secret file of another owner refuses its folder, nothing written', () => {
+    expect(
+      planPrivacy(
+        D,
+        folder(`O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`, [
+          ['C:\\n\\f', `O:${OTHER}D:PAI(A;;FA;;;${ME})`],
+        ]),
+      ),
+    ).toEqual({
+      refuse: `C:\\n\\f: its owner is ${OTHER}, another account, which could change who may open it`,
+      code: NOT_PRIVATE,
+    });
+  });
+
+  it('a folder read, never changed (a config kept elsewhere): what it would need refuses the whole; its secret files still get their list', () => {
+    const open = folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`, [
+      ['C:\\n\\f', `O:${ME}D:AI(A;ID;FA;;;${ME})`],
+    ]);
+    expect(planPrivacy(D, open, D, 'check')).toEqual({
+      refuse: expect.stringContaining(
+        'entries it inherits from the folder above let other accounts in (BU',
+      ),
+      code: NOT_PRIVATE,
+    });
+    const readable = folder(
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;OICI;FR;;;BU)`,
+      [['C:\\n\\f', `O:${ME}D:AI(A;ID;FR;;;BU)(A;ID;FA;;;${ME})`]],
+    );
+    expect(planPrivacy(D, readable, D, 'check')).toMatchObject({
+      change: ['C:\\n\\f'],
+      icacls: OWN('C:\\n\\f'),
+      readers: [{ folder: D, who: 'BU', entry: '(A;OICI;FR;;;BU)' }],
+    });
+    // POSIX: a folder open to others refuses the same way, nothing chmod-ed.
+    expect(
+      planPrivacy(
+        '/n',
+        { me: 1000, folder: { uid: 1000, mode: 0o755 }, files: new Map() },
+        '/n',
+        'check',
+      ),
+    ).toEqual({ refuse: 'its mode 755 lets other users in', code: NOT_PRIVATE });
   });
 
   it('Windows: a refused folder refuses its files with it: nothing written, not even a file', () => {

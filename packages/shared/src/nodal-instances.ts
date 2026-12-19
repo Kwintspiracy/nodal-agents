@@ -36,7 +36,6 @@ import { z } from 'zod';
 import {
   PRIVATE_FOLDER_ADVICE,
   PrivateFolderError,
-  assertPrivateFolder,
   describePrivacyChange,
   makeFolderPrivate,
   type FolderReader,
@@ -197,12 +196,16 @@ function holdsEntry(file: string, record: NodalInstanceRecord): boolean {
  * des secrets non déclarés.
  *
  * PRIVÉ (private-folder.ts), à chaque ouverture : le dossier, et les fichiers
- * porteurs de secret déjà là (`secretStateFiles`). Ce qui ne peut pas l'être (un
- * dossier ou un fichier d'un autre compte, un disque sans droits par
- * utilisateur, un outil au-delà de sa borne) LÈVE `NodalHomeNotPrivateError` :
- * ce qui démarre Nodal s'arrête là, avant d'avoir rien démarré ni écrit. Un
- * dossier de la config hors du dossier de Nodal (NODALAI_CONFIG_PATH) est lu,
- * jamais changé. Ce qui a été changé est rendu, et dit une fois ici.
+ * porteurs de secret déjà là (`secretStateFiles`), qui reçoivent leur propre
+ * liste s'ils ne l'ont pas (une installation 0.9.11 : ils héritaient de leur
+ * dossier). Ce qui ne peut pas l'être (un dossier ou un fichier d'un autre
+ * compte, une entrée posée sur le dossier qui laisse un autre compte faire plus
+ * que lire, un disque sans droits par utilisateur, un outil au-delà de sa
+ * borne) LÈVE `NodalHomeNotPrivateError` : ce qui démarre Nodal s'arrête là,
+ * avant d'avoir rien démarré ni écrit. Un dossier de la config hors du dossier
+ * de Nodal (NODALAI_CONFIG_PATH) est lu, jamais changé ; ses fichiers secrets
+ * reçoivent leur liste. Ce qui a été changé est rendu, et dit une fois ici ;
+ * une entrée de lecture posée sur un dossier aussi.
  */
 export function openNodalHome(
   env: Env = process.env,
@@ -237,15 +240,19 @@ export function makeNodalHomePrivate(
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
   }
   const home = p.resolve(dir);
-  let madePrivate: readonly PrivacyChange[] = [];
+  const madePrivate: PrivacyChange[] = [];
   const readableBy: FolderReader[] = [];
   try {
     const opened = makeFolderPrivate(dir, byFolder.get(home) ?? []);
-    madePrivate = opened.changes;
+    madePrivate.push(...opened.changes);
     readableBy.push(...opened.readers);
     for (const [folder, files] of byFolder) {
+      // The folder of a config kept elsewhere is the person's: read, never
+      // changed. The secret files in it are Nodal's: given their own list.
       if (folder !== home && existsSync(folder)) {
-        readableBy.push(...assertPrivateFolder(folder, files));
+        const elsewhere = makeFolderPrivate(folder, files, 'check');
+        madePrivate.push(...elsewhere.changes);
+        readableBy.push(...elsewhere.readers);
       }
     }
   } catch (err) {

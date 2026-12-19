@@ -6,13 +6,14 @@
 //
 // Windows: the readings (before and after) are the real PowerShell. The write
 // is icacls.exe: the folder's calls (`/grant:r`, then `/inheritance:r`, run on
-// the folder as resolved), then each secret file by `/reset`. The folder's
+// the folder as resolved), then each secret file's (`/reset` when an entry set
+// on it lets another in, then `/grant:r` and `/inheritance:r`). The folder's
 // calls are the real tool, but:
-//   - `fail`: the first `/reset` of a file of the folder is not run, and
-//     stops as a failed tool stops (an error with its stderr): the folder
-//     really is set and its files are not;
-//   - `skip`: every `/reset` of a file of the folder is not run, and answers
-//     as if it had been: the reading after finds the files as they were;
+//   - `fail`: the first call on a file of the folder is not run, and stops as
+//     a failed tool stops (an error with its stderr): the folder really is set
+//     and its files are not;
+//   - `skip`: every call on a file of the folder is not run, and answers as if
+//     it had been: the reading after finds the files as they were;
 //   - `hang`: each call on the folder runs with a 1 ms bound, so the real tool
 //     really is cut and Node answers ETIMEDOUT, as it does past the product's
 //     own bound. The cut may come before the tool sets anything: what it
@@ -60,11 +61,15 @@ export function interruptPermissionWrite(
     const target = resolve(args[0] ?? '');
     const setsFolder =
       isIcacls && (args[1] === '/grant:r' || args[1] === '/inheritance:r') && isTheFolder(target);
-    const resetsAFile = isIcacls && args[1] === '/reset' && isTheFolder(dirname(target));
+    const setsAFile =
+      isIcacls &&
+      ['/reset', '/grant:r', '/inheritance:r'].includes(args[1] ?? '') &&
+      !isTheFolder(target) &&
+      isTheFolder(dirname(target));
     if (setsFolder) {
       return realExec(file, args, (how === 'hang' ? { ...options, timeout: 1 } : options) as never);
     }
-    if (!resetsAFile || how === 'hang') return realExec(file, args, options as never);
+    if (!setsAFile || how === 'hang') return realExec(file, args, options as never);
     if (how === 'skip') return `processed file: ${target}\r\nSuccessfully processed 1 files`;
     throw Object.assign(new Error(`Command failed: ${file}`), {
       status: 5,

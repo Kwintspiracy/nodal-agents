@@ -43,6 +43,7 @@
 
 import {
   closeSync,
+  constants as fsConstants,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -59,6 +60,7 @@ import {
   PrivateFolderError,
   assertPrivateFolder,
   makeFolderPrivate,
+  protectNewSecretFile,
 } from './private-folder';
 import { createFileExclusive } from './exclusive-create';
 import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
@@ -284,11 +286,14 @@ export interface StateFileWriteSeams {
 // install's secrets; `secrets.key`: the master key) is written only into a
 // folder PRIVATE to the account running Nodal (private-folder.ts, where the
 // one definition lives): POSIX, the folder in 0700 and owned by that account;
-// Windows, no entry letting in another account than that account, SYSTEM and
-// Administrators, the account's full control handed down to what the folder
-// holds, and an owner among the three. A file created there inherits it: no
-// per-file permission tool, no window where it is not private. On POSIX it is
-// also created with mode 0600 (`open(O_CREAT | O_EXCL, 0600)`).
+// Windows, nobody but that account, SYSTEM and Administrators may change it,
+// nothing it inherits lets another account in, the account's full control is
+// handed down to what it holds, and an owner among the three. A folder may
+// still carry a read entry someone set on it for another account, which Nodal
+// leaves: so the FILE carries its own list too. On POSIX it is created with
+// mode 0600 (`open(O_CREAT | O_EXCL, 0600)`); on Windows it is created held
+// with share mode 0 and given its own list (the account, SYSTEM,
+// Administrators, nothing inherited) before its first byte (`writeNewFile`).
 //
 // WHEN IT IS DECIDED. What starts Nodal (`up`, the runner, the dashboard)
 // opens the Nodal folder first (nodal-instances.ts, `openNodalHome`): the
@@ -349,6 +354,18 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
           : 'If it happens again, check that the tool named above starts and answers in a terminal.'),
     );
   }
+  if (err.phase === 'setting') {
+    // A new file's own list, set and read again (`protectNewSecretFile`): the
+    // folder was found private, the file is what is not.
+    return new StateFileError(
+      'STATE_FILE_NOT_PRIVATE',
+      target,
+      `Refused to write ${target}: it carries a secret, and the new file that would hold it ` +
+        `did not take permissions of its own (${err.reason}).\n` +
+        'Nothing secret was written, and the file on disk is the one that was there before.\n' +
+        PRIVATE_FOLDER_ADVICE,
+    );
+  }
   return new StateFileError(
     'STATE_FILE_NOT_PRIVATE',
     target,
@@ -379,10 +396,30 @@ function assertFolderTakesSecret(path: string, target: string): void {
 }
 
 /**
+ * libuv's `UV_FS_O_EXLOCK` on Windows: the file is opened with share mode 0,
+ * so that nobody else can open it while this handle is held (libuv's
+ * documentation of `uv_fs_open`; Node passes the flag through but does not
+ * publish it in `fs.constants`). Proved by its own test, on Windows: a second
+ * opening of a file held this way fails with EBUSY (state-files.test.ts).
+ * Never passed to another system, where the number means something else.
+ */
+const WINDOWS_SHARE_NONE = 0x10000000;
+
+const NEW_FILE = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
+
+/**
  * Write `data` to a NEW file at `path` (exclusive), flushed. Returns its
  * handle, OPEN: the caller closes it (`createFileExclusive` keeps it across
  * its identity check). `target` is the file this one becomes, named in the
  * errors; `secret` says whether it carries one (see "Private" above).
+ *
+ * A secret file on Windows, in this order: created and held with share mode 0;
+ * its own list set and read again (`protectNewSecretFile`); then its bytes,
+ * flushed; then closed, and opened again for reading, so that what the caller
+ * does next (a rename, a hard link) never meets a handle held exclusively. The
+ * name cannot be replaced in between: nobody else may change the folder
+ * (private-folder.ts). A failure before the bytes leaves an empty file, which
+ * the caller removes: nothing secret was written.
  */
 function writeNewFile(
   path: string,
@@ -391,17 +428,35 @@ function writeNewFile(
   secret: boolean,
 ): number {
   if (secret) assertFolderTakesSecret(path, target);
-  const fd = openSync(path, 'wx', 0o600);
+  const held = secret && process.platform === 'win32';
+  let fd = openSync(path, NEW_FILE | (held ? WINDOWS_SHARE_NONE : 0), 0o600);
   try {
+    if (held) protectNewFile(path, target);
     const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
     let offset = 0;
     while (offset < bytes.length) {
       offset += writeSync(fd, bytes, offset, bytes.length - offset);
     }
     fsyncSync(fd);
+    if (held) {
+      const written = fd;
+      fd = -1;
+      closeSync(written);
+      fd = openSync(path, 'r');
+    }
     return fd;
   } catch (err) {
-    closeSync(fd);
+    if (fd !== -1) closeSync(fd);
+    throw err;
+  }
+}
+
+/** `protectNewSecretFile`, its refusal said as a state file's. */
+function protectNewFile(path: string, target: string): void {
+  try {
+    protectNewSecretFile(path);
+  } catch (err) {
+    if (err instanceof PrivateFolderError) throw notPrivate(target, err);
     throw err;
   }
 }

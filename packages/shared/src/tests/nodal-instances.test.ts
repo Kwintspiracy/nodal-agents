@@ -393,8 +393,8 @@ describe('openNodalHome makes the folder private, or Nodal does not start @cap:i
     expect(opened.madePrivate.map((c) => c.path)).toEqual([key]);
     if (process.platform === 'win32') {
       expect(opened.madePrivate[0]?.before).toContain(';BU)');
-      // What it inherits from the folder, and nothing of its own.
-      expect(folderSddl(key)).toMatch(/D:AI(\(A;ID;FA;;;(SY|BA|S-1-5-21-[0-9-]+|LA)\)){3}$/);
+      // Its own list: the three, nothing inherited.
+      expect(folderSddl(key)).toMatch(/D:PAI(\(A;;FA;;;(SY|BA|S-1-5-21-[0-9-]+|LA)\)){3}$/);
     } else {
       expect(statSync(key).mode & 0o777).toBe(0o600);
     }
@@ -835,7 +835,9 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
       expect(folderSddl(link)).toBe(linkBefore);
       // What is written through the junction lands in the private folder.
       writeFileSync(join(link, 'secrets.key'), 'k');
-      expect(privateFileFault(folderSddl(join(target, 'secrets.key')), currentSid())).toBeNull();
+      expect(folderSddl(join(target, 'secrets.key'))).toMatch(
+        /D:AI(\(A;ID;FA;;;(SY|BA|S-1-5-21-[0-9-]+|LA)\)){3}$/,
+      );
       // Read again by a new process: private, nothing written.
       _forgetPrivateFoldersForTests();
       expect(openNodalHome({ NODALAI_HOME: link }, user).madePrivate).toEqual([]);

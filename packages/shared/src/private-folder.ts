@@ -29,21 +29,25 @@
 // POURQUOI LES FICHIERS AUSSI, sous Windows : le droit de traverser un dossier
 // n'y est pas vérifié par défaut (« Bypass traverse checking », accordé à
 // tous). Un fichier qui porte sa propre liste plus large s'ouvre par son
-// chemin complet, quel que soit le dossier (mesuré). Un fichier CRÉÉ dans un
-// dossier privé en hérite ; un fichier déjà là doit donc être lu lui aussi.
+// chemin complet, quel que soit le dossier (mesuré). Et un dossier peut porter
+// une entrée de lecture posée pour un autre, que Nodal laisse : un fichier qui
+// en hérite est lisible par cet autre. Un fichier secret porte donc SA liste
+// (le compte, SYSTEM, Administrateurs, rien d'hérité : la convention d'OpenSSH),
+// posée sur un fichier neuf avant son premier octet (`protectNewSecretFile`),
+// et donnée en place à un fichier déjà là qui ne l'a pas.
 //
 // ÉCRIRE LES DROITS, seulement quand il le faut, et sans jamais défaire ce que
 // quelqu'un a posé sur un dossier : on lit d'abord (propriétaire et listes), on
 // refuse sans rien y changer un dossier ou un fichier d'un autre compte, et un
 // dossier dont une entrée POSÉE SUR LUI (pas héritée) laisse un autre compte
-// faire plus que lire (`entryLets`). Sinon, sous
-// Windows, Nodal pose ses trois entrées sur le dossier puis cesse d'hériter
-// (`folderNeed`), et rend chaque fichier secret à ce qu'il hérite ; sous POSIX,
-// un chmod par chemin. La différence est voulue : un fichier secret est une
-// donnée de Nodal, dans un dossier déjà privé, et `/reset` en retire les
-// entrées posées sur lui ; le dossier est un lieu que la personne a pu choisir
-// ou partager, et Nodal n'y défait rien. Ce qui a changé est rendu, avec ce qu'il y avait ; un
-// refus venu après le début de l'écriture dit ce qui était en train de changer.
+// faire plus que lire (`entryLets`). Sinon, sous Windows, Nodal pose ses trois
+// entrées sur le dossier puis cesse d'hériter (`folderNeed`), et donne à chaque
+// fichier secret sa propre liste (`secretFileCalls`) ; sous POSIX, un chmod par
+// chemin. La différence est voulue : un fichier secret est une donnée de Nodal,
+// et ce qu'on a posé sur lui est défait (`/reset`) ; le dossier est un lieu que
+// la personne a pu choisir ou partager, et Nodal n'y défait rien. Ce qui a
+// changé est rendu, avec ce qu'il y avait ; un refus venu après le début de
+// l'écriture dit ce qui était en train de changer.
 //
 // LE CHEMIN est résolu UNE fois (liens et jonctions), et ce même chemin va au
 // lecteur et à l'écriture : Get-Acl et icacls.exe, sur une jonction, lisent et
@@ -422,13 +426,27 @@ function othersLetIn(entries: readonly string[][], sid: string): string[] {
   return whoOf(othersEntries(entries, sid));
 }
 
-/** What is wrong with the access list of a FILE: no entry allows anyone but the admitted. */
+/** Whether the access list in `sddl` is protected: it inherits nothing from its folder. */
+function isProtected(sddl: string): boolean {
+  return /D:[A-Z]*P/.test(/D:[A-Z]*/.exec(sddl)?.[0] ?? '');
+}
+
+/**
+ * What is wrong with the access list of a secret FILE: it must be its own
+ * (the OpenSSH convention for a private key): protected, nothing inherited,
+ * and no entry that allows anyone but the admitted. A file that inherits from
+ * its folder takes whatever the folder hands down, and a folder may hand down
+ * a read entry someone set on it (`folderNeed` leaves those).
+ */
 function fileDaclFault(sddl: string, sid: string): string | null {
   const entries = daclEntries(sddl);
   if (entries === null) return `it has no access list, so every account may open it (${sddl})`;
   const others = othersLetIn(entries, sid);
   if (others.length > 0) {
     return `its access list lets other accounts in (${others.join(', ')}: ${daclText(sddl)})`;
+  }
+  if (!isProtected(sddl) || entries.some(([, flags]) => isInherited(flags))) {
+    return `it inherits its permissions from its folder instead of carrying its own (${daclText(sddl)})`;
   }
   return null;
 }
@@ -485,6 +503,17 @@ const READ_SCRIPT = [
   'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { "-" } }',
 ].join('; ');
 
+/**
+ * The account running this process, as the reader last read it: a new secret
+ * file is given its list without a second reading first. On `globalThis`, like
+ * `knownPrivate`: it belongs to the process.
+ */
+const account_: { sid?: string } = ((): { sid?: string } => {
+  const slot = Symbol.for('nodal-agents.shared.private-folder-account');
+  const g = globalThis as unknown as Record<symbol, { sid?: string } | undefined>;
+  return (g[slot] ??= {});
+})();
+
 /** Turn the reader's lines into a Reading. */
 function windowsReading(files: readonly string[], lines: readonly string[]): Reading {
   const [account, folder, ...rest] = lines;
@@ -492,6 +521,7 @@ function windowsReading(files: readonly string[], lines: readonly string[]): Rea
   if (sid === undefined || folder === undefined || folder === '-') {
     throw new Error(`the permissions reader answered: ${lines.join(' | ') || 'nothing'}`);
   }
+  account_.sid = sid;
   const seen = new Map<string, Seen>();
   files.forEach((f, i) => {
     const line = rest[i];
@@ -686,12 +716,10 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
     const owner = ownerFault(seen.sddl, sid);
     if (owner !== null) return { refuse: owner, code: 'PRIVATE_FOLDER_NOT_PRIVATE' };
     if (isFolder) return folderNeed(target, seen.sddl, sid);
-    // A secret FILE is Nodal's own data, written by it in a folder already
-    // private: `/reset` sets it back to what it inherits from that folder,
-    // which removes an entry set on it. The folder is a place the person may
-    // have chosen or shared: there, Nodal undoes nothing.
     const access = fileDaclFault(seen.sddl, sid);
-    return access === null ? null : { change: access, icacls: [[target, '/reset']], readers: [] };
+    return access === null
+      ? null
+      : { change: access, icacls: secretFileCalls(target, seen.sddl, sid), readers: [] };
   }
   if (seen.uid !== me) {
     return {
@@ -707,6 +735,43 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
     };
   }
   return null;
+}
+
+/**
+ * The icacls.exe calls that give a secret FILE its own list, IN PLACE, from
+ * its list as read: its three entries set (`/grant:r`, the account, SYSTEM
+ * and Administrators, full control), then nothing inherited (`/inheritance:r`).
+ * Two calls, never one, as for a folder. Neither widens anything at any
+ * moment: the common case (a file of an older version, which inherits from its
+ * folder) only loses what it inherited.
+ *
+ * An entry SET ON THE FILE that lets another account in survives both calls
+ * (measured on CI Windows, #1217): then `/reset` comes first, which replaces
+ * the file's list by what its folder hands down. For that instant the file
+ * inherits from its folder, readers set on the folder included, while it was
+ * already open to another account. A secret file is Nodal's own data: what
+ * someone set on it is undone, unlike what is set on a folder. Get-Acl of a
+ * protected file passed to Set-Acl does it in one step, exactly, without a
+ * privilege, in both language modes (measured): not kept, a second mechanism
+ * (a model file to create, protect and remove) for a case Nodal never creates,
+ * and it takes ownership unasked.
+ *
+ * The content is never rewritten: a copy written and renamed in its place
+ * could lose a version written meanwhile.
+ */
+function secretFileCalls(target: string, sddl: string, sid: string): string[][] {
+  const setForOthers = othersEntries(daclEntries(sddl) ?? [], sid).some(
+    ([, flags]) => !isInherited(flags),
+  );
+  return [...(setForOthers ? [[target, '/reset']] : []), ...ownListCalls(target, sid)];
+}
+
+/** The two calls that give the file `target` the list of a secret file. */
+function ownListCalls(target: string, sid: string): string[][] {
+  return [
+    [target, '/grant:r', `*${sid}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'],
+    [target, '/inheritance:r'],
+  ];
 }
 
 /** How a path's permissions read, for the record of a change. */
@@ -742,8 +807,17 @@ export type PrivacyPlan =
  * `target` is the folder as it was read and as the tools are given it: `dir`
  * resolved once (a junction or a link followed). `dir` names it in what is
  * said and in `change`.
+ *
+ * `folder: 'check'`: the folder is read, never changed (the folder of a config
+ * kept elsewhere is the person's): a change it would need refuses the whole,
+ * as not private. Its secret files are Nodal's, and still receive their list.
  */
-export function planPrivacy(dir: string, reading: Reading, target: string = dir): PrivacyPlan {
+export function planPrivacy(
+  dir: string,
+  reading: Reading,
+  target: string = dir,
+  folder: 'change' | 'check' = 'change',
+): PrivacyPlan {
   const paths: [string, string, Seen, boolean][] = [
     [dir, target, reading.folder, true],
     ...[...reading.files].map(([p, s]): [string, string, Seen, boolean] => [p, p, s, false]),
@@ -758,6 +832,9 @@ export function planPrivacy(dir: string, reading: Reading, target: string = dir)
     if ('refuse' in need) return { refuse: within(dir, path, need.refuse), code: need.code };
     readers.push(...need.readers.map((r) => ({ folder: path, ...r })));
     if (need.change === null) continue;
+    if (isFolder && folder === 'check') {
+      return { refuse: need.change, code: 'PRIVATE_FOLDER_NOT_PRIVATE' };
+    }
     change.push(path);
     why.push(within(dir, path, need.change));
     icacls.push(...need.icacls);
@@ -779,7 +856,7 @@ function faultOf(
  *
  * Windows: the icacls.exe calls of the plan, in their order: for the folder,
  * its three entries set, then inheritance cut when it must be; then each
- * secret file set back to what it inherits from the folder (`/reset`). Each
+ * secret file given its own list (`secretFileCalls`). Each
  * call on the folder is one pass over what it holds; a call cut short leaves
  * the folder's own list as it was (measured on 20,000 files, CI Windows), so a
  * pass cut short is seen as not private, and done again, at the next opening.
@@ -932,14 +1009,18 @@ function resolvedOnce(dir: string): string {
  * entries set on the folder, a disk that keeps no per-user permissions, a
  * tool past its bound).
  */
-export function makeFolderPrivate(dir: string, files: readonly string[] = []): FolderPrivacy {
+export function makeFolderPrivate(
+  dir: string,
+  files: readonly string[] = [],
+  folder: 'change' | 'check' = 'change',
+): FolderPrivacy {
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
-  mkdirSync(key, { recursive: true, mode: 0o700 });
+  if (folder === 'change') mkdirSync(key, { recursive: true, mode: 0o700 });
   if (alreadyPrivate(key, named)) return { changes: [], readers: [] };
   const target = resolvedOnce(key);
   const before = read(target, named, boundFromNow(), key);
-  const plan = planPrivacy(key, before, target);
+  const plan = planPrivacy(key, before, target, folder);
   if ('refuse' in plan) {
     throw new PrivateFolderError(plan.code, dir, `${plan.refuse}; nothing was changed`);
   }
@@ -967,7 +1048,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): F
       'setting',
     );
   }
-  const fault = faultOf(planPrivacy(key, after, target));
+  const fault = faultOf(planPrivacy(key, after, target, folder));
   if (fault !== null) {
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_NOT_PRIVATE',
@@ -983,6 +1064,90 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): F
   });
   rememberPrivate(key, named);
   return { changes, readers: plan.readers };
+}
+
+/**
+ * Give the NEW secret file `path`, just created by this process, its own
+ * list, BEFORE its first byte: the account, SYSTEM and Administrators, full
+ * control, nothing inherited (`ownListCalls`), then read it again
+ * (`privateFileFault`). Windows only: on POSIX the file is created 0600.
+ *
+ * The caller holds the file open with share mode 0 (state-files.ts,
+ * `writeNewFile`): a file created in a folder inherits what the folder hands
+ * down, a read entry someone set on the folder included, and a handle opened
+ * in that instant keeps reading whatever is written later (measured on CI
+ * Windows: the list set afterwards does not take back an open handle). Held
+ * exclusively, the file cannot be opened by anyone else until it is closed,
+ * and icacls.exe sets its list all the same (measured).
+ *
+ * Throws `PrivateFolderError`, phase `setting`, naming the folder: a tool that
+ * failed or ran past its bound, or a list that is not the file's own once read
+ * again. Nothing secret has been written then.
+ *
+ * Cost (measured, CI Windows, ordinary account): the two calls, 32 ms; the
+ * reading again, one PowerShell, about 0.2 s warm, up to 0.8 s cold.
+ */
+export function protectNewSecretFile(path: string): void {
+  if (!HOST_IS_WINDOWS) return;
+  const folder = win32.dirname(path);
+  const deadline = boundFromNow();
+  try {
+    const sid = account_.sid ?? accountSid(folder, deadline);
+    const icacls = systemToolPath('icacls.exe');
+    for (const args of ownListCalls(path, sid)) {
+      runTool(
+        folder,
+        icacls,
+        args,
+        process.env,
+        'setting the permissions of a new secret file',
+        deadline,
+      );
+    }
+    const after = read(folder, [path], deadline);
+    const seen = after.files.get(path);
+    const fault =
+      seen === undefined
+        ? 'it was not there when read again'
+        : 'sddl' in seen
+          ? privateFileFault(seen.sddl, String(after.me))
+          : null;
+    if (fault !== null) {
+      throw new PrivateFolderError(
+        'PRIVATE_FOLDER_NOT_PRIVATE',
+        folder,
+        `${path}: ${fault}, read again after Nodal set its permissions`,
+        'setting',
+      );
+    }
+  } catch (err) {
+    if (err instanceof PrivateFolderError && err.phase !== 'setting') {
+      throw new PrivateFolderError(err.code, err.folder, err.reason, 'setting');
+    }
+    throw err;
+  }
+}
+
+/** The account running this process, read by whoami.exe. */
+function accountSid(folder: string, deadline: number): string {
+  const out = runTool(
+    folder,
+    systemToolPath('whoami.exe'),
+    ['/user', '/fo', 'csv', '/nh'],
+    process.env,
+    'reading the account',
+    deadline,
+  );
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(out.trim())?.[1];
+  if (sid === undefined) {
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_TOOL_FAILED',
+      folder,
+      `whoami.exe answered: ${out.trim() || 'nothing'}`,
+    );
+  }
+  account_.sid = sid;
+  return sid;
 }
 
 /**
