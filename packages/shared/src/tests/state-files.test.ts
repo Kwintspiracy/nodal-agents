@@ -854,6 +854,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
   const OPEN = `D:AI(A;OICI;FR;;;BU)(A;OICIID;FA;;;${ME})`;
   const NOT_PRIVATE = 'PRIVATE_FOLDER_NOT_PRIVATE';
   const EXPLICIT = 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
+  const OTHER_OWNER = 'PRIVATE_FOLDER_OTHER_OWNER';
   /** The two icacls.exe calls Nodal may run on a folder, in their order. */
   const SET = (dir: string): string[] => [
     dir,
@@ -869,16 +870,16 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     files: new Map(files.map(([p, s]) => [p, { sddl: s }])),
   });
 
-  it('another owner refuses the whole before anything is written, the open list included', () => {
+  it('another owner refuses the whole before anything is written, the open list included, with its own code', () => {
     expect(planPrivacy('/n', folder(`O:${OTHER}${OPEN}`))).toEqual({
       refuse: `its owner is ${OTHER}, another account, which could change who may open it`,
-      code: NOT_PRIVATE,
+      code: OTHER_OWNER,
     });
     expect(
       planPrivacy('/n', { me: 1000, folder: { uid: 1001, mode: 0o755 }, files: new Map() }),
     ).toEqual({
       refuse: 'it belongs to user 1001, not to the user running Nodal (1000)',
-      code: NOT_PRIVATE,
+      code: OTHER_OWNER,
     });
     // A secret file of another account refuses its folder too.
     expect(
@@ -889,7 +890,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
       }),
     ).toEqual({
       refuse: '/n/secrets.key: it belongs to user 0, not to the user running Nodal (1000)',
-      code: NOT_PRIVATE,
+      code: OTHER_OWNER,
     });
   });
 
@@ -1023,7 +1024,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     [
       'the root of a data drive (read): its owner refuses it first',
       'O:NSG:NSD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
-      { code: NOT_PRIVATE, says: 'its owner is NS, another account' },
+      { code: OTHER_OWNER, says: 'its owner is NS, another account' },
     ],
     [
       'the same root owned by Administrators (CONSTRUCTED from the one read): Users may create in it, refused',
@@ -1036,7 +1037,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     [
       'the root of the system drive (read): its owner refuses it',
       'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:AI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176)',
-      { code: NOT_PRIVATE, says: 'its owner is S-1-5-80-956008885-' },
+      { code: OTHER_OWNER, says: 'its owner is S-1-5-80-956008885-' },
     ],
     [
       'no access list at all: refused, as a disk that keeps no per-user permissions',
@@ -1076,7 +1077,8 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     [file, '/grant:r', `*${ME}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'],
     [file, '/inheritance:r'],
   ];
-  const RESET = (file: string): string[] => [file, '/reset'];
+  /** The call that removes what an entry set on the file grants `who` (a SID). */
+  const REMOVE = (file: string, who: string): string[] => [file, '/remove:g', `*${who}`];
 
   it('Windows: the folder, then its secret files, in that order; each file given its own list, in place', () => {
     const config = `${D}\\config.json`;
@@ -1093,7 +1095,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
       why: expect.stringContaining(
         `; ${config}: it inherits its permissions from its folder instead of carrying its own (D:AI(A;ID;FA;;;${ME})); ${key}: its access list lets other accounts in (BU`,
       ),
-      icacls: [SET(D), CUT(D), ...OWN(config), RESET(key), ...OWN(key)],
+      icacls: [SET(D), CUT(D), ...OWN(config), ...OWN(key), REMOVE(key, 'S-1-5-32-545')],
       readers: [],
     });
   });
@@ -1114,14 +1116,14 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
       OWN('C:\\n\\f'),
     ],
     [
-      'an entry set on the file for another account (measured: the two calls leave it): /reset first',
+      'an entry set on the file for another account (measured: the two calls leave it): the two calls, then that entry removed',
       `O:${ME}D:AI(A;;FR;;;${GROUP})(A;ID;0x1200a9;;;${GROUP})(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`,
-      [RESET('C:\\n\\f'), ...OWN('C:\\n\\f')],
+      [...OWN('C:\\n\\f'), REMOVE('C:\\n\\f', GROUP)],
     ],
     [
-      'its own list, plus an entry set for another account: /reset first',
+      'its own list, plus an entry set for another account, named by an alias: the two calls, then that entry removed by its SID',
       `O:${ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${ME})(A;;FR;;;BU)`,
-      [RESET('C:\\n\\f'), ...OWN('C:\\n\\f')],
+      [...OWN('C:\\n\\f'), REMOVE('C:\\n\\f', 'S-1-5-32-545')],
     ],
     [
       'owned by Administrators, inheriting: the two calls, the owner left',
@@ -1144,6 +1146,62 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     });
   }
 
+  // A repair of a secret file never opens it wider than it was, at any moment:
+  // each call it makes only sets the three admitted entries, stops what is
+  // inherited, or removes what an entry set on the file grants. A call that
+  // would let the folder's entries in again (`/reset`, `/inheritance:e`) is
+  // never one of them, whatever the file carries; so a repair cut after any
+  // call leaves the file at most as open as it was.
+  it('Windows, a secret file: every call of its repair only narrows it, whoever its entries name', () => {
+    const lists = [
+      `O:${ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${ME})(A;;0x40000;;;${GROUP})`,
+      `O:${ME}D:PAI(A;;FA;;;${ME})(A;;FW;;;${OTHER})(A;;FR;;;WD)(A;;0x100;;;AU)`,
+      `O:${ME}D:AI(A;;FW;;;${GROUP})(A;ID;0x1200a9;;;${GROUP})(A;ID;FA;;;${ME})`,
+      `O:${ME}D:AI(A;ID;0x1200a9;;;BU)(A;ID;FA;;;${ME})`,
+      `O:${ME}D:AI(A;;FA;;;IU)(A;CI;FA;;;${OTHER})(A;ID;FA;;;${ME})`,
+    ];
+    for (const sddl of lists) {
+      const plan = planPrivacy(
+        D,
+        folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;0x1200a9;;;${GROUP})`, [['C:\\n\\f', sddl]]),
+      );
+      expect(plan, sddl).toMatchObject({ change: ['C:\\n\\f'] });
+      const calls = (plan as { icacls: readonly (readonly string[])[] }).icacls;
+      expect(calls.slice(0, 2), sddl).toEqual(OWN('C:\\n\\f'));
+      for (const call of calls.slice(2)) {
+        expect(call, sddl).toEqual([
+          'C:\\n\\f',
+          '/remove:g',
+          expect.stringMatching(/^\*S-1-\d+(-\d+)+$/),
+        ]);
+      }
+      // Every principal an entry set on the file lets in is removed, by its SID.
+      const removed = calls.slice(2).map((c) => c[2]);
+      expect(removed, sddl).toEqual([...new Set(removed)]);
+    }
+    expect(
+      (
+        planPrivacy(D, folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})`, [['C:\\n\\f', lists[1]!]])) as {
+          icacls: readonly (readonly string[])[];
+        }
+      ).icacls.slice(2),
+    ).toEqual([
+      REMOVE('C:\\n\\f', OTHER),
+      REMOVE('C:\\n\\f', 'S-1-1-0'),
+      REMOVE('C:\\n\\f', 'S-1-5-11'),
+    ]);
+  });
+
+  it('Windows, a secret file: an entry set on it for an alias Nodal cannot turn into a SID refuses, naming it, nothing written', () => {
+    const sddl = `O:${ME}D:PAI(A;;FA;;;${ME})(A;;FW;;;DU)`;
+    expect(planPrivacy(D, folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})`, [['C:\\n\\f', sddl]]))).toEqual(
+      {
+        refuse: `C:\\n\\f: an entry set on the file lets DU in, an alias of SDDL that Nodal cannot turn into the SID icacls.exe needs to remove it (D:PAI(A;;FA;;;${ME})(A;;FW;;;DU))`,
+        code: EXPLICIT,
+      },
+    );
+  });
+
   it('Windows: a secret file of another owner refuses its folder, nothing written', () => {
     expect(
       planPrivacy(
@@ -1154,7 +1212,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
       ),
     ).toEqual({
       refuse: `C:\\n\\f: its owner is ${OTHER}, another account, which could change who may open it`,
-      code: NOT_PRIVATE,
+      code: OTHER_OWNER,
     });
   });
 

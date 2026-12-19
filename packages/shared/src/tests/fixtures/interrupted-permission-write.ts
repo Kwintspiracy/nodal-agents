@@ -6,8 +6,9 @@
 //
 // Windows: the readings (before and after) are the real PowerShell. The write
 // is icacls.exe: the folder's calls (`/grant:r`, then `/inheritance:r`, run on
-// the folder as resolved), then each secret file's (`/reset` when an entry set
-// on it lets another in, then `/grant:r` and `/inheritance:r`). The folder's
+// the folder as resolved), then each secret file's (`/grant:r` and
+// `/inheritance:r`, then `/remove:g` for each account an entry set on it lets
+// in). The folder's
 // calls are the real tool, but:
 //   - `fail`: the first call on a file of the folder is not run, and stops as
 //     a failed tool stops (an error with its stderr): the folder really is set
@@ -63,7 +64,7 @@ export function interruptPermissionWrite(
       isIcacls && (args[1] === '/grant:r' || args[1] === '/inheritance:r') && isTheFolder(target);
     const setsAFile =
       isIcacls &&
-      ['/reset', '/grant:r', '/inheritance:r'].includes(args[1] ?? '') &&
+      ['/grant:r', '/inheritance:r', '/remove:g'].includes(args[1] ?? '') &&
       !isTheFolder(target) &&
       isTheFolder(dirname(target));
     if (setsFolder) {

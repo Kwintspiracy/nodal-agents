@@ -22,9 +22,13 @@ import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
   PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_OWNER_ADVICE,
+  PrivateFolderError,
   makeFolderPrivate,
+  planPrivacy,
   privateFileFault,
   privateFolderFault,
+  type Reading,
 } from '../private-folder';
 import { PRIVATE_FOLDER_ENTRIES_ADVICE, secretStateFiles } from '../state-files';
 import {
@@ -1277,6 +1281,67 @@ describe('a change of permissions that does not finish says what it was changing
       expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
     },
   );
+});
+
+// A folder or a secret file that belongs to another account: its owner follows
+// it when it is copied, restored or moved, so the disk advice (move the folder)
+// would repair nothing. The refusal has its own code and its own remedy, from
+// the plan to the message, for a folder and for a file, on Windows and POSIX.
+describe('a path of another owner is refused with its own remedy, not the disk advice @cap:installer-et-demarrer/moteur', () => {
+  const ME = 'S-1-5-21-1-2-3-1001';
+  const OTHER = 'S-1-5-21-1-2-3-1002';
+  const PRIVATE = `D:PAI(A;OICI;FA;;;${ME})`;
+  const cases: [string, string, Reading][] = [
+    [
+      'Windows, a secret file',
+      `C:\\n\\secrets.key: its owner is ${OTHER}`,
+      {
+        me: ME,
+        folder: { sddl: `O:${ME}${PRIVATE}` },
+        files: new Map([['C:\\n\\secrets.key', { sddl: `O:${OTHER}D:PAI(A;;FA;;;${ME})` }]]),
+      },
+    ],
+    [
+      'Windows, the folder',
+      `its owner is ${OTHER}`,
+      { me: ME, folder: { sddl: `O:${OTHER}${PRIVATE}` }, files: new Map() },
+    ],
+    [
+      'POSIX, a secret file',
+      'C:\\n\\secrets.key: it belongs to user 0',
+      {
+        me: 1000,
+        folder: { uid: 1000, mode: 0o700 },
+        files: new Map([['C:\\n\\secrets.key', { uid: 0, mode: 0o600 }]]),
+      },
+    ],
+    [
+      'POSIX, the folder',
+      'it belongs to user 1001',
+      { me: 1000, folder: { uid: 1001, mode: 0o700 }, files: new Map() },
+    ],
+  ];
+  for (const [name, says, reading] of cases) {
+    it(`${name}: PRIVATE_FOLDER_OTHER_OWNER, the path and its owner named, the owner's remedy, no disk advice`, () => {
+      const plan = planPrivacy('C:\\n', reading);
+      expect(plan).toEqual({
+        refuse: expect.stringContaining(says),
+        code: 'PRIVATE_FOLDER_OTHER_OWNER',
+      });
+      const { refuse, code } = plan as { refuse: string; code: 'PRIVATE_FOLDER_OTHER_OWNER' };
+      const err = new NodalHomeNotPrivateError(new PrivateFolderError(code, 'C:\\n', refuse));
+      expect(err.code).toBe('PRIVATE_FOLDER_OTHER_OWNER');
+      expect(err.message).toContain(
+        `The folder C:\\n is not private to the account running Nodal: ${refuse}.`,
+      );
+      expect(err.message).toContain(
+        'Nodal did not start: a path it keeps private belongs to another account.',
+      );
+      expect(err.message).toContain(PRIVATE_FOLDER_OWNER_ADVICE);
+      expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
+      expect(err.message).not.toContain('NODALAI_HOME');
+    });
+  }
 });
 
 function currentSid(): string {

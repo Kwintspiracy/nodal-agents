@@ -22,6 +22,9 @@
 //   reader: `before-read` (it read them: the premise holds)
 //   writer: `ready` (Nodal opened the folder), then writes the config again
 //           and again, then `done`
+//   writer: `cut-steps` (how many calls the repair of a key makes), then
+//           `cut-0` before the first call and `cut-N` after the N-th
+//   reader: `cut-N-read` (it tried the key at that step)
 //   either: `writer-failed` / `reader-failed`, with the reason, stops the other.
 
 import { describe, expect, it } from 'vitest';
@@ -37,6 +40,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodalHomeNotPrivateError, openNodalHome } from '../nodal-instances';
+import { planPrivacy, type Reading } from '../private-folder';
 import { lastGoodCopyPath, replaceStateFile, type StateFileSpec } from '../state-files';
 
 const SHARED = process.env['NODAL_SECOND_ACCOUNT_DIR'];
@@ -124,8 +128,8 @@ describe.runIf(RUNS_HERE)(
         writeFileSync(config, JSON.stringify({ n: 0, s: 'OLD-CONFIG' }));
         writeFileSync(key, 'OLD-KEY');
         // Beyond that installation: an entry set on the key itself for the
-        // group, which the two calls leave in place (measured), so /reset
-        // must come first.
+        // group, which the two calls leave in place (measured): a third call
+        // removes it.
         icacls(key, '/grant', `*${GROUP}:R`);
         const folderBefore = sddlOf(home);
         signal('before');
@@ -159,6 +163,54 @@ describe.runIf(RUNS_HERE)(
           expect(sddl, f).not.toContain(GROUP);
         }
         signal('done');
+      } catch (err) {
+        signal('writer-failed', err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    }, 600_000);
+
+    // A repair cut after any of its calls (a tool that fails, or runs past its
+    // bound) must leave a secret file at most as open as it was. The folder
+    // hands the group a read entry; the key carries its own list plus an entry
+    // set on it for the group that grants writing, not reading: the group
+    // cannot read it. The calls of Nodal's plan for it are run one at a time,
+    // as Nodal runs them (in order, the real icacls.exe), and the reader tries
+    // the key before the first, after each, and so after the whole repair.
+    it('a secret file repaired call by call: before, between and after its calls, the group never reads it', async () => {
+      try {
+        const home = join(SHARED!, 'home-cut');
+        mkdirSync(home);
+        const me = accountSid();
+        icacls(home, '/grant:r', `*${me}:(OI)(CI)F`);
+        icacls(home, '/inheritance:r');
+        icacls(home, '/grant', `*${GROUP}:(OI)(CI)RX`);
+        writeFileSync(join(home, 'notes.txt'), 'ORDINARY');
+        const key = join(home, 'secrets.key');
+        writeFileSync(key, 'CUT-KEY');
+        icacls(key, '/grant:r', `*${me}:F`);
+        icacls(key, '/inheritance:r');
+        icacls(key, '/grant', `*${GROUP}:W`);
+        const reading: Reading = {
+          me,
+          folder: { sddl: sddlOf(home) },
+          files: new Map([[key, { sddl: sddlOf(key) }]]),
+        };
+        const plan = planPrivacy(home, reading);
+        if ('refuse' in plan) throw new Error(`Nodal's plan refused the key: ${plan.refuse}`);
+        expect(plan.change).toEqual([key]);
+        expect(plan.icacls.length).toBeGreaterThan(1);
+        signal('cut-steps', String(plan.icacls.length));
+        signal('cut-0');
+        await readerSaid('cut-0-read', 600);
+        for (const [i, call] of plan.icacls.entries()) {
+          icacls(...call);
+          signal(`cut-${i + 1}`);
+          await readerSaid(`cut-${i + 1}-read`, 120);
+        }
+        const sddl = sddlOf(key);
+        expect(sddl).toMatch(/D:PAI?\(/);
+        expect(sddl).not.toContain(GROUP);
+        expect(readFileSync(key, 'utf-8')).toBe('CUT-KEY');
       } catch (err) {
         signal('writer-failed', err instanceof Error ? err.message : String(err));
         throw err;

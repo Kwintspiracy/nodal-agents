@@ -63,6 +63,7 @@ vi.mock('../lib/already-running.ts', async (importOriginal) => {
 const privacy = vi.hoisted(() => ({
   refusal:
     'its owner is S-1-5-21-1-2-3-1002, another account, which could change who may open it; nothing was changed',
+  code: 'PRIVATE_FOLDER_OTHER_OWNER' as const,
 }));
 vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
   const { privateFolderAnswering } = await import('@nodal-agents/test-kit/private-folder-fake');
@@ -118,11 +119,13 @@ async function refusal(): Promise<Error & { code?: string }> {
 
 function expectTheRefusal(err: Error & { code?: string }): void {
   expect(err.message).not.toBe(STARTED);
-  expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+  expect(err.code).toBe('PRIVATE_FOLDER_OTHER_OWNER');
   expect(err.message).toContain(`The folder ${paths.home} is not private`);
   expect(err.message).toContain('its owner is S-1-5-21-1-2-3-1002');
   expect(err.message).toContain('Nodal did not start');
-  expect(err.message).toContain('NODALAI_HOME');
+  // Its owner follows the folder: the way out is the owner, never a move.
+  expect(err.message).toContain('Make the account running Nodal the owner of the path named above');
+  expect(err.message).not.toContain('NODALAI_HOME');
 }
 
 describe('up refuses a Nodal folder that cannot be private, before starting or writing anything @cap:installer-et-demarrer/moteur', () => {
