@@ -747,17 +747,23 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
 /**
  * Hold `file` open from another process, the way an antivirus or an indexer
  * does: `Read` lets others read it but not replace it; `None` lets nobody in.
+ * `releasedAt` reads when the holder really let go (Unix ms, from the holder
+ * itself, written after `Close`), or null when it has not yet.
  */
 function holdLocked(
   file: string,
   ms: number,
   share: 'Read' | 'None',
-): Promise<{ released: Promise<void>; marker: string }> {
+): Promise<{ released: Promise<void>; marker: string; releasedAt: () => number | null }> {
   const marker = join(root, `locked-${Date.now()}`);
+  const releasedFile = `${marker}-released`;
   const script =
     `$f = [System.IO.File]::Open('${file.replace(/'/g, "''")}', 'Open', 'Read', '${share}');` +
     `[System.IO.File]::WriteAllText('${marker.replace(/'/g, "''")}', 'x');` +
-    `Start-Sleep -Milliseconds ${ms}; $f.Close()`;
+    `Start-Sleep -Milliseconds ${ms}; $f.Close();` +
+    `[System.IO.File]::WriteAllText('${releasedFile.replace(/'/g, "''")}', [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())`;
+  const releasedAt = (): number | null =>
+    existsSync(releasedFile) ? Number(readFileSync(releasedFile, 'utf-8')) : null;
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     stdio: 'ignore',
     windowsHide: true,
@@ -766,12 +772,50 @@ function holdLocked(
   return new Promise((resolve, reject) => {
     const started = Date.now();
     const poll = (): void => {
-      if (existsSync(marker)) return resolve({ released, marker });
+      if (existsSync(marker)) return resolve({ released, marker, releasedAt });
       if (Date.now() - started > 20_000) return reject(new Error('the lock was never taken'));
       setTimeout(poll, 25);
     };
     poll();
   });
+}
+
+/**
+ * Run `act` while another process holds `file` for 600 ms, and give what it
+ * returned. What the tests below prove needs the holder to let go within the
+ * retry budget, counted from the start of `act`: a holder the machine did not
+ * run in time (a loaded runner) leaves that case unplayed, and it is played
+ * again, at most three times; a failure while the holder did let go in time
+ * is the failure, thrown with both times.
+ */
+async function onceLetGo<T>(file: string, share: 'Read' | 'None', act: () => T): Promise<T> {
+  const late: string[] = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const lock = await holdLocked(file, 600, share);
+    const start = Date.now();
+    let failure: unknown = null;
+    let result: T | undefined;
+    try {
+      result = act();
+    } catch (err) {
+      failure = err;
+    }
+    await lock.released;
+    const letGo = lock.releasedAt();
+    if (letGo === null) throw new Error('the holder ended without saying when it let go');
+    if (letGo - start < RENAME_RETRY_MS) {
+      if (failure !== null) {
+        throw new Error(
+          `failed though the holder let go ${letGo - start} ms after the start, within the ${RENAME_RETRY_MS} ms budget: ${String(failure)}`,
+        );
+      }
+      return result as T;
+    }
+    late.push(`${letGo - start} ms`);
+  }
+  throw new Error(
+    `the holder never let go within the ${RENAME_RETRY_MS} ms budget in 3 tries (${late.join(', ')}): the case was not played`,
+  );
 }
 
 describe.skipIf(process.platform !== 'win32')(
@@ -784,11 +828,9 @@ describe.skipIf(process.platform !== 'win32')(
     it('is replaced once the other process lets go (bounded retry)', async () => {
       const file = join(dir, 'state.json');
       replaceStateFile(file, '{"n":1}', NO_COPY);
-      const lock = await holdLocked(file, 600, 'Read');
-      replaceStateFile(file, '{"n":2}', NO_COPY);
+      await onceLetGo(file, 'Read', () => replaceStateFile(file, '{"n":2}', NO_COPY));
       expect(readFileSync(file, 'utf-8')).toBe('{"n":2}');
-      await lock.released;
-    }, 30_000);
+    }, 60_000);
 
     it('past the retry budget, fails loud and leaves the old file and no temporary', async () => {
       const file = join(dir, 'state.json');
@@ -804,9 +846,7 @@ describe.skipIf(process.platform !== 'win32')(
     it('is read once a process that let nobody in lets go', async () => {
       const file = join(dir, 'state.json');
       replaceStateFile(file, '{"n":1}', NO_COPY);
-      const lock = await holdLocked(file, 600, 'None');
-      expect(readStateFile(file, NO_COPY)).toEqual({ n: 1 });
-      await lock.released;
-    }, 30_000);
+      expect(await onceLetGo(file, 'None', () => readStateFile(file, NO_COPY))).toEqual({ n: 1 });
+    }, 60_000);
   },
 );
