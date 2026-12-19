@@ -46,29 +46,42 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** One start under the machine's cluster lock, registered while it may live; a started cluster is stopped. */
-async function startOnce(): Promise<void> {
+/**
+ * One start under the machine's cluster lock, registered while it may live; a
+ * started cluster is stopped. Returns how long `startEmbeddedPostgres` itself
+ * took to answer, the wait for the lock left out: a loaded machine makes that
+ * wait long, and it says nothing of the start.
+ */
+async function startOnce(): Promise<{ startMs: number }> {
   const entry: TestClusterEntry = registerTestCluster({ dataDir, port, pgCtl });
   try {
-    await withPostgresClusterStart('cli/postgres-start-refused', async () => {
-      const handle = await startEmbeddedPostgres(dataDir, port, PASSWORD, logDir);
+    return await withPostgresClusterStart('cli/postgres-start-refused', async () => {
+      const began = Date.now();
+      let handle: Awaited<ReturnType<typeof startEmbeddedPostgres>>;
+      try {
+        handle = await startEmbeddedPostgres(dataDir, port, PASSWORD, logDir);
+      } catch (err) {
+        throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+          startMs: Date.now() - began,
+        });
+      }
+      const startMs = Date.now() - began;
       expect((await handle.stop()).state).toBe('stopped');
+      return { startMs };
     });
   } finally {
     unregisterTestCluster(entry);
   }
 }
 
-/** A start Postgres refuses: its error, and how long it took to come. */
+/** A start Postgres refuses: its error, and how long `startEmbeddedPostgres` took to give it. */
 async function refusedStart(): Promise<{ message: string; tookMs: number }> {
-  const began = Date.now();
   try {
     await startOnce();
   } catch (err) {
-    return {
-      message: err instanceof Error ? err.message : String(err),
-      tookMs: Date.now() - began,
-    };
+    const tookMs = (err as { startMs?: unknown }).startMs;
+    if (typeof tookMs !== 'number') throw err;
+    return { message: err instanceof Error ? err.message : String(err), tookMs };
   }
   throw new Error('the start succeeded, with a postgresql.conf Postgres should refuse');
 }
