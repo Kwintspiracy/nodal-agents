@@ -526,7 +526,7 @@ describe('scanForEmbeddedDbClientNames (#1258: the embedded database client is n
       'type.ts': `interface Source { ${client}(database: string, host: string): unknown }\n`,
       // Not caught: a name assembled at run time.
       'assembled.ts': "const c = pg['getPg' + 'Client']('postgres');\n",
-      'other.ts': 'const c = installDbClient(pg, name);\n',
+      'other.ts': 'const c = installSession(port, password, name);\n',
     };
     for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
   });

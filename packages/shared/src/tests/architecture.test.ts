@@ -154,24 +154,15 @@ describe('architecture invariants', () => {
     expect(stale).toEqual([]);
   });
 
-  it('names the embedded database client in ONE function per program — nowhere else in apps/, packages/ or scripts/, tests included', () => {
-    // The package's default host is `localhost`; every client of the
-    // install's database is opened on the address it is served on, by one
-    // function (`installDbClient`, and test-kit's `clusterClient`). Any other
-    // mention of the names is refused, whatever the syntax around it. The
-    // lines below are the only ones allowed, each with its reason; matched by
-    // file and exact text.
+  it('names the embedded database client in ONE function — nowhere else in apps/, packages/ or scripts/, tests included', () => {
+    // The package's default host is `localhost`; a client of a cluster is
+    // opened on the address it is served on, by one function (test-kit's
+    // `clusterClient`). The CLI opens none since #1297: its sessions come from
+    // packages/db (`openAdminSession`), which takes no host. Any other mention
+    // of the names is refused, whatever the syntax around it. The lines below
+    // are the only ones allowed, each with its reason; matched by file and
+    // exact text.
     const ALLOWED: readonly { file: string; line: string; why: string }[] = [
-      {
-        file: 'apps/cli/src/lib/postgres.ts',
-        line: 'getPgClient(database: string, host: string): C;',
-        why: 'the type installDbClient takes the package object as: the host is required',
-      },
-      {
-        file: 'apps/cli/src/lib/postgres.ts',
-        line: 'return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.served);',
-        why: 'installDbClient itself',
-      },
       {
         file: 'packages/test-kit/src/real-postgres.ts',
         line: 'getPgClient(database: string, host: string): PgClientLike;',

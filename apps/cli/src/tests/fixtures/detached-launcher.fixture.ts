@@ -12,7 +12,9 @@
 //     cluster created and started by the embedded-postgres package itself (a
 //     CHILD of this process), then the database `nodalai` created on it
 //     (`CREATE DATABASE`, main's `startEmbeddedPostgres`: initdb makes only
-//     `postgres` and the templates); then it waits forever. Not imitated: the
+//     `postgres` and the templates; created here through the CLI's session,
+//     since what matters is the database, not the client); then it waits
+//     forever. Not imitated: the
 //     role's password check and pgvector, which change nothing of how the
 //     cluster runs or stops.
 // The test runs it as a child process and looks at what is left of the cluster.
@@ -20,7 +22,7 @@
 //   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <mode>
 
 import { importEmbeddedPostgres } from '../../lib/embedded-postgres-module.ts';
-import { installDbClient, readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
+import { installSession, readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
 
 // The same in the test file: importing this script would run it.
 const FIXTURE_PASSWORD = 'detached-launcher-password-0123456789';
@@ -56,7 +58,7 @@ if (mode === 'package') {
   });
   await pg.initialise();
   await pg.start();
-  const admin = installDbClient(pg, 'postgres');
+  const admin = installSession(Number(port), FIXTURE_PASSWORD, 'postgres');
   await admin.connect();
   try {
     await admin.query('CREATE DATABASE nodalai');

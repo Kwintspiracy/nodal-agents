@@ -1,5 +1,6 @@
 // createClient — factory for a Drizzle + postgres connection pool
-// This is the ONLY file in the monorepo that imports 'postgres'
+// One of the three files that import 'postgres', all in packages/db: this pool,
+// migrate.ts, and admin-session.ts (the CLI's checks of its embedded cluster)
 
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';

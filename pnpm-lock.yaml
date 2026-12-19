@@ -108,6 +108,9 @@ importers:
       ora:
         specifier: ^9.4.0
         version: 9.4.0
+      pg:
+        specifier: ^8.20.0
+        version: 8.20.0
       prompts:
         specifier: ^2.4.2
         version: 2.4.2
@@ -903,6 +906,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.2
         version: 0.45.2(@electric-sql/pglite@0.2.17)(@opentelemetry/api@1.9.0)(gel@2.2.0)(kysely@0.28.16)(pg@8.20.0)(postgres@3.4.9)
+      pg:
+        specifier: ^8.20.0
+        version: 8.20.0
       postgres:
         specifier: ^3.4.5
         version: 3.4.9

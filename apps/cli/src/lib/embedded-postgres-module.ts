@@ -24,6 +24,17 @@
 // `TypeError: done is not a function` (seen in pack-smoke, run 37433850617).
 // The signal hooks, which carry a real code, stay as they are.
 //
+// Since #1297 the product no longer evaluates the package's module: `pg_ctl`
+// starts and stops the cluster, the CLI's sessions come from packages/db
+// (`openAdminSession`), and only `binary.js` is loaded, to find the programs
+// (`importEmbeddedPostgresBinaries`). The module's signal hooks (SIGINT,
+// SIGTERM, SIGHUP, SIGBREAK: run its shutdown, then exit 128+n) cut `up`'s
+// own shutdown before the database was stopped. `importEmbeddedPostgres` and
+// `keepExitCode` therefore serve the TESTS only: test-kit's real-cluster
+// harness and the fixture that imitates a version before #1263. A product
+// path that calls `importEmbeddedPostgres` brings those hooks back
+// (apps/cli/src/tests/up-stop-signals.pg.test.ts).
+//
 // This file is the only one that names the package. Everything that loads it
 // — the package itself, its `binary.js`, the test harness in
 // packages/test-kit — goes through the functions below, and

@@ -14,15 +14,12 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';
 import { processNotGone } from '@nodal-agents/shared/process-state';
 import { renameWithRetry } from '@nodal-agents/shared/rename-with-retry';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
-import {
-  importEmbeddedPostgres,
-  importEmbeddedPostgresBinaries,
-} from './embedded-postgres-module.ts';
+import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
+import { openAdminSession, type AdminSession } from '@nodal-agents/db/admin-session';
 import {
   clusterBinaries,
   initCluster,
@@ -892,25 +889,24 @@ export const PG_USER = 'nodalai';
 export const PG_DATABASE = 'nodalai';
 
 /**
- * The embedded-postgres package's object, as far as a client of the database
- * goes: only `installDbClient` opens one.
+ * A session on the install's database, as the install's role with
+ * `password`. It connects to the address the database is served on, the same
+ * as `buildPgUrl`, and cannot be given another (`openAdminSession`). Not the
+ * embedded-postgres package's client: loading that package's module would
+ * install its signal hooks in the process (#1297).
  */
-export interface EmbeddedDbClientSource<C> {
-  getPgClient(database: string, host: string): C;
+export function installSession(port: number, password: string, database: string): AdminSession {
+  return openAdminSession({
+    port,
+    user: PG_USER,
+    password,
+    database,
+  });
 }
 
-/**
- * A client of the install's database, on the address the database is served
- * on (INSTALL_PORT_ADDRESSES), the same as `buildPgUrl`. Never the
- * embedded-postgres package's default host, `localhost`, which can resolve to
- * `::1` first, an address Nodal does not hold for the database. Every client
- * the CLI opens on its database goes through here (the package's database
- * creation helper is not used: it would connect to `localhost`); test-kit's
- * `scanForEmbeddedDbClientNames` refuses the package's client method named
- * anywhere else.
- */
-export function installDbClient<C>(pg: EmbeddedDbClientSource<C>, database: string): C {
-  return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.served);
+/** A Postgres identifier, quoted. */
+function quoteIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
 }
 
 /**
@@ -1292,40 +1288,23 @@ export async function startEmbeddedPostgres(
     throw failed;
   }
 
-  // The package object, never started: the clients of the database are opened
-  // through it (only packages/db may import a driver, dep-cruiser
-  // `only-db-imports-pg`), on the served address (`installDbClient`).
-  const EmbeddedPostgres = await importEmbeddedPostgres();
-  const clientsAs = (pw: string): EmbeddedDbClientSource<RoleSession & PgAdminClient> =>
-    new EmbeddedPostgres({
-      databaseDir: dataDir,
-      user: PG_USER,
-      password: pw,
-      port,
-      persistent: true,
-      onLog: () => {},
-      onError: () => {},
-    }) as unknown as EmbeddedDbClientSource<RoleSession & PgAdminClient>;
-
   // The role answers to `password`, or the start stops here — before the
   // database is created, before pgvector, before any caller gets a URL.
   let passwordReplaced: boolean;
   try {
     passwordReplaced =
-      (await ensureRolePassword((pw) => installDbClient(clientsAs(pw), 'postgres'), password)) ===
+      (await ensureRolePassword((pw) => installSession(port, pw, 'postgres'), password)) ===
       'replaced';
   } catch (err) {
     // Intention: the cluster this start began.
     throw withDatabaseState(err, await stopCluster(dataDir, CLUSTER_STOP_BUDGET_MS, {}, identity));
   }
 
-  const clients = clientsAs(password);
-  // Create the database if it doesn't exist. Not the package's own helper: it
-  // connects to `localhost` (installDbClient).
-  const admin = installDbClient(clients, 'postgres');
+  // Create the database if it doesn't exist.
+  const admin = installSession(port, password, 'postgres');
   try {
     await admin.connect();
-    await admin.query(`CREATE DATABASE ${admin.escapeIdentifier(PG_DATABASE)}`);
+    await admin.query(`CREATE DATABASE ${quoteIdentifier(PG_DATABASE)}`);
   } catch {
     // Database already exists — ignore
   } finally {
@@ -1336,11 +1315,10 @@ export async function startEmbeddedPostgres(
 
   // Try to enable pgvector; if unavailable, warn and continue
   let vectorAvailable = false;
+  const client = installSession(port, password, PG_DATABASE);
   try {
-    const client = installDbClient(clients, PG_DATABASE);
     await client.connect();
     await client.query('CREATE EXTENSION IF NOT EXISTS vector');
-    await client.end();
     vectorAvailable = true;
   } catch {
     process.stderr.write(
@@ -1348,6 +1326,8 @@ export async function startEmbeddedPostgres(
         '  To enable: install pgvector (Mac: brew install pgvector; Win: see README).\n' +
         '  Continuing in keyword-only memory mode (vector columns rewritten to text).\x1b[0m\n',
     );
+  } finally {
+    await client.end().catch(() => {});
   }
 
   return {
@@ -1357,11 +1337,6 @@ export async function startEmbeddedPostgres(
     // Intention: the cluster this start began, never the next one of the folder.
     stop: (budgetMs = CLUSTER_STOP_BUDGET_MS) => stopCluster(dataDir, budgetMs, {}, identity),
   };
-}
-
-/** The part of the package's client the database creation uses. */
-interface PgAdminClient {
-  escapeIdentifier(name: string): string;
 }
 
 /**

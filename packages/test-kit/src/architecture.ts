@@ -388,10 +388,11 @@ export function scanForOwnServerByName(opts: ScanOptions): Violation[] {
 }
 
 /**
- * The embedded-postgres package's client methods are NAMED in one place per
- * program: the one function that gives them the address the database is
- * served on (`installDbClient` in the CLI, `clusterClient` in test-kit's
- * `real-postgres.ts`). The package's default host is `localhost`, which can
+ * The embedded-postgres package's client methods are NAMED in one place: the
+ * one function that gives them the address the database is served on
+ * (`clusterClient`, test-kit's `real-postgres.ts`). The CLI names none since
+ * #1297: its sessions come from packages/db (`openAdminSession`), which takes
+ * no host. The package's default host is `localhost`, which can
  * resolve to `::1` first, an address Nodal does not hold for the database
  * (INSTALL_PORT_ADDRESSES); its database creation and removal helpers connect
  * there too.

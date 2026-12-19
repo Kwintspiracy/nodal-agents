@@ -1,13 +1,13 @@
-// install-db-client.test.ts — the CLI's clients of its database connect to the
-// address the database listens on (127.0.0.1, INSTALL_PORT_ADDRESSES), never
-// to the embedded-postgres package's default host, `localhost`.
+// install-db-client.test.ts — the CLI's sessions on its database connect to
+// the address the database listens on (127.0.0.1, INSTALL_PORT_ADDRESSES),
+// never by the name `localhost` (`installSession`).
 //
 // Why: Nodal does not hold [::1] of the database port (the table gives the
 // database no twin, and `up` does not require [::1] free for it). A client
 // built without an address connects by the name `localhost`, which can resolve
 // to ::1 first, an address Nodal does not hold for the database.
 //
-// On real sockets, with the real package's client (no cluster is started):
+// On real sockets, with the CLI's real session (no cluster is started):
 // another program listens on [::1] of the port, and a stand-in on 127.0.0.1;
 // the connection goes to 127.0.0.1 and never to [::1]. `localhost` is made to
 // resolve to ::1 first in this process for the time of the case (the order
@@ -15,14 +15,10 @@
 // name would otherwise reach 127.0.0.1 too, and the case would prove nothing.
 
 import dns from 'node:dns';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { importEmbeddedPostgres } from '../lib/embedded-postgres-module.ts';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
-import { installDbClient } from '../lib/postgres.ts';
+import { installSession } from '../lib/postgres.ts';
 
 // Measured by the product's own probe: skipped only where nobody can listen
 // on ::1, with the system's answer in the title.
@@ -79,21 +75,8 @@ describe.skipIf(!V6)(
         '`localhost` must resolve to ::1 first in this process; otherwise a client on the name would not reach [::1] and this case proves nothing',
       ).toBe(6);
       const at = await bothAddresses();
-      const dir = mkdtempSync(join(tmpdir(), 'nodal-dbclient-'));
-      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-      const EmbeddedPostgres = await importEmbeddedPostgres();
-      // The real package, never started: only its client is used.
-      const pg = new EmbeddedPostgres({
-        databaseDir: dir,
-        user: 'nodalai',
-        password: 'not-a-real-password',
-        port: at.port,
-        persistent: true,
-        onError: () => {},
-        onLog: () => {},
-      });
       for (const database of ['postgres', 'nodalai']) {
-        const client = installDbClient(pg, database);
+        const client = installSession(at.port, 'not-a-real-password', database);
         await client.connect().catch(() => undefined);
         await client.end().catch(() => undefined);
       }
