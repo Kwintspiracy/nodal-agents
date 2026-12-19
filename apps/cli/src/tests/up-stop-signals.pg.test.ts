@@ -22,7 +22,7 @@
 // console-close case of `up-foreground-windows.test.ts` covers that system.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +74,20 @@ const lines = (file: string): string[] =>
         .split('\n')
         .filter((l) => l !== '')
     : [];
+
+/**
+ * The server's own log of this install, every file of it in order
+ * (`<home>/logs/postgres/<folder>-<digest>/postgresql-<day>.log`,
+ * pg-logging.ts). The lifecycle lines are LOG, kept at `warning`.
+ */
+function serverLog(home: string): string[] {
+  const root = join(home, 'logs', 'postgres');
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter((f) => f.endsWith('.log'))
+    .sort()
+    .flatMap((f) => lines(join(root, f)));
+}
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -179,6 +193,22 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
           log.some((l) => / shutdown-database state=stopped budgetMs=\d+$/.test(l)),
           log.join('\n'),
         ).toBe(true);
+
+        // A CLEAN stop, not only a database that is no longer there: after
+        // the last time it said it was ready, the server received the stop
+        // `pg_ctl stop -m fast` asks for, and finished it (a checkpoint
+        // written, nothing to recover at the next start).
+        const server = serverLog(install.home);
+        const ready = server
+          .map((l) => l.includes('database system is ready to accept connections'))
+          .lastIndexOf(true);
+        const after = server.slice(ready + 1);
+        const requested = after.findIndex((l) => l.includes('received fast shutdown request'));
+        const shutDown = after.findIndex((l) => l.includes('database system is shut down'));
+        expect(
+          { ready: ready >= 0, requested: requested >= 0, shutDownAfterIt: shutDown > requested },
+          server.join('\n'),
+        ).toEqual({ ready: true, requested: true, shutDownAfterIt: true });
       }, 900_000);
     }
   },
