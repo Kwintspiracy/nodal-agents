@@ -23,6 +23,7 @@ import { createClient, sql } from '@nodal-agents/db';
 import { watchProcess } from '@nodal-agents/test-kit';
 import { embeddedPostgres } from './embedded-postgres-available.ts';
 import { stopTestCluster } from './cluster-probe.ts';
+import { CLUSTER_STOP_BUDGET_MS } from '../lib/postgres.ts';
 
 const canStartCluster = embeddedPostgres.available;
 if (!canStartCluster) {
@@ -51,7 +52,11 @@ if (!canStartCluster) {
 // stopwatch. The temp directory is removed either way; on a runner that is the
 // end of it, and on a developer's machine the printed line names the cluster
 // that is still up.
-const STOP_BUDGET_MS = 60_000;
+//
+// The race runs longer than the stop's own budget (CLUSTER_STOP_BUDGET_MS):
+// the stop then always answers first, and what is printed is what it found
+// (its StopResult), never only that the race ran out.
+const STOP_BUDGET_MS = CLUSTER_STOP_BUDGET_MS + 15_000;
 
 afterAll(async () => {
   const handle = embeddedPostgres.handle;
@@ -90,6 +95,23 @@ function logText(): string {
     out += readFileSync(join(embeddedPostgres.logDir, name), 'utf-8');
   }
   return out;
+}
+
+/** One new connection, answered within 5 s, then closed; rejects otherwise. */
+async function acceptsConnection(url: string): Promise<void> {
+  const { db, close } = createClient(url, { max: 1 });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      db.execute(sql`SELECT 1`),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('no answer within 5 s')), 5_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    await close().catch(() => {});
+  }
 }
 
 /** Poll until `check` sees what it is waiting for, or give up. */
@@ -182,7 +204,31 @@ describe('the embedded cluster keeps its own log @cap:installer-et-demarrer/mote
       expect(pidAt, `pid line not found in the log snapshot:\n${log}`).toBeGreaterThanOrEqual(0);
       const aftermathAt = log.search(/terminating any other active server processes/);
       expect(aftermathAt, log).toBeGreaterThan(pidAt);
+
+      // The case ends once the cluster has finished the recovery the kill
+      // began: a new connection is accepted. This file proves the log; what a
+      // stop does when it lands during a recovery is another subject (#1302),
+      // and the teardown must not meet it by accident.
+      const RECOVERY_BUDGET_MS = 60_000;
+      const recoveryDeadline = Date.now() + RECOVERY_BUDGET_MS;
+      let lastRefusal = 'no attempt';
+      let accepted = false;
+      while (!accepted && Date.now() < recoveryDeadline) {
+        accepted = await acceptsConnection(handle.url).then(
+          () => true,
+          (err: unknown) => {
+            lastRefusal = err instanceof Error ? err.message : String(err);
+            return false;
+          },
+        );
+        if (!accepted) await new Promise((r) => setTimeout(r, 250));
+      }
+      expect(
+        accepted,
+        `the cluster accepted no connection within ${RECOVERY_BUDGET_MS / 1000} s after the kill ` +
+          `(last refusal: ${lastRefusal})\n${logText()}`,
+      ).toBe(true);
     },
-    180_000,
+    240_000,
   );
 });
