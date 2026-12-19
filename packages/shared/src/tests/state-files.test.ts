@@ -682,7 +682,7 @@ describe('a file that carries a secret is written only into a private folder @ca
         err = e;
       }
       expect(err).toBeInstanceOf(PrivateFolderError);
-      expect((err as PrivateFolderError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+      expect((err as PrivateFolderError).code).toBe('PRIVATE_FOLDER_OTHER_OWNER');
       expect((err as Error).message).toContain('its owner is BU, another account');
       expect((err as Error).message).toContain('nothing was changed');
       expect(sddlOf(theirs)).toBe(before);
