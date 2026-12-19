@@ -33,7 +33,7 @@ import {
   type StopRequest,
 } from '../lib/postgres.ts';
 import { databaseAtShutdown, shutdownReport, stopSignalsOf } from '../lib/stop-signals.ts';
-import { exitAfterWrites } from '../lib/exit-after-writes.ts';
+import { exitAfterWrites, writeTolerant } from '../lib/exit-after-writes.ts';
 import {
   probeEmbeddedPostgres,
   hydrateEmbeddedPostgres,
@@ -943,7 +943,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       // The budget is said with the state: a `still-running` here is the bound
       // reached, the one line left of it once the launcher is gone.
       logLauncherEvent('shutdown-database', `${report.log} start=${start}`);
-      for (const line of report.stderr) process.stderr.write(`${line}\n`);
+      // Written so that a standard error that takes nothing more cannot stop
+      // what follows (`writeTolerant`).
+      for (const line of report.stderr) writeTolerant(process.stderr, `${line}\n`);
       clearPids();
       for (const line of report.stdout) console.log(chalk[line.tone](`  ${line.text}`));
       // Exit 0 whatever the database was left as, on purpose: this stop was
