@@ -29,6 +29,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.2.17",
     "@types/node": "^25.7.0",
+    "@types/pg": "~8.20.4",
     "drizzle-kit": "^0.31.10",
     "@nodal-agents/test-kit": "workspace:*"
   }

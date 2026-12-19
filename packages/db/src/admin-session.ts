@@ -29,11 +29,6 @@
 // a failed statement's text (an `ALTER ROLE … PASSWORD …`) is not put in the
 // error by `pg`.
 
-// The declaration of `pg` (pg-client.d.ts) is a script, not a module: an
-// `import` cannot reach it, and a program that compiles this file from
-// another package (apps/cli) would not see it without this reference.
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference
-/// <reference path="./pg-client.d.ts" />
 import pg from 'pg';
 import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';
 
@@ -66,7 +61,9 @@ export function openAdminSession(options: AdminSessionOptions): AdminSession {
   // process instead.
   client.on('error', () => {});
   return {
-    connect: () => client.connect(),
+    connect: async () => {
+      await client.connect();
+    },
     query: async (text) => (await client.query(text)).rows,
     end: () => client.end(),
   };
