@@ -551,7 +551,10 @@ export interface PostgresHandle {
    */
   passwordReplaced: boolean;
   /**
-   * The cluster's one stop (`stopCluster`), within `budgetMs`
+   * The stop of the cluster THIS start began (`stopCluster` given its
+   * identity, pid and start time, read right after the start): a cluster
+   * another start put in the same folder since is left running, and the
+   * answer is `absent` (#1297). Within `budgetMs`
    * (CLUSTER_STOP_BUDGET_MS when not given). The cluster is not a child of this
    * process: it outlives it on every system (pg_ctl starts it), so
    * `up --detach` simply exits, and `nodal-agents down` stops it.
@@ -662,8 +665,32 @@ const realStop = async (
 };
 
 /**
+ * Two readings of `postmaster.pid` name the same postmaster: the same pid AND
+ * the same start time (line 3, written by the postmaster itself). The pid alone
+ * is not an identity: the next cluster of the same folder can be given it.
+ */
+function sameIdentity(a: LockfileClaim, b: LockfileClaim): boolean {
+  return a.pid === b.pid && a.startedAtSeconds === b.startedAtSeconds;
+}
+
+const describeIdentity = (c: LockfileClaim): string =>
+  `pid ${c.pid}, started at ${c.startedAtSeconds === null ? 'an unwritten time' : String(c.startedAtSeconds)}`;
+
+/**
  * THE stop of the cluster in `dataDir`, for every caller (`up`, its error
- * paths and signals, its orphan step, `down`, a failed start). One rule (#1281):
+ * paths and signals, its orphan step, `down`, a failed start).
+ *
+ * Two intentions, and each caller says which one it carries (#1297):
+ *   · "whatever runs in the folder" (`only` null): `down`, `up`'s orphan
+ *     step, a start that failed before its postmaster could be identified;
+ *   · "the cluster I started" (`only`, the identity read in `postmaster.pid`
+ *     right after the start): the handle `startEmbeddedPostgres` returns. A
+ *     stop that comes late, once that cluster is gone and another start has
+ *     put a new one in the same folder, finds another identity there and
+ *     answers `absent` without touching it. Before #1263 the handle held the
+ *     package's child process, and could reach nothing else.
+ *
+ * One rule (#1281):
  * the stop never waits for an event that may already have happened. It READS
  * the state, acts only on a postmaster it can prove is this install's, reads
  * the state again, and says what it found. No fallback: there is no second
@@ -680,6 +707,7 @@ export async function stopCluster(
   dataDir: string,
   budgetMs: number,
   deps: StopDeps = {},
+  only: LockfileClaim | null = null,
 ): Promise<StopResult> {
   const deadline = Date.now() + budgetMs;
   const isRunning = deps.isRunning ?? isPidRunning;
@@ -717,6 +745,14 @@ export async function stopCluster(
     };
   }
   const pid = lock.claim.pid;
+  if (only !== null && !sameIdentity(lock.claim, only)) {
+    return {
+      state: 'absent',
+      detail:
+        `the postmaster this start began (${describeIdentity(only)}) no longer claims ${dataDir}; ` +
+        `${describeIdentity(lock.claim)} does, started by another start, and was left running`,
+    };
+  }
   if (!isRunning(pid)) {
     return {
       state: 'absent',
@@ -758,9 +794,10 @@ export async function stopCluster(
       detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
     };
   }
-  // pg_ctl signals WHATEVER pid the lockfile names when it runs. The pid
-  // decided on is read again right before: a lockfile that changed since is
-  // not obeyed (pass-3 finding R2 of #98).
+  // pg_ctl signals WHATEVER pid the lockfile names when it runs. The
+  // postmaster decided on is read again right before, by its identity (pid
+  // and start time): a lockfile that changed since is not obeyed (pass-3
+  // finding R2 of #98), the same pid with another start time included.
   let again: LockfileState;
   try {
     again = readLockfileState(dataDir);
@@ -770,13 +807,13 @@ export async function stopCluster(
   if (again.kind === 'absent') {
     return { state: 'absent', detail: `no postmaster claims ${dataDir}` };
   }
-  if (again.kind !== 'claim' || again.claim.pid !== pid) {
+  if (again.kind !== 'claim' || !sameIdentity(again.claim, lock.claim)) {
     process.stderr.write(`PG_CTL_SKIPPED_LOCKFILE_MISMATCH decided=${pid}\n`);
     return {
       state: 'refused',
       pid,
       code: 'LOCKFILE_CHANGED',
-      detail: `postmaster.pid no longer names pid ${pid}`,
+      detail: `postmaster.pid no longer names the postmaster decided on (${describeIdentity(lock.claim)})`,
     };
   }
 
@@ -1175,6 +1212,23 @@ async function createCluster(
  * Any failure after a launch stops the cluster (`stopCluster`) and adds the
  * state it was left in to the original text.
  */
+/**
+ * The identity of the postmaster a start has just begun, read in
+ * `postmaster.pid` after `pg_ctl start -w` returned. A lockfile that does not
+ * give it whole (pid and start time) is an error, never a stop by pid alone:
+ * the pid by itself is not an identity (`sameIdentity`).
+ */
+function startedIdentity(dataDir: string): LockfileClaim {
+  const state = readLockfileState(dataDir);
+  if (state.kind !== 'claim' || state.claim.startedAtSeconds === null) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_UNIDENTIFIED: pg_ctl started the database, but ${join(dataDir, 'postmaster.pid')} ` +
+        `does not name its postmaster with a pid and a start time (${state.kind})`,
+    );
+  }
+  return state.claim;
+}
+
 export async function startEmbeddedPostgres(
   dataDir: string = PG_DATA_DIR,
   port: number = 25432,
@@ -1196,6 +1250,9 @@ export async function startEmbeddedPostgres(
   const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
 
   let started = false;
+  // The postmaster this start began, as `postmaster.pid` names it once
+  // `pg_ctl start -w` has returned: what the handle stops, and nothing else.
+  let identity: LockfileClaim;
   try {
     if (!alreadyInitialised) {
       // What a cut creation left is removed, and a data directory holding
@@ -1212,6 +1269,7 @@ export async function startEmbeddedPostgres(
     clearStalePostmasterPid(dataDir);
     started = true;
     await startCluster({ bins, dataDir, port, logDirectory, env });
+    identity = startedIdentity(dataDir);
   } catch (err) {
     const message = err instanceof Error && err.message ? err.message : String(err);
     // Windows, after a crash: the hint names what to do about the one FATAL
@@ -1226,7 +1284,9 @@ export async function startEmbeddedPostgres(
       { cause: err },
     );
     // pg_ctl can give up waiting while the server is still coming up: it is
-    // stopped, and the text says what it was left as.
+    // stopped, and the text says what it was left as. Intention: whatever runs
+    // in the folder. The postmaster could not be identified, and this start
+    // holds the start lock, so no other start can have put one there.
     if (started)
       throw withDatabaseState(failed, await stopCluster(dataDir, CLUSTER_STOP_BUDGET_MS));
     throw failed;
@@ -1255,7 +1315,8 @@ export async function startEmbeddedPostgres(
       (await ensureRolePassword((pw) => installDbClient(clientsAs(pw), 'postgres'), password)) ===
       'replaced';
   } catch (err) {
-    throw withDatabaseState(err, await stopCluster(dataDir, CLUSTER_STOP_BUDGET_MS));
+    // Intention: the cluster this start began.
+    throw withDatabaseState(err, await stopCluster(dataDir, CLUSTER_STOP_BUDGET_MS, {}, identity));
   }
 
   const clients = clientsAs(password);
@@ -1293,7 +1354,8 @@ export async function startEmbeddedPostgres(
     url,
     vectorAvailable,
     passwordReplaced,
-    stop: (budgetMs = CLUSTER_STOP_BUDGET_MS) => stopCluster(dataDir, budgetMs),
+    // Intention: the cluster this start began, never the next one of the folder.
+    stop: (budgetMs = CLUSTER_STOP_BUDGET_MS) => stopCluster(dataDir, budgetMs, {}, identity),
   };
 }
 

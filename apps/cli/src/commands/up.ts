@@ -577,6 +577,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     //     the reason. Signalling a postmaster nothing identified, or starting a
     //     second server over one, is what this refusal exists to prevent.
     if (pgOrphans.length > 0) {
+      // Intention: whatever runs in the folder (`stopCluster`, `only` left null).
       const database = await stopCluster(PG_DATA_DIR, CLUSTER_STOP_BUDGET_MS);
       if (database.state === 'refused' || database.state === 'unknown') {
         throw new Error(

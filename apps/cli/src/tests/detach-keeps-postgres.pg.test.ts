@@ -374,6 +374,55 @@ describe('a database started by a version before #1263 @cap:installer-et-demarre
   );
 });
 
+// The handle a start returns stops the cluster THAT start began (#1297). A
+// stop that comes late, after another process stopped that cluster and a new
+// start put another one in the same folder, must leave the new one alone:
+// the handle names its postmaster by pid and start time, not by folder.
+describe("a start's handle stops the cluster it began, never the next one of the folder (#1297) @cap:installer-et-demarrer/moteur", () => {
+  it.skipIf(!canDown)(
+    "C1 stopped from elsewhere, C2 started: the late stop of C1's handle says absent, and C2 runs and answers",
+    async () => {
+      const entry = registerTestCluster({ dataDir: PG_DATA_DIR, port, pgCtl });
+      try {
+        await withPostgresClusterStart('cli/detach-keeps-postgres:identity', async () => {
+          const h1 = await startEmbeddedPostgres(
+            PG_DATA_DIR,
+            port,
+            PASSWORD,
+            `${PG_DATA_DIR}-logs`,
+          );
+          const c1 = livePostmasterPid(PG_DATA_DIR);
+          if (c1 !== null) held.push(await watchProcess(c1));
+          // `down`, or the orphan step of another `up`: whatever runs in the folder.
+          expect(await stopCluster(PG_DATA_DIR, 60_000)).toEqual({ state: 'stopped', pid: c1 });
+
+          const h2 = await startEmbeddedPostgres(
+            PG_DATA_DIR,
+            port,
+            PASSWORD,
+            `${PG_DATA_DIR}-logs`,
+          );
+          const c2 = livePostmasterPid(PG_DATA_DIR);
+          if (c2 !== null) held.push(await watchProcess(c2));
+          try {
+            const late = await h1.stop();
+            expect({
+              late: late.state,
+              running: livePostmasterPid(PG_DATA_DIR),
+              answers: await selectTwo(),
+            }).toEqual({ late: 'absent', running: c2, answers: 2 });
+          } finally {
+            expect((await h2.stop()).state).toBe('stopped');
+          }
+        });
+      } finally {
+        unregisterTestCluster(entry);
+      }
+    },
+    300_000,
+  );
+});
+
 // The cleanup of this file must reach only the postmasters it started (review
 // pass 2 of #857). A pid read from the lockfile is a number: the lockfile can
 // outlive its cluster, and Windows hands the pid to the next process that

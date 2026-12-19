@@ -316,6 +316,7 @@ export async function stopPostgresGracefully(
   deps: Omit<StopDeps, 'ownership'> = {},
 ): Promise<PostgresOutcome> {
   const pidFile = join(PG_DATA_DIR, 'postmaster.pid');
+  // Intention: whatever runs in the folder (`stopCluster`, `only` left null).
   const result = await stopCluster(PG_DATA_DIR, CLUSTER_STOP_BUDGET_MS, {
     ...deps,
     ownership: async () => ({ owned: ctx.ownedPostgresPids, claim: ctx.postgresClaim }),

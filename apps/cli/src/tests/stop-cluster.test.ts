@@ -428,3 +428,72 @@ describe('the state, added to the error that stopped a start @cap:installer-et-d
     ).toBe('The database (pid 12) was not stopped: not this install’s. Nothing was signalled.');
   });
 });
+
+// The two intentions of a stop (#1297). The handle a start returns stops the
+// cluster THAT start began, named by pid AND start time (postmaster.pid, line
+// 3); `down` and the orphan step stop whatever runs in the folder.
+describe('stopCluster given the identity of the cluster a start began (#1297) @cap:installer-et-demarrer/moteur', () => {
+  const STARTED = 1_734_567_890;
+  const writeIdentity = (pid: number, seconds: number): void =>
+    writeFileSync(join(dataDir, 'postmaster.pid'), `${pid}\n${dataDir}\n${seconds}\n25432\n`);
+
+  it('another postmaster claims the folder: absent, both named, nothing asked of pg_ctl, and it runs on', async () => {
+    writeIdentity(PID, STARTED);
+    const w = world({});
+    const mine = { pid: 777_002, startedAtSeconds: STARTED - 120 };
+    expect(await stopCluster(dataDir, 60_000, w.deps, mine)).toEqual({
+      state: 'absent',
+      detail:
+        `the postmaster this start began (pid 777002, started at ${STARTED - 120}) no longer claims ${dataDir}; ` +
+        `pid ${PID}, started at ${STARTED} does, started by another start, and was left running`,
+    });
+    expect({ asked: w.asked, running: w.alive.has(PID) }).toEqual({ asked: [], running: true });
+  });
+
+  it('the same pid with another start time is another postmaster: absent, nothing asked', async () => {
+    writeIdentity(PID, STARTED);
+    const w = world({});
+    const r = await stopCluster(dataDir, 60_000, w.deps, {
+      pid: PID,
+      startedAtSeconds: STARTED - 60,
+    });
+    expect(r.state).toBe('absent');
+    expect({ asked: w.asked, running: w.alive.has(PID) }).toEqual({ asked: [], running: true });
+  });
+
+  it('its own postmaster: stopped, as without an identity', async () => {
+    writeIdentity(PID, STARTED);
+    const w = world({});
+    expect(
+      await stopCluster(dataDir, 60_000, w.deps, { pid: PID, startedAtSeconds: STARTED }),
+    ).toEqual({ state: 'stopped', pid: PID });
+    expect(w.asked).toHaveLength(1);
+  });
+
+  it('without an identity (down, the orphan step), whatever runs in the folder is stopped', async () => {
+    writeIdentity(PID, STARTED);
+    const w = world({});
+    expect(await stopCluster(dataDir, 60_000, w.deps)).toEqual({ state: 'stopped', pid: PID });
+  });
+
+  it('the reading before pg_ctl compares the identity: the same pid restarted in between is not obeyed', async () => {
+    writeIdentity(PID, STARTED);
+    const w = world({});
+    const deps: StopDeps = {
+      ...w.deps,
+      // Between the first reading and the one before pg_ctl, the folder's
+      // postmaster is replaced by one the OS gave the same pid.
+      ownership: async () => {
+        writeIdentity(PID, STARTED + 30);
+        return { owned: new Set([PID]), claim: OURS };
+      },
+    };
+    expect(await stopCluster(dataDir, 60_000, deps)).toEqual({
+      state: 'refused',
+      pid: PID,
+      code: 'LOCKFILE_CHANGED',
+      detail: `postmaster.pid no longer names the postmaster decided on (pid ${PID}, started at ${STARTED})`,
+    });
+    expect(w.asked).toEqual([]);
+  });
+});
