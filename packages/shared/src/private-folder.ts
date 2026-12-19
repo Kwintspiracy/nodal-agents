@@ -113,8 +113,7 @@ export type PrivateFolderErrorCode =
 
 /** The refusals that come from what was read, before anything is written. */
 export type PrivateFolderRefusalCode =
-  | 'PRIVATE_FOLDER_NOT_PRIVATE'
-  | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
+  'PRIVATE_FOLDER_NOT_PRIVATE' | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
 
 /** Whether a tool that failed or ran past its bound was reading the permissions, or setting them. */
 export type PrivateFolderPhase = 'checking' | 'setting';
@@ -567,7 +566,7 @@ function folderNeed(target: string, sddl: string, sid: string): Need {
   const icacls: string[][] = [
     [target, '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'],
   ];
-  if (cut) icacls.push([target, '/inheritance:r']);
+  // MUTATION (mutation/1217-cut-removed, never merged): inheritance is never cut.
   return { change: folderDaclFault(sddl, sid) ?? 'its access list is not private', icacls };
 }
 
