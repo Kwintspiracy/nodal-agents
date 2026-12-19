@@ -10,23 +10,6 @@ nodal-agents update   # upgrade in place — your data is preserved
 
 ---
 
-## Unreleased
-
-**Upgrading: what changes for you**
-
-- **`nodal-agents update` restarts Nodal with `nodal-agents up --detach`.**
-  Before, it started a foreground `up` in the background and printed
-  "Services starting in background" without checking anything: a restart
-  that failed was never said, and its output went nowhere. Now `update`
-  waits for the restarted services to answer their health checks, shows what
-  the start says in your terminal, and exits 1 with "The updated services did
-  not start" when they did not. After an `update`, as after any `up --detach`, no
-  `up` process watches the stack: a service that ends is not followed by a
-  stop of the rest. Run `nodal-agents up` yourself to get a foreground start.
-  On Windows, the restarted services no longer open console windows. (#1274)
-
----
-
 ## v0.9.11 — Dec 18, 2026
 
 A release about who may call Nodal, and about PDFs. Every request to the runner

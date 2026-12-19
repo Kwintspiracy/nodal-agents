@@ -144,6 +144,9 @@ export function runDetachedUp() {
     stdio: 'inherit',
     // The PATH-resolved `.cmd` shim needs a shell on Windows.
     shell: process.platform === 'win32',
+    // Started by a program with no console (a scheduled task, a service),
+    // cmd.exe gets a console of its own: hidden. With a console, it shares it.
+    windowsHide: true,
     reject: false,
   });
 }

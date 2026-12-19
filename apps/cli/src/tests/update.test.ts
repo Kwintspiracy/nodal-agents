@@ -168,7 +168,7 @@ describe('runUpdate — update path', () => {
     // never a detached foreground `up` (#1274).
     const upCall = mockExeca.mock.calls.find((c) => c[0] === 'nodal-agents');
     expect(upCall?.[1]).toEqual(['up', '--detach']);
-    expect(upCall?.[2]).toMatchObject({ stdio: 'inherit', reject: false });
+    expect(upCall?.[2]).toMatchObject({ stdio: 'inherit', reject: false, windowsHide: true });
     expect(upCall?.[2]).not.toHaveProperty('detached');
   });
 
