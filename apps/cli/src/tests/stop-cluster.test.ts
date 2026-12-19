@@ -359,7 +359,8 @@ describe('stopCluster @cap:installer-et-demarrer/moteur', () => {
           state: 'refused',
           pid: PID,
           code: 'ROOT',
-          detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
+          detail:
+            'pg_ctl refuses to run as root; run `nodal-agents down` from the account that started it',
         },
         ownershipAsked: 0,
       });

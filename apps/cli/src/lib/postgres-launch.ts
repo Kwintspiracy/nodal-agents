@@ -309,11 +309,18 @@ export async function launch(spec: LaunchSpec, spawner: Spawner = spawn): Promis
 
 // ── The folder of the binaries ───────────────────────────────────────────────
 
-/** True when this process runs as root (POSIX). Postgres refuses to. */
-export function runsAsRoot(): boolean {
-  return (
-    process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0
-  );
+/**
+ * True when the process runs as root (POSIX uid 0). Postgres refuses to. A
+ * pure reading of the system and the uid, this process's by default. There
+ * is no database dimension: `up` always runs the embedded database
+ * (`buildPgUrl`, 127.0.0.1; `DATABASE_URL` is never read by the CLI,
+ * only handed to its children), so root and `up` never go together.
+ */
+export function runsAsRoot(
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = typeof process.getuid === 'function' ? process.getuid() : undefined,
+): boolean {
+  return platform !== 'win32' && uid === 0;
 }
 
 /**

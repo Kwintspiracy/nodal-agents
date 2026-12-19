@@ -35,6 +35,7 @@ import {
   refuseRoot,
   rewrittenInsideDoubleQuotes,
   runPgCtlStop,
+  runsAsRoot,
   SHELL_QUESTION_TIMEOUT_MS,
   shellQuestionLine,
   START_FAILURE_TEXT_MAX_BYTES,
@@ -556,5 +557,19 @@ describe('root, refused before anything is created @cap:installer-et-demarrer/mo
       /^EMBEDDED_POSTGRES_ROOT_REFUSED: .*cannot run as root: Postgres refuses to\. Nothing was created\. Run nodal-agents from an ordinary account\.$/,
     );
     expect(() => refuseRoot(() => false)).not.toThrow();
+  });
+
+  it('root is uid 0 on a POSIX system, and never on Windows', () => {
+    const table: Array<[NodeJS.Platform, number | undefined, boolean]> = [
+      ['linux', 0, true],
+      ['darwin', 0, true],
+      ['freebsd', 0, true],
+      ['linux', 1000, false],
+      ['darwin', 501, false],
+      ['linux', undefined, false],
+      ['win32', undefined, false],
+      ['win32', 0, false],
+    ];
+    expect(table.map(([p, uid]) => [p, uid, runsAsRoot(p, uid)])).toEqual(table);
   });
 });

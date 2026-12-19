@@ -5,11 +5,14 @@
 // embedded-postgres package used to work around that by creating a system
 // account for the server; Nodal no longer does (#1263). So:
 //   · `up` run as root is refused before it writes anything, with the cause
-//     and what to do, in Nodal's words, not initdb's: the home, the profile
-//     given to it and any data folder stay empty (the first run found an empty
-//     `pg-data` there, created by `up` before the refusal: run 50441454713);
+//     and what to do, in Nodal's words, not initdb's: the home is listed
+//     before and after (every entry, its owner and mode), and the two
+//     listings are equal: no config, no data folder, no profile (the first
+//     run found an empty `pg-data` there, created by `up` before the refusal:
+//     run 50441454713);
 //   · `down` run as root on a stack an ordinary account started signals
-//     nothing (`PG_CTL_SKIPPED_ROOT`), says so, exits non-zero, and the
+//     nothing (`PG_CTL_SKIPPED_ROOT`, whether or not root can read whose
+//     process it is), says so and what to do, exits non-zero, and the
 //     database is still running.
 //
 // REAL, as root, in a container (`node:24-bookworm`, uid 0): the real CLI,
@@ -18,7 +21,7 @@
 // of `ci.yml`).
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +65,22 @@ afterAll(async () => {
   }
 }, 120_000);
 
+/** Every entry under `root`, itself included, with its type, owner and mode. */
+function listing(root: string): string[] {
+  const out: string[] = [];
+  const walk = (path: string, rel: string): void => {
+    const st = lstatSync(path);
+    const kind = st.isDirectory() ? 'dir' : st.isSymbolicLink() ? 'link' : 'file';
+    out.push(`${rel} ${kind} uid=${st.uid} gid=${st.gid} mode=${(st.mode & 0o7777).toString(8)}`);
+    if (st.isDirectory()) {
+      for (const e of readdirSync(path).sort())
+        walk(join(path, e), rel === '.' ? e : `${rel}/${e}`);
+    }
+  };
+  walk(root, '.');
+  return out;
+}
+
 /** The CLI, as root, on the install in `home`. */
 async function cli(
   home: string,
@@ -92,6 +111,7 @@ describe.runIf(PROBE && AS_ROOT)(
     it("`up` as root is refused before it writes anything, in Nodal's words", async () => {
       const home = mkdtempSync(join(tmpdir(), 'nodal-root-up-'));
       homes.push(home);
+      const before = listing(home);
 
       const r = await cli(home, 'up', '--skip-renderer-install');
 
@@ -103,8 +123,10 @@ describe.runIf(PROBE && AS_ROOT)(
       );
       expect(`${r.stdout}\n${r.stderr}`).not.toMatch(/initdb|cannot be run as root/);
       // Nothing at all: no config, no pids/ or logs/, no pg-data, and no
-      // registry of installs under the profile (`home/user`).
-      expect(readdirSync(home)).toEqual([]);
+      // registry of installs under the profile (`home/user`); the home
+      // itself keeps its owner and mode.
+      expect(listing(home)).toEqual(before);
+      expect(before).toHaveLength(1);
     }, 300_000);
 
     (IN_CI ? it : it.skip)(
@@ -163,7 +185,7 @@ describe.runIf(PROBE && AS_ROOT)(
           `postgres (pid ${pid}) was NOT stopped — pg_ctl refuses to run as root.`,
         );
         expect(r.stdout).toContain(
-          `postgres (pid ${pid}): pg_ctl refuses to run as root; not signalled`,
+          `postgres (pid ${pid}): pg_ctl refuses to run as root; not signalled. Run \`nodal-agents down\` from the account that started it`,
         );
         expect(r.stderr).not.toContain('PG_CTL_STOP_FAILED');
         expect(isPidRunning(pid)).toBe(true);

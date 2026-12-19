@@ -738,7 +738,8 @@ export async function stopCluster(
       state: 'refused',
       pid,
       code: 'ROOT',
-      detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
+      detail:
+        'pg_ctl refuses to run as root; run `nodal-agents down` from the account that started it',
     };
   }
 

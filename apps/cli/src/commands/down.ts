@@ -221,7 +221,7 @@ export function describeUnstopped(u: UnstoppedService): string {
     case 'no-pid':
       return `${who}: postmaster.pid names no readable pid (or another data dir); nothing to signal`;
     case 'root':
-      return `${who}: pg_ctl refuses to run as root; not signalled`;
+      return `${who}: pg_ctl refuses to run as root; not signalled. Run \`nodal-agents down\` from the account that started it`;
     case 'refused':
       return `${who}: pg_ctl did not stop it (see above)`;
     case 'unknown':
