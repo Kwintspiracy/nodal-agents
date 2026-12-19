@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { endedProcess } from '@nodal-agents/test-kit';
 import { processNotGone, processState, type ProcessStateProbes } from '../process-state';
 
 const errno = (code: string): Error => Object.assign(new Error(code), { code });
@@ -144,13 +145,15 @@ describe('processState: the real OS @cap:installer-et-demarrer/moteur', () => {
     expect(processState(process.pid)).toEqual({ state: 'running' });
   });
 
-  it('a process that has ended and been reaped is gone', async () => {
-    const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
-    const pid = child.pid;
-    if (pid === undefined) throw new Error('the child was not started');
-    await new Promise<void>((done) => child.on('exit', () => done()));
-    // Node reaps its own children: the number is free once `exit` is seen.
-    expect(processState(pid)).toEqual({ state: 'gone' });
+  it('a process that has ended is gone', async () => {
+    // Ended, its number held while it is read (#1319): a number freed by an
+    // ended process may already name another one, which would read running.
+    const ended = await endedProcess();
+    try {
+      expect(processState(ended.pid)).toEqual({ state: 'gone' });
+    } finally {
+      ended.release();
+    }
   });
 
   // A zombie needs a parent that does not reap: `sh` starts `sleep 0.1` in the

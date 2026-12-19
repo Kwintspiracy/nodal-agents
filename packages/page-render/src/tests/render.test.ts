@@ -15,7 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isProcessAlive } from '@nodal-agents/sandbox';
+import { mustDie, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
 import {
   MIN_READABLE_SCALE,
   PageRenderError,
@@ -302,17 +302,19 @@ describe('renderPdf: what the page loads @cap:travailler-sur-des-fichiers/moteur
   });
 });
 
+// The browser's number is learned once the call has returned, after its end:
+// it may already name another process by then (#1319). That the browser is
+// gone is read on what only it carries, its profile folder, never on its number.
 describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-des-fichiers/moteur', () => {
-  it('after a render: the browser pid is gone, no process carries its profile, the profile is removed', async () => {
+  it('after a render: no process carries its profile, the profile is removed', async () => {
     const r = await render(await page('ok.html', tall(200)));
     expect(r.pid).toBeGreaterThan(0);
-    expect(isProcessAlive(r.pid)).toBe(false);
     expect(existsSync(r.profileDir)).toBe(false);
     expect(processesWith(r.profileDir)).toEqual([]);
     expect(liveRendererPids()).toEqual([]);
   });
 
-  it('after a time-out: loud, and the pid is gone', async () => {
+  it('after a time-out: loud, and no process carries its profile', async () => {
     const src = await page('loop.html', '<!doctype html><script>for(;;){}</script>');
     const started = Date.now();
     const err = (await render(src, { timeoutMs: TIMEOUT_DELAY_MS }).catch(
@@ -327,18 +329,17 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
     expect(elapsed).toBeGreaterThanOrEqual(TIMEOUT_DELAY_MS - 100);
     expect(elapsed).toBeLessThanOrEqual(TIMEOUT_DELAY_MS + SLOW_MACHINE_MARGIN_MS);
     expect(err.details.pid).toBeGreaterThan(0);
-    expect(isProcessAlive(err.details.pid!)).toBe(false);
     expect(processesWith(err.details.profileDir!)).toEqual([]);
     expect(existsSync(err.details.profileDir!)).toBe(false);
   });
 
-  it('after an error: the page itself refused, the pid is gone', async () => {
+  it('after an error: the page itself refused, no process carries its profile', async () => {
     const src = await page('denied.html', '<p>x</p>');
     const err = (await render(src, {
       readLocal: async () => ({ ok: false, reason: 'refused by the test' }),
     }).catch((e: unknown) => e)) as PageRenderError;
     expect(err.code).toBe('PAGE_FAILED');
-    expect(isProcessAlive(err.details.pid!)).toBe(false);
+    expect(processesWith(err.details.profileDir!)).toEqual([]);
     expect(existsSync(err.details.profileDir!)).toBe(false);
   });
 
@@ -370,20 +371,23 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
       ids = /CALLER (\d+) BROWSER (\d+)/.exec(said);
     }
     expect(ids, `the caller never started its browser: ${said}`).not.toBeNull();
-    const caller = Number(ids![1]);
-    const browser = Number(ids![2]);
-    expect(isProcessAlive(browser)).toBe(true);
+    // Both held as soon as their numbers are read, while they run (#1319): the
+    // browser's end is read on the process held, and a kill reaches only the
+    // process held, never whoever carries the number later (#841).
+    const held: ProcessWatch[] = [];
     try {
-      // kill-by-pid: the caller, a process this test started and that lives.
-      process.kill(caller, 'SIGKILL');
-      const until = Date.now() + 10_000;
-      while (isProcessAlive(browser) && Date.now() < until) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      expect(isProcessAlive(browser)).toBe(false);
+      const caller = await watchProcess(Number(ids![1]));
+      held.push(caller);
+      const browser = await watchProcess(Number(ids![2]));
+      held.push(browser);
+      expect(browser.alive()).toBe(true);
+      expect(caller.kill('SIGKILL')).toBe(true);
+      await mustDie(browser, 'the browser', 'its caller was killed', 10_000);
     } finally {
-      // kill-by-pid: whatever this test started, should the assertion fail.
-      if (isProcessAlive(browser)) process.kill(browser, 'SIGKILL');
+      for (const w of held) {
+        w.kill('SIGKILL');
+        w.release();
+      }
       child.kill('SIGKILL');
     }
   }, 60_000);
