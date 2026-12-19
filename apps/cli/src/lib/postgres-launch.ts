@@ -300,8 +300,11 @@ export interface InitClusterSpec {
 
 /**
  * Create a cluster with initdb. The password reaches initdb in a file of its
- * own (`--pwfile`), in a folder only this account can read, removed in every
- * case. UTF-8 and the C locale, whatever the host's: the Windows default
+ * own (`--pwfile`), in a folder of its own (`mkdtemp`), removed in every case.
+ * On POSIX that folder is readable by this account only (`mkdtemp` creates it
+ * 0700). On Windows it inherits the access list of the temporary folder, and
+ * nothing here checks that list: who else can read it there is not decided by
+ * this code (the primitive that would is #1217's). UTF-8 and the C locale, whatever the host's: the Windows default
  * (WIN1252) cannot hold what the seed writes.
  */
 export async function initCluster(spec: InitClusterSpec): Promise<void> {

@@ -1215,19 +1215,19 @@ export function startedIdentity(dataDir: string): LockfileClaim {
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
- * In this order, and nothing is created or launched before the two refusals:
- *   1. root is refused (#1277);
- *   2. the folder of the binaries is refused when the system shell would
- *      rewrite it (#1279; `refuseBinaryFolder`): asked once, before the first
- *      program this start launches, with the environment every launch gets;
- *   3. a missing cluster is created whole (`createCluster`);
- *   4. the logging settings are written (issue #111), a stale lockfile is
+ * In this order:
+ *   1. a missing cluster is created whole (`createCluster`);
+ *   2. the logging settings are written (issue #111), a stale lockfile is
  *      removed, and the cluster is started by `pg_ctl start -w`
  *      (`startCluster`). A failed start shows what Postgres wrote for THIS
  *      start, captured before any statement is sent: what the server writes
  *      about a later statement is never part of it;
- *   5. the role answers to `password` (`ensureRolePassword`), the database
+ *   3. the identity of the postmaster it began is read (`startedIdentity`):
+ *      the handle's stop reaches that postmaster and no other;
+ *   4. the role answers to `password` (`ensureRolePassword`), the database
  *      exists, pgvector is tried.
+ * Nothing is refused before the first launch: a start as root reaches initdb,
+ * which refuses it (#1277).
  * Any failure after a launch stops the cluster (`stopCluster`) and adds the
  * state it was left in to the original text.
  */
