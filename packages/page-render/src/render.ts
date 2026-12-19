@@ -13,11 +13,11 @@
 // millisecondes ; un navigateur gardé vivant entre deux appels partagerait son
 // cache et ses cookies entre agents et entre jobs, et serait un processus qui
 // survit à l'appel. Chaque appel a donc son navigateur, son profil, son proxy,
-// et une borne de temps ; à la fin, réussite, erreur ou dépassement, le
-// navigateur est fermé, puis tué par son pid (`killProcessTree`) s'il vit
-// encore, et l'appel vérifie que ce pid n'existe plus. Le runner tue à son
-// arrêt ce qui tournerait encore (`closeAllRenderers`), et la sortie du
-// processus aussi (`process.on('exit')`).
+// et une borne de temps ; à la fin, réussite, erreur ou dépassement, l'ARBRE
+// du navigateur est tué (`stopRenderer`) pendant que sa racine vit encore, et
+// l'appel vérifie que cette racine n'existe plus. Le runner arrête à son arrêt
+// ce qui tournerait encore, par le même geste (`closeAllRenderers`), et la
+// sortie du processus tue aussi (`process.on('exit')`).
 //
 // LE RUNNER LANCE LE MOTEUR LUI-MÊME, pas par `run_command`. Ce qu'il ouvre
 // est écrit par un agent : c'est le contenu le moins sûr qui soit. Il ne
@@ -208,17 +208,34 @@ export function liveRendererPids(): number[] {
   return [...live.keys()];
 }
 
-/** Tue chaque navigateur de rendu encore en cours (l'arrêt du runner). */
+/** Arrête chaque navigateur de rendu encore en cours (l'arrêt du runner). */
 export async function closeAllRenderers(): Promise<void> {
-  await Promise.all(
-    [...live.entries()].map(async ([pid, child]) => {
-      await killProcessTree(pid, {
-        backstop: () => child.kill('SIGKILL'),
-        context: { what: 'page-renderer' },
-      });
-      live.delete(pid);
-    }),
-  );
+  await Promise.all([...live.entries()].map(([pid, child]) => stopRenderer(pid, child)));
+}
+
+/**
+ * L'arrêt d'un navigateur de rendu, le seul : la fin de chaque appel et
+ * l'arrêt du runner. L'arbre est tué TANT QUE sa racine vit (#1255) : sous
+ * Windows `taskkill /T` ne trouve les enfants que par leur parent vivant, et
+ * sous Unix le groupe est celui de la racine. Une racine qui sort d'elle-même
+ * (après `browser.close()`) laisse ses enfants hors d'atteinte, celui qui rend
+ * une page bloquée compris : aucune fermeture polie ne précède donc l'arrêt,
+ * et le profil, temporaire, n'a rien à sauver. Aucun signal ne part vers un pid
+ * dont le processus n'est plus tenu (`child` a dit sa sortie) : il pourrait
+ * déjà désigner un autre processus (#841).
+ *
+ * Rend vrai si la racine vit ENCORE après.
+ */
+export async function stopRenderer(pid: number, child: ChildProcess): Promise<boolean> {
+  if (child.exitCode === null && child.signalCode === null) {
+    await killProcessTree(pid, {
+      backstop: () => child.kill('SIGKILL'),
+      context: { what: 'page-renderer' },
+    });
+  }
+  const gone = await waitGone(pid, 5_000);
+  if (gone) live.delete(pid);
+  return !gone;
 }
 
 async function waitGone(pid: number, ms: number): Promise<boolean> {
@@ -504,12 +521,12 @@ export async function renderPdf(req: RenderPdfRequest): Promise<RenderPdfResult>
 
   const proxy = await startNodalProxy([], {}, { publicOnly: true });
   const profile = await mkdtemp(join(tmpdir(), 'nodal-page-render-'));
-  let browser: Browser | undefined;
   let child: ChildProcess | null = null;
   let pid: number | undefined;
   let timer: NodeJS.Timeout | undefined;
 
   const work = async (): Promise<RenderPdfResult> => {
+    let browser: Browser;
     try {
       browser = await puppeteer.launch({
         executablePath: req.executablePath,
@@ -603,7 +620,9 @@ export async function renderPdf(req: RenderPdfRequest): Promise<RenderPdfResult>
   } finally {
     clearTimeout(timer);
   }
-  const survived = await teardown(browser, child, pid);
+  // Arrêté par `closeAllRenderers` pendant l'appel : il n'est plus dans `live`.
+  const survived =
+    pid !== undefined && child !== null && live.has(pid) ? await stopRenderer(pid, child) : false;
   await Promise.all([
     proxy.close(),
     rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
@@ -635,30 +654,6 @@ export async function renderPdf(req: RenderPdfRequest): Promise<RenderPdfResult>
     );
   }
   return { ...outcome.value, profileDir: profile };
-}
-
-/** Ferme, puis tue s'il le faut ; rend vrai si le processus vit ENCORE après. */
-async function teardown(
-  browser: Browser | undefined,
-  child: ChildProcess | null,
-  pid: number | undefined,
-): Promise<boolean> {
-  if (browser !== undefined) {
-    await Promise.race([
-      browser.close().catch(() => undefined),
-      new Promise((r) => setTimeout(r, 5_000)),
-    ]);
-  }
-  if (pid === undefined) return false;
-  if (!(await waitGone(pid, 1_000))) {
-    await killProcessTree(pid, {
-      backstop: () => child?.kill('SIGKILL'),
-      context: { what: 'page-renderer' },
-    });
-  }
-  const gone = await waitGone(pid, 5_000);
-  if (gone) live.delete(pid);
-  return !gone;
 }
 
 /** Une requête de la page : servie par le périmètre, laissée partir, ou refusée. */
