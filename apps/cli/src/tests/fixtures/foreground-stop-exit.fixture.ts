@@ -22,5 +22,6 @@ process.exit(
       }
     },
     logEvent: (detail) => logLauncherEvent('record-not-cleared', detail),
+    recordPath: 'X',
   }),
 );

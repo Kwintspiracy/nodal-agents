@@ -5,8 +5,12 @@
 // The record (`processes.json`) is read first, to find the workers a service
 // left behind, and cleared last. Neither may cut the teardown short: a record
 // that cannot be read is said, and what this process holds is still stopped,
-// database included; a record that cannot be written is said, on stderr and in
-// the launcher's log, with the file and what the next `up` or `down` will read.
+// database included; a record that cannot be cleared is said, on stderr and in
+// the launcher's log, with what this stop established and nothing more: what
+// this process started was stopped, the record was not cleared and still
+// lists the processes of this run (its path), and what to do. It does not say
+// that every process the record names is stopped: a record that could not be
+// read was not swept, and the sweep leaves alone a process it cannot confirm.
 //
 // THE EXIT CODE IS 0 on that path too, and the reason is the supervisors. The
 // starts Nodal installs restart `up` when it exits with a failure (systemd
@@ -33,6 +37,8 @@ export interface ForegroundStopSteps {
   readonly clearRecord: () => void;
   /** Write one line in the launcher's log (never throws). */
   readonly logEvent: (detail: string) => void;
+  /** Where the record is, for the sentence that says it was not cleared. */
+  readonly recordPath: string;
 }
 
 function messageOf(err: unknown): string {
@@ -63,12 +69,10 @@ export async function stopForeground(steps: ForegroundStopSteps): Promise<0> {
     steps.clearRecord();
   } catch (err) {
     const next =
-      'Everything was stopped. The next `nodal-agents up` or `down` reads this old record: ' +
-      'every process it names was stopped here.';
+      `What this process started was stopped, but ${steps.recordPath} still lists the ` +
+      'processes of this run. Delete it once none of them is running.';
     console.error(chalk.red(`  ${messageOf(err)}`));
-    console.error(
-      chalk.yellow(`  Stopped, but the record of the processes was not cleared. ${next}`),
-    );
+    console.error(chalk.yellow(`  The record of the processes was not cleared. ${next}`));
     steps.logEvent(`the record of the processes was not cleared: ${messageOf(err)} ${next}`);
     return 0;
   }

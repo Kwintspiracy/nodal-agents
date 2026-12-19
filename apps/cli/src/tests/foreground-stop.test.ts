@@ -29,6 +29,7 @@ function steps(done: string[], fail: { read?: Error; clear?: Error } = {}): Fore
     logEvent: (detail) => {
       done.push(`logged: ${detail}`);
     },
+    recordPath: 'X',
     readRecorded: () => {
       if (fail.read) throw fail.read;
       done.push('read');
@@ -65,6 +66,32 @@ describe('up in the foreground, stopped @cap:installer-et-demarrer/moteur', () =
     expect(printed.at(-1)).toContain('Stopped. Goodbye!');
   });
 
+  // The record could not be read, so nothing it lists was swept: the sentence
+  // says only what this stop did, never that everything it names is stopped.
+  it('a record that cannot be read, then cannot be cleared: both said, and nothing claimed of what the record lists', async () => {
+    const done: string[] = [];
+    const errors: string[] = [];
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(' '));
+    });
+    const code = await stopForeground(
+      steps(done, {
+        read: new Error('The record of the processes at X cannot be read: EACCES'),
+        clear: new Error('The record of the processes at X could not be written: EACCES'),
+      }),
+    );
+    expect(done.slice(0, 3)).toEqual(['held stopped', 'swept nothing', 'database stopped']);
+    const err = errors.join('\n');
+    expect(err).toContain('cannot be read: EACCES');
+    expect(err).toContain('could not be written: EACCES');
+    expect(err).toContain(
+      'What this process started was stopped, but X still lists the processes of this run.',
+    );
+    expect(err).not.toMatch(/every process|Everything was stopped/i);
+    expect(done.at(-1)).not.toMatch(/every process|Everything was stopped/i);
+    expect(code).toBe(0);
+  });
+
   it('a record that cannot be read is said, and the database is still stopped', async () => {
     const done: string[] = [];
     const code = await stopForeground(
@@ -77,7 +104,7 @@ describe('up in the foreground, stopped @cap:installer-et-demarrer/moteur', () =
 
   // Exit code 0, because the starts Nodal installs restart `up` on a failure
   // (foreground-stop.ts, header): everything WAS stopped, as asked.
-  it('a record that cannot be written: said on stderr and in the launcher log, after everything is stopped; exit code 0', async () => {
+  it('a record that cannot be written: said on stderr and in the launcher log, after the other steps; exit code 0', async () => {
     const done: string[] = [];
     const errors: string[] = [];
     vi.mocked(console.error).mockImplementation((...args: unknown[]) => {
@@ -91,13 +118,14 @@ describe('up in the foreground, stopped @cap:installer-et-demarrer/moteur', () =
     expect(done.slice(0, 4)).toEqual(['read', 'held stopped', 'swept 4242', 'database stopped']);
     expect(done.slice(4)).toEqual([
       'logged: the record of the processes was not cleared: The record of the processes at X ' +
-        'could not be written: ENOSPC Everything was stopped. The next `nodal-agents up` or ' +
-        '`down` reads this old record: every process it names was stopped here.',
+        'could not be written: ENOSPC What this process started was stopped, but X still ' +
+        'lists the processes of this run. Delete it once none of them is running.',
     ]);
     const err = errors.join('\n');
     expect(err).toContain('could not be written: ENOSPC');
-    expect(err).toContain('Stopped, but the record of the processes was not cleared.');
-    expect(err).toContain('The next `nodal-agents up` or `down` reads this old record');
+    expect(err).toContain(
+      'The record of the processes was not cleared. What this process started was stopped, but X still lists the processes of this run.',
+    );
     expect(printed.join('\n')).not.toContain('Goodbye');
     expect(code).toBe(0);
   });
@@ -132,10 +160,10 @@ describe('up in the foreground, stopped: the exit code the process ends with @ca
 
   it('the record cannot be cleared: the process exits 0, said on stderr and in the launcher log', async () => {
     const { code, stderr } = await run('unclearable');
-    expect(stderr).toContain('Stopped, but the record of the processes was not cleared.');
+    expect(stderr).toContain('The record of the processes was not cleared.');
     expect(code).toBe(0);
     expect(readFileSync(join(home, 'logs', 'launcher.log'), 'utf-8')).toMatch(
-      / record-not-cleared the record of the processes was not cleared: The record of the processes at X could not be written: EACCES Everything was stopped\./,
+      / record-not-cleared the record of the processes was not cleared: The record of the processes at X could not be written: EACCES What this process started was stopped, but X still lists the processes of this run\./,
     );
   }, 60_000);
 
