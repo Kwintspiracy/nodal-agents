@@ -524,7 +524,7 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
     exec.mockImplementation(((file: string, args: readonly string[], options: unknown) => {
       const isWorkGrant =
         /(^|[\\/])icacls\.exe$/i.test(file) &&
-        args[1] === '/L' &&
+        args.includes('/grant:r') &&
         (args[0] ?? '').includes(WORK_FOLDER_PREFIX);
       if (isWorkGrant && when === 'before') change(args[0]!);
       const out = real(file, args, options as never);

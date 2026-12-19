@@ -570,7 +570,7 @@ describe('a file that carries a secret is written only into a private folder @ca
       exec.mockImplementation(((file: string, args: readonly string[], options: unknown) => {
         if (
           /(^|[\\/])icacls\.exe$/i.test(file) &&
-          args[1] === '/L' &&
+          args.includes('/grant:r') &&
           (args[0] ?? '').includes(WORK_FOLDER_PREFIX)
         ) {
           writeFileSync(join(args[0]!, 'planted.txt'), 'x');
