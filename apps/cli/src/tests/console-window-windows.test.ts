@@ -40,7 +40,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { launch } from '../lib/postgres-launch.ts';
 import { runDetachedUp } from '../commands/update.ts';
 import {
-  childrenOf,
   consolesUnder,
   ON_WINDOWS,
   PROBE,
@@ -70,14 +69,31 @@ const AWKWARD = 'nodal probe & 100% ^x !y (z)';
 /** An argument holding the same, and a variable name between percent signs. */
 const AWKWARD_ARG = 'a&b %PATH% ^c !d (e) f';
 
-/** The stand-in service: three console programs, its argv, then its own end. */
+/**
+ * The stand-in service: three console programs, its own pid and its argv in
+ * its log, then its end. It names ITSELF (`SERVICE PID`): the probe finds it
+ * by what it says, never by a parent that may have ended since. It ends when a
+ * `stop` file appears in its folder, or after 25 s, and ends what it started
+ * through the handles it holds: nothing is stopped by its number.
+ */
 const SERVICE = `
 const { spawn } = require('node:child_process');
+const { existsSync } = require('node:fs');
+const { join } = require('node:path');
+const started = [];
 for (let i = 0; i < 3; i++) {
-  spawn('cmd.exe', ['/d', '/c', 'ping -n 30 127.0.0.1 >NUL'], { stdio: 'ignore' });
+  started.push(spawn('ping', ['-n', '30', '127.0.0.1'], { stdio: 'ignore' }));
 }
+console.log('SERVICE PID ' + process.pid);
 console.log('SERVICE READY ' + JSON.stringify(process.argv.slice(2)));
-setTimeout(() => process.exit(0), 25000);
+const end = () => {
+  for (const c of started) c.kill();
+  process.exit(0);
+};
+setInterval(() => {
+  if (existsSync(join(__dirname, 'stop'))) end();
+}, 200);
+setTimeout(end, 25000);
 `;
 
 /**
@@ -145,6 +161,25 @@ function launcherEnv(d: string, file: string, args: readonly string[]): Record<s
   };
 }
 
+/** The pid the stand-in service wrote in its log about itself, if it has. */
+function declaredService(d: string): number | undefined {
+  const m = /SERVICE PID (\d+)/.exec(readFileSync(join(d, 'service.log'), 'utf8'));
+  return m === null ? undefined : Number(m[1]);
+}
+
+/**
+ * Ends what a case started, whatever its assertions said: the `stop` file
+ * asks the service to end itself and what it started (by its handles), then
+ * its tree, read now, is waited for, so its folder can be removed. A service
+ * that has not started yet sees the file at its first look and ends.
+ */
+async function stopService(d: string): Promise<void> {
+  writeFileSync(join(d, 'stop'), '');
+  const service = declaredService(d);
+  if (service === undefined) return;
+  await treeEnded(await read(), service, 60_000);
+}
+
 /**
  * Waits, up to `ms`, for every process of the tree read under `root` in
  * `reading` (the service and everything it started) to end, each known by its
@@ -176,38 +211,44 @@ async function treeEnded(reading: Reading, root: number, ms: number): Promise<vo
 
 /** After the launcher has exited: what the start left on the machine. */
 async function afterLaunch(d: string, before: Reading, expectedArgs: readonly string[]) {
-  const status = readFileSync(join(d, 'status.txt'), 'utf8');
-  step(`status: ${JSON.stringify(status)}`);
-  const cmd = Number(/CMD (\d+)/.exec(status)?.[1]);
-  const service = Number(/SERVICE (\d+)/.exec(status)?.[1]);
-  expect(status).not.toContain('ERROR');
-  expect(Number.isInteger(service) && service > 0).toBe(true);
-  await until(
-    'the service writes to its log',
-    () => readFileSync(join(d, 'service.log'), 'utf8').includes('SERVICE READY'),
-    20_000,
-  ).catch(() => undefined);
-  await new Promise((r) => setTimeout(r, 2_000));
-  const after = await read();
-  const seen = consolesUnder(before, after, service);
-  const logged = readFileSync(join(d, 'service.log'), 'utf8');
-  const serviceRow = after.procs.find((p) => p.pid === service);
-  step(
-    `cmd ${cmd} alive ${String(after.procs.some((p) => p.pid === cmd))}, service ${JSON.stringify(
-      serviceRow,
-    )}, ${JSON.stringify(seen)}; log: ${JSON.stringify(logged)}`,
-  );
-  // The service outlived its launcher, and cmd.exe ended with the launcher.
-  expect(serviceRow?.name.toLowerCase()).toBe('node.exe');
-  expect(after.procs.some((p) => p.pid === cmd && p.name.toLowerCase() === 'cmd.exe')).toBe(false);
-  // Nothing under it has a console of its own, and no console window appeared.
-  expect(seen.consoles).toEqual([]);
-  expect(seen.newWindows).toEqual([]);
-  // Its arguments arrived as written, and its output reached its log.
-  expect(logged).toContain(`SERVICE READY ${JSON.stringify(expectedArgs)}`);
-  // The service and what it started end by themselves (the stand-in's pings
-  // outlive it): wait for all of them, so their folder can be removed.
-  await treeEnded(after, service, 60_000);
+  try {
+    const status = readFileSync(join(d, 'status.txt'), 'utf8');
+    step(`status: ${JSON.stringify(status)}`);
+    const cmd = Number(/CMD (\d+)/.exec(status)?.[1]);
+    const service = Number(/SERVICE (\d+)/.exec(status)?.[1]);
+    expect(status).not.toContain('ERROR');
+    expect(Number.isInteger(service) && service > 0).toBe(true);
+    await until(
+      'the service writes to its log',
+      () => readFileSync(join(d, 'service.log'), 'utf8').includes('SERVICE READY'),
+      20_000,
+    ).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 2_000));
+    const after = await read();
+    const seen = consolesUnder(before, after, service);
+    const logged = readFileSync(join(d, 'service.log'), 'utf8');
+    const serviceRow = after.procs.find((p) => p.pid === service);
+    step(
+      `cmd ${cmd} alive ${String(after.procs.some((p) => p.pid === cmd))}, service ${JSON.stringify(
+        serviceRow,
+      )} (declared ${String(declaredService(d))}), ${JSON.stringify(seen)}; log: ${JSON.stringify(logged)}`,
+    );
+    // The pid recorded (outlivingServicePids, as `up` records it) is the
+    // service, as the service itself says.
+    expect(service).toBe(declaredService(d));
+    // The service outlived its launcher, and cmd.exe ended with the launcher.
+    expect(serviceRow?.name.toLowerCase()).toBe('node.exe');
+    expect(after.procs.some((p) => p.pid === cmd && p.name.toLowerCase() === 'cmd.exe')).toBe(
+      false,
+    );
+    // Nothing under it has a console of its own, and no console window appeared.
+    expect(seen.consoles).toEqual([]);
+    expect(seen.newWindows).toEqual([]);
+    // Its arguments arrived as written, and its output reached its log.
+    expect(logged).toContain(`SERVICE READY ${JSON.stringify(expectedArgs)}`);
+  } finally {
+    await stopService(d);
+  }
 }
 
 describe.runIf(PROBE && ON_WINDOWS)(
@@ -278,36 +319,43 @@ setTimeout(() => process.exit(0), 3000);
 `,
       );
       const before = await read();
-      const outcome = await launch({
-        file: process.execPath,
-        args: [join(d, 'pg_ctl.cjs')],
-        cwd: d,
-        env: { ...process.env },
-        output: { kind: 'pipes' },
-        boundMs: 60_000,
-      });
-      step(`pg_ctl stand-in: ${JSON.stringify(outcome)}`);
-      expect(outcome.exitCode).toBe(0);
-      expect(outcome.boundReached).toBe(false);
-      const cmd = Number(/CMD (\d+)/.exec(outcome.text)?.[1]);
-      await until(
-        'the server writes to its log',
-        () => readFileSync(join(d, 'service.log'), 'utf8').includes('SERVICE READY'),
-        20_000,
-      ).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 2_000));
-      const after = await read();
-      // The server is the node process that cmd.exe created.
-      const servers = childrenOf(after.procs, cmd).filter(
-        (p) => p.name.toLowerCase() === 'node.exe',
-      );
-      const seen = servers.map((s) => consolesUnder(before, after, s.pid));
-      step(`postgres path: servers ${JSON.stringify(servers)}, ${JSON.stringify(seen)}`);
-      expect(servers).toHaveLength(1);
-      expect(seen[0]!.consoles).toEqual([]);
-      expect(seen[0]!.newWindows).toEqual([]);
-      // The cmd.exe pg_ctl started, the server and what it started.
-      await treeEnded(after, cmd, 60_000);
+      try {
+        const outcome = await launch({
+          file: process.execPath,
+          args: [join(d, 'pg_ctl.cjs')],
+          cwd: d,
+          env: { ...process.env },
+          output: { kind: 'pipes' },
+          boundMs: 60_000,
+        });
+        step(`pg_ctl stand-in: ${JSON.stringify(outcome)}`);
+        expect(outcome.exitCode).toBe(0);
+        expect(outcome.boundReached).toBe(false);
+        const cmd = Number(/CMD (\d+)/.exec(outcome.text)?.[1]);
+        await until(
+          'the server writes to its log',
+          () => readFileSync(join(d, 'service.log'), 'utf8').includes('SERVICE READY'),
+          20_000,
+        ).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 2_000));
+        const after = await read();
+        // The server, as it names itself. The cmd.exe that started it has
+        // ended with the stand-in pg_ctl (libuv's job object), so nothing can
+        // be proved under its number any more: the parentage rule does not
+        // walk from a process that is gone.
+        const server = declaredService(d);
+        const serverRow = after.procs.find((p) => p.pid === server);
+        const seen = server === undefined ? undefined : consolesUnder(before, after, server);
+        step(
+          `postgres path: cmd ${cmd} alive ${String(after.procs.some((p) => p.pid === cmd))}, ` +
+            `server ${JSON.stringify(serverRow)} (declared ${String(server)}), ${JSON.stringify(seen)}`,
+        );
+        expect(serverRow?.name.toLowerCase()).toBe('node.exe');
+        expect(seen?.consoles).toEqual([]);
+        expect(seen?.newWindows).toEqual([]);
+      } finally {
+        await stopService(d);
+      }
     }, 180_000);
   },
 );

@@ -4,7 +4,7 @@
 // count the consoles of processes an earlier holder of a number created.
 
 import { describe, expect, it } from 'vitest';
-import { childrenOf, consolesUnder, treeOf, type Proc, type Reading } from './console-probe.ts';
+import { consolesUnder, treeOf, type Proc, type Reading } from './console-probe.ts';
 
 // Creation instants as .NET ticks, the form the probe reads.
 const T_STRANGER = '638400000000000000';
@@ -26,10 +26,6 @@ const reading = (p: Proc[]): Reading => ({ procs: p, windows: [], sessionId: 1 }
 describe('the console probe walks by the parentage rule (#844) @cap:installer-et-demarrer/moteur', () => {
   it('treeOf keeps what the service created and leaves what an earlier holder of its number created', () => {
     expect([...treeOf(procs, SERVICE)].sort((a, b) => a - b)).toEqual([SERVICE, 4200, 4201]);
-  });
-
-  it('childrenOf names only the processes the parent itself created', () => {
-    expect(childrenOf(procs, SERVICE).map((p) => p.pid)).toEqual([4200]);
   });
 
   it('consolesUnder counts the console of a worker, not the console of a stranger', () => {

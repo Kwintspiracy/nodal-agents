@@ -93,11 +93,6 @@ export function treeOf(procs: Proc[], root: number): Set<number> {
   return new Set<number>([root, ...descendantsIn(procs, root).map((p) => p.pid)]);
 }
 
-/** The processes `parent` itself created, by the same rule. */
-export function childrenOf(procs: Proc[], parent: number): Proc[] {
-  return descendantsIn(procs, parent).filter((p) => p.ppid === parent);
-}
-
 const CONSOLE_HOSTS = new Set(['conhost.exe', 'openconsole.exe']);
 const CONSOLE_WINDOW_CLASSES = new Set(['ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS']);
 
