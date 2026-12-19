@@ -4,20 +4,19 @@
 // replaces those two functions by pass-through spies (`vi.mock`) and hands them
 // here.
 //
-// Windows: the readings (before, of the list file's folder, after) are the
-// real PowerShell. The write is icacls.exe: its working folder made private
-// (the real tool, always), the folder's list by `/restore` (run on the folder
-// itself), then each secret file by `/reset`. The folder's `/restore` is the
-// real tool, but:
+// Windows: the readings (before and after) are the real PowerShell. The write
+// is icacls.exe: the folder's calls (`/grant:r`, then `/inheritance:r`, run on
+// the folder as resolved), then each secret file by `/reset`. The folder's
+// calls are the real tool, but:
 //   - `fail`: the first `/reset` of a file of the folder is not run, and
 //     stops as a failed tool stops (an error with its stderr): the folder
 //     really is set and its files are not;
 //   - `skip`: every `/reset` of a file of the folder is not run, and answers
 //     as if it had been: the reading after finds the files as they were;
-//   - `hang`: the folder's `/restore` runs with a 1 ms bound, so the real tool
+//   - `hang`: each call on the folder runs with a 1 ms bound, so the real tool
 //     really is cut and Node answers ETIMEDOUT, as it does past the product's
 //     own bound. The cut may come before the tool sets anything: what it
-//     proves is what the call that sets the permissions gives when it does not
+//     proves is what a call that sets the permissions gives when it does not
 //     answer within its bound, not a write cut halfway. A write stopped after
 //     the folder is set is proven by `fail` and `skip` only.
 // POSIX: the folder's chmod is the real one; the first chmod of a file inside
@@ -26,6 +25,7 @@
 import type { execFileSync } from 'node:child_process';
 import type { chmodSync } from 'node:fs';
 import type { Mock } from 'vitest';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 export type PermissionWriteInterruption = 'fail' | 'skip' | 'hang';
@@ -45,7 +45,10 @@ export function interruptPermissionWrite(
     readonly chmodSync: Mock<ChmodSyncFn> | null;
   },
 ): () => void {
-  const folder = resolve(dir);
+  // The folder as named, and as the product resolves it before any call.
+  const named = resolve(dir);
+  const real = existsSync(named) ? realpathSync(named) : named;
+  const isTheFolder = (p: string): boolean => p === named || p === real;
   const realExec = doubles.execFileSync.getMockImplementation();
   if (realExec === undefined) throw new Error('execFileSync is not a pass-through spy');
   doubles.execFileSync.mockImplementation(((
@@ -55,9 +58,10 @@ export function interruptPermissionWrite(
   ) => {
     const isIcacls = /(^|[\\/])icacls\.exe$/i.test(file);
     const target = resolve(args[0] ?? '');
-    const restoresFolder = isIcacls && args[1] === '/restore' && target === folder;
-    const resetsAFile = isIcacls && args[1] === '/reset' && dirname(target) === folder;
-    if (restoresFolder) {
+    const setsFolder =
+      isIcacls && (args[1] === '/grant:r' || args[1] === '/inheritance:r') && isTheFolder(target);
+    const resetsAFile = isIcacls && args[1] === '/reset' && isTheFolder(dirname(target));
+    if (setsFolder) {
       return realExec(file, args, (how === 'hang' ? { ...options, timeout: 1 } : options) as never);
     }
     if (!resetsAFile || how === 'hang') return realExec(file, args, options as never);
@@ -73,7 +77,7 @@ export function interruptPermissionWrite(
   if (chmod !== null && realChmod !== undefined) {
     chmod.mockImplementation((path, mode) => {
       const target = resolve(String(path));
-      if (target === folder || dirname(target) !== folder) {
+      if (isTheFolder(target) || !isTheFolder(dirname(target))) {
         realChmod(path, mode);
         return;
       }

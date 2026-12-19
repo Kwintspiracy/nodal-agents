@@ -40,7 +40,8 @@ import {
   privateFileFault,
   privateFolderFault,
   PRIVATE_FOLDER_ADVICE,
-  WORK_FOLDER_PREFIX,
+  PRIVATE_FOLDER_ENTRIES_ADVICE,
+  type Reading,
 } from '../private-folder';
 import { interruptPermissionWrite } from './fixtures/interrupted-permission-write';
 
@@ -406,6 +407,11 @@ describe('a file that carries a secret is written only into a private folder @ca
       `Refused to write ${file}: it carries a secret, and its folder ${dir} is not private`,
     );
     expect(err.message).toContain('Nothing secret was written');
+    // Windows: Users let in by an entry set on the folder, which Nodal does
+    // not remove; POSIX: a mode, which a disk that keeps permissions fixes.
+    expect(err.message).toContain(
+      process.platform === 'win32' ? PRIVATE_FOLDER_ENTRIES_ADVICE : PRIVATE_FOLDER_ADVICE,
+    );
     expect(err.message).toContain('NODALAI_HOME');
     expect(readFileSync(file, 'utf-8')).toBe('{"n":1}');
     expect(readdirSync(dir).sort()).toEqual(['config.json']);
@@ -449,16 +455,20 @@ describe('a file that carries a secret is written only into a private folder @ca
   });
 
   it('a folder made private by makeFolderPrivate takes secrets; what it held before is private too', () => {
-    const before = join(dir, 'already here.txt');
+    // Open by what it inherits (Windows): an entry set on the folder itself
+    // would be refused, never removed (nodal-instances.test.ts).
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    const before = join(home, 'already here.txt');
     writeFileSync(before, 'x');
-    openToOthers(dir);
-    makeFolderPrivate(dir);
-    replaceStateFile(join(dir, 'config.json'), '{"n":1}', SECRET);
-    expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe('{"n":1}');
+    openToOthers(process.platform === 'win32' ? dir : home);
+    makeFolderPrivate(home);
+    replaceStateFile(join(home, 'config.json'), '{"n":1}', SECRET);
+    expect(readFileSync(join(home, 'config.json'), 'utf-8')).toBe('{"n":1}');
     if (process.platform === 'win32') {
       expect(aclOf(sddlOf(before))).toEqual(PRIVATE_FILE_ACL);
     } else {
-      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(home).mode & 0o777).toBe(0o700);
     }
   });
 
@@ -553,53 +563,6 @@ describe('a file that carries a secret is written only into a private folder @ca
       expect(err.message).toContain('Nodal was setting the permissions of');
       expect(err.message).toContain('Nothing secret was written');
       expect(existsSync(target)).toBe(false);
-    },
-  );
-
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: a secret written in a new folder whose working folder was changed before Nodal made it private: its own refusal, nothing written',
-    () => {
-      const parent = join(dir, 'open parent');
-      mkdirSync(parent);
-      openToOthers(parent);
-      const target = join(parent, 'new', 'config.json');
-      // What another account that can write in the folder could do between
-      // the creation of the working folder and the call that makes it private.
-      const exec = vi.mocked(execFileSync);
-      const real = exec.getMockImplementation()!;
-      exec.mockImplementation(((file: string, args: readonly string[], options: unknown) => {
-        if (
-          /(^|[\\/])icacls\.exe$/i.test(file) &&
-          args.includes('/grant:r') &&
-          (args[0] ?? '').includes(WORK_FOLDER_PREFIX)
-        ) {
-          writeFileSync(join(args[0]!, 'planted.txt'), 'x');
-        }
-        return real(file, args, options as never);
-      }) as typeof execFileSync);
-      let err: StateFileError;
-      try {
-        err = catchError(() => replaceStateFile(target, '{"n":1}', SECRET));
-      } finally {
-        exec.mockImplementation(real);
-      }
-      expect(err.code).toBe('STATE_FILE_WORK_FOLDER_REFUSED');
-      expect(err.message).toContain(
-        `Refused to write ${target}: The folder ${join(parent, 'new')} holds a working folder Nodal cannot use`,
-      );
-      expect(err.message).toContain('is not empty (it holds planted.txt)');
-      expect(err.message).toContain('Nothing secret was written');
-      expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
-      // What was put there is not Nodal's to remove: the working folder is
-      // left as it is, named.
-      expect(err.message).toContain(
-        'it was left as it is (it holds what Nodal does not put in a working folder (planted.txt))',
-      );
-      expect(existsSync(target)).toBe(false);
-      const left = readdirSync(join(parent, 'new'));
-      expect(left).toHaveLength(1);
-      expect(left[0]!.startsWith(WORK_FOLDER_PREFIX)).toBe(true);
-      expect(readdirSync(join(parent, 'new', left[0]!))).toEqual(['planted.txt']);
     },
   );
 
@@ -706,16 +669,33 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
   const ME = 'S-1-5-21-1-2-3-1001';
   const OTHER = 'S-1-5-21-1-2-3-1002';
   const OPEN = `D:AI(A;OICI;FR;;;BU)(A;OICIID;FA;;;${ME})`;
+  const NOT_PRIVATE = 'PRIVATE_FOLDER_NOT_PRIVATE';
+  const EXPLICIT = 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
+  /** The two icacls.exe calls Nodal may run on a folder, in their order. */
+  const SET = (dir: string): string[] => [
+    dir,
+    '/grant:r',
+    `*${ME}:(OI)(CI)F`,
+    '*S-1-5-18:(OI)(CI)F',
+    '*S-1-5-32-544:(OI)(CI)F',
+  ];
+  const CUT = (dir: string): string[] => [dir, '/inheritance:r'];
+  const folder = (sddl: string, files: [string, string][] = []): Reading => ({
+    me: ME,
+    folder: { sddl },
+    files: new Map(files.map(([p, s]) => [p, { sddl: s }])),
+  });
+
   it('another owner refuses the whole before anything is written, the open list included', () => {
-    expect(
-      planPrivacy('/n', { me: ME, folder: { sddl: `O:${OTHER}${OPEN}` }, files: new Map() }),
-    ).toEqual({
+    expect(planPrivacy('/n', folder(`O:${OTHER}${OPEN}`))).toEqual({
       refuse: `its owner is ${OTHER}, another account, which could change who may open it`,
+      code: NOT_PRIVATE,
     });
     expect(
       planPrivacy('/n', { me: 1000, folder: { uid: 1001, mode: 0o755 }, files: new Map() }),
     ).toEqual({
       refuse: 'it belongs to user 1001, not to the user running Nodal (1000)',
+      code: NOT_PRIVATE,
     });
     // A secret file of another account refuses its folder too.
     expect(
@@ -726,9 +706,11 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
       }),
     ).toEqual({
       refuse: '/n/secrets.key: it belongs to user 0, not to the user running Nodal (1000)',
+      code: NOT_PRIVATE,
     });
   });
-  it('what is ours and open is changed, what is private is left alone', () => {
+
+  it('POSIX: what is ours and open is changed by its mode, what is private is left alone', () => {
     expect(
       planPrivacy('/n', {
         me: 1000,
@@ -741,14 +723,158 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     ).toEqual({
       change: ['/n', '/n/secrets.key'],
       why: 'its mode 755 lets other users in; /n/secrets.key: its mode 644 lets other users in',
+      icacls: [],
     });
+  });
+
+  // Windows. Each row: the folder's list as read, and what Nodal does: the
+  // icacls.exe calls in their order, or the refusal, nothing written. Rows
+  // marked "read" are lists read on CI Windows (#1217's measures), the
+  // account's SID replaced by the test's; the others are built.
+  const D = 'C:\\n';
+  const rows: [string, string, readonly (readonly string[])[] | { code: string; says: string }][] =
+    [
+      [
+        'private by inheritance (a folder of the profile, list read): nothing written',
+        `O:${ME}G:${ME}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
+        [],
+      ],
+      [
+        'set private by Nodal: nothing written',
+        `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`,
+        [],
+      ],
+      [
+        'private, with a deny, CREATOR OWNER and OWNER RIGHTS set on it: nothing written',
+        `O:${ME}D:PAI(D;OICI;FA;;;BU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;OICIIO;GA;;;CO)(A;;RC;;;OW)`,
+        [],
+      ],
+      [
+        'open by inheritance from a folder of the runner (list read): set, then cut',
+        `O:BAD:AI(A;OICIID;0x1301bf;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
+        [SET(D), CUT(D)],
+      ],
+      [
+        'open by inheritance, the account already handed full control on it: set all the same, then cut',
+        `O:${ME}D:AI(A;OICI;FA;;;${ME})(A;OICIID;FR;;;BU)(A;OICIID;FA;;;SY)`,
+        [SET(D), CUT(D)],
+      ],
+      [
+        'a deny, CREATOR OWNER, OWNER RIGHTS and the account’s narrower entry set on it, Users inherited: set, cut, and nothing of them removed',
+        `O:${ME}D:AI(D;OICI;FR;;;BG)(A;OICIIO;FA;;;CO)(A;;RC;;;OW)(A;;FR;;;${ME})(A;OICIID;FR;;;BU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
+        [SET(D), CUT(D)],
+      ],
+      [
+        'protected, nobody else let in, the account without its entry: set only, nothing cut',
+        `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`,
+        [SET(D)],
+      ],
+      [
+        'the account’s entry not handed down to files: set only',
+        `O:${ME}D:PAI(A;;FA;;;${ME})(A;OICI;FA;;;SY)`,
+        [SET(D)],
+      ],
+      [
+        'every kind of entry set on it, Users and Authenticated Users among them (list read): refused',
+        `O:${ME}D:AI(D;OICI;FR;;;BG)(A;OICIIO;FA;;;CO)(A;OICI;FR;;;AU)(A;;FR;;;BU)(A;;FR;;;${ME})(A;OICIID;0x1301bf;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
+        {
+          code: EXPLICIT,
+          says: 'entries set on the folder itself let other accounts in (AU, BU: D:AI(',
+        },
+      ],
+      [
+        'one entry set on it for another account, handed down to nothing: refused',
+        `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;RC;;;${OTHER})`,
+        { code: EXPLICIT, says: `let other accounts in (${OTHER}: D:PAI(` },
+      ],
+      [
+        'the profile folder of a new standard account (list read): an entry Windows set for a capability, refused',
+        `O:${ME}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;0x100020;;;S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575)`,
+        { code: EXPLICIT, says: 'let other accounts in (S-1-15-3-65536-599108337-' },
+      ],
+      [
+        'the root of a data drive (read): its owner refuses it first',
+        'O:NSG:NSD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
+        { code: NOT_PRIVATE, says: 'its owner is NS, another account' },
+      ],
+      [
+        'the same root owned by Administrators (built): its entries refuse it',
+        'O:BAG:SYD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
+        {
+          code: EXPLICIT,
+          says: 'entries set on the folder itself let other accounts in (WD, BU: D:(',
+        },
+      ],
+      [
+        'the root of the system drive (read): its owner refuses it',
+        'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:AI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176)',
+        { code: NOT_PRIVATE, says: 'its owner is S-1-5-80-956008885-' },
+      ],
+      [
+        'no access list at all: refused, as a disk that keeps no per-user permissions',
+        `O:${ME}D:NO_ACCESS_CONTROL`,
+        { code: NOT_PRIVATE, says: 'it has no access list, so every account may open it' },
+      ],
+    ];
+  for (const [name, sddl, expected] of rows) {
+    it(`Windows: ${name}`, () => {
+      const plan = planPrivacy(D, folder(sddl));
+      if (Array.isArray(expected)) {
+        expect(plan).toMatchObject({ icacls: expected });
+        expect(plan).toMatchObject({ change: expected.length > 0 ? [D] : [] });
+        // Nodal never removes an entry: no call but these two.
+        for (const call of (plan as { icacls: readonly (readonly string[])[] }).icacls) {
+          expect(['/grant:r', '/inheritance:r']).toContain(call[1]);
+        }
+      } else {
+        const { code, says } = expected as { code: string; says: string };
+        expect(plan).toEqual({ refuse: expect.stringContaining(says), code });
+      }
+    });
+  }
+
+  it('Windows: the folder, then its secret files, in that order; a file is set back to what it inherits', () => {
+    const plan = planPrivacy(
+      D,
+      folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`, [
+        [`${D}\\config.json`, `O:${ME}D:AI(A;ID;FA;;;${ME})`],
+        [`${D}\\secrets.key`, `O:${ME}D:AI(A;;FR;;;BU)(A;ID;FA;;;${ME})`],
+      ]),
+    );
+    expect(plan).toEqual({
+      change: [D, `${D}\\secrets.key`],
+      why: expect.stringContaining(
+        `; ${D}\\secrets.key: its access list lets other accounts in (BU`,
+      ),
+      icacls: [SET(D), CUT(D), [`${D}\\secrets.key`, '/reset']],
+    });
+  });
+
+  it('Windows: a refused folder refuses its files with it: nothing written, not even a file', () => {
     expect(
-      planPrivacy('C:\\n', {
-        me: ME,
-        folder: { sddl: `O:${ME}D:PAI(A;OICI;FA;;;${ME})` },
-        files: new Map([['C:\\n\\secrets.key', { sddl: `O:${ME}D:AI(A;ID;FA;;;${ME})` }]]),
-      }),
-    ).toEqual({ change: [], why: '' });
+      planPrivacy(
+        D,
+        folder(`O:${ME}D:AI(A;OICI;FR;;;BU)(A;OICIID;FA;;;${ME})`, [
+          [`${D}\\secrets.key`, `O:${ME}D:AI(A;;FR;;;BU)(A;ID;FA;;;${ME})`],
+        ]),
+      ),
+    ).toEqual({
+      refuse: expect.stringContaining('entries set on the folder itself'),
+      code: EXPLICIT,
+    });
+  });
+
+  it('Windows: a folder named by a junction: the calls go to the folder it leads to, what is said names it as given', () => {
+    const plan = planPrivacy(
+      'C:\\link',
+      folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`),
+      'C:\\real',
+    );
+    expect(plan).toEqual({
+      change: ['C:\\link'],
+      why: expect.stringContaining('lets other accounts in (BU'),
+      icacls: [SET('C:\\real'), CUT('C:\\real')],
+    });
   });
 });
 

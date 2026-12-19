@@ -56,6 +56,7 @@ import { homedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
 import {
   PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_ENTRIES_ADVICE,
   PrivateFolderError,
   assertPrivateFolder,
   makeFolderPrivate,
@@ -155,7 +156,6 @@ export type StateFileErrorCode =
   | 'STATE_FILE_NOT_PRIVATE'
   | 'STATE_FILE_TOOL_TIMEOUT'
   | 'STATE_FILE_TOOL_FAILED'
-  | 'STATE_FILE_WORK_FOLDER_REFUSED'
   | 'STATE_FILE_EXISTS';
 
 /**
@@ -323,16 +323,7 @@ export function secretStateFiles(
 
 /** The refusal of a secret write: its folder is not private, or could not be checked. */
 function notPrivate(target: string, err: PrivateFolderError): StateFileError {
-  if (err.code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED') {
-    return new StateFileError(
-      'STATE_FILE_WORK_FOLDER_REFUSED',
-      target,
-      `Refused to write ${target}: ${err.message}\n` +
-        'Nothing secret was written, and the file on disk is the one that was there before. ' +
-        `Remove the working folder named above if it is still there, check which other accounts can write in ${err.folder}, then try again.`,
-    );
-  }
-  if (err.code !== 'PRIVATE_FOLDER_NOT_PRIVATE') {
+  if (err.code !== 'PRIVATE_FOLDER_NOT_PRIVATE' && err.code !== 'PRIVATE_FOLDER_EXPLICIT_ENTRIES') {
     const late = err.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT';
     return new StateFileError(
       late ? 'STATE_FILE_TOOL_TIMEOUT' : 'STATE_FILE_TOOL_FAILED',
@@ -352,7 +343,9 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
     `Refused to write ${target}: it carries a secret, and its folder ${err.folder} is not ` +
       `private to the account running Nodal (${err.reason}).\n` +
       'Nothing secret was written, and the file on disk is the one that was there before.\n' +
-      PRIVATE_FOLDER_ADVICE,
+      (err.code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+        ? PRIVATE_FOLDER_ENTRIES_ADVICE
+        : PRIVATE_FOLDER_ADVICE),
   );
 }
 

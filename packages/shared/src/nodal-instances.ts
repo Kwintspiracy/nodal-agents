@@ -35,6 +35,7 @@ import { posix, win32 } from 'node:path';
 import { z } from 'zod';
 import {
   PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_ENTRIES_ADVICE,
   PrivateFolderError,
   assertPrivateFolder,
   describePrivacyChange,
@@ -269,12 +270,11 @@ export class NodalHomeNotPrivateError extends Error {
         (cause.code === 'PRIVATE_FOLDER_NOT_PRIVATE'
           ? 'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
             PRIVATE_FOLDER_ADVICE
-          : cause.code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED'
-            ? // The working folder, not the Nodal folder: moving the Nodal
-              // folder is not the remedy, and is not said.
-              'Nodal did not start: it does not use a working folder it cannot trust. ' +
-              'Remove the one named above if it is still there, check which other accounts ' +
-              'can write in the Nodal folder, then start again.'
+          : cause.code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+            ? // Entries someone set on the folder: Nodal does not remove them,
+              // and a disk is not the cause, so the disk advice is not said.
+              'Nodal did not start: it does not run from a folder other accounts can open.\n' +
+              PRIVATE_FOLDER_ENTRIES_ADVICE
             : // Nodal could not read or set the permissions: nothing is said of
               // the folder, and moving it would change nothing.
               (cause.phase === 'setting'

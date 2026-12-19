@@ -75,8 +75,9 @@ describe('the start lock and the permission reader run the system Windows PowerS
       const dir = join(parent, 'home');
       try {
         mkdirSync(dir);
-        // Open to Users, so that the write is needed too.
-        execFileSync(systemToolPath('icacls.exe'), [dir, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
+        // Open to Users by what it inherits, so that the write is needed too
+        // (an entry set on the folder itself would be refused, not written).
+        execFileSync(systemToolPath('icacls.exe'), [parent, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
           stdio: 'ignore',
           windowsHide: true,
         });
@@ -85,12 +86,11 @@ describe('the start lock and the permission reader run the system Windows PowerS
         makeFolderPrivate(dir);
         const calls = vi.mocked(execFileSync).mock.calls;
         const programs = calls.map((c) => c[0]);
-        // The reading; the list file's folder made private, then read; the
-        // folder's list; the reading after.
+        // The reading; the folder's three entries set, then its inheritance
+        // cut; the reading after.
         expect(programs).toEqual([
           windowsPowerShellPath(),
           systemToolPath('icacls.exe'),
-          windowsPowerShellPath(),
           systemToolPath('icacls.exe'),
           windowsPowerShellPath(),
         ]);

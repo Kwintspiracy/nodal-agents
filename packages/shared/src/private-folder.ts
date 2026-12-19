@@ -29,53 +29,49 @@
 // chemin complet, quel que soit le dossier (mesuré). Un fichier CRÉÉ dans un
 // dossier privé en hérite ; un fichier déjà là doit donc être lu lui aussi.
 //
-// ÉCRIRE LES DROITS, seulement quand il le faut, et jamais sur ce qui n'est pas
-// à ce compte : on lit d'abord (propriétaire et listes), on refuse un dossier ou
-// un fichier d'un autre compte sans rien y changer, puis on écrit les listes
-// voulues (Windows : la liste exacte du dossier posée d'un coup par icacls.exe,
-// pas retirée puis remise, puis chaque fichier secret rendu à ce qu'il hérite ;
-// POSIX : un chmod par chemin). Ce qui a changé est rendu, avec ce qu'il y
-// avait ; un refus venu après le début de l'écriture dit ce qui était en train
-// de changer, et un refus venu après une écriture réussie dit ce qui a changé
-// (`withChanges`) : tout droit changé est dit, sur tout chemin.
+// ÉCRIRE LES DROITS, seulement quand il le faut, et sans jamais défaire ce que
+// quelqu'un a posé : on lit d'abord (propriétaire et listes), on refuse sans
+// rien y changer un dossier ou un fichier d'un autre compte, et un dossier dont
+// une entrée POSÉE SUR LUI (pas héritée) ouvre à un autre compte. Sinon, sous
+// Windows, Nodal pose ses trois entrées sur le dossier puis cesse d'hériter
+// (`folderNeed`), et rend chaque fichier secret à ce qu'il hérite ; sous POSIX,
+// un chmod par chemin. La différence est voulue : un fichier secret est une
+// donnée de Nodal, dans un dossier déjà privé, et `/reset` en retire les
+// entrées posées sur lui ; le dossier est un lieu que la personne a pu choisir
+// ou partager, et Nodal n'y défait rien. Ce qui a changé est rendu, avec ce qu'il y avait ; un
+// refus venu après le début de l'écriture dit ce qui était en train de changer.
+//
+// LE CHEMIN est résolu UNE fois (liens et jonctions), et ce même chemin va au
+// lecteur et à l'écriture : Get-Acl et icacls.exe, sur une jonction, lisent et
+// changent la jonction elle-même, pas le dossier où vont les fichiers (mesuré
+// sur CI Windows, #1217).
 //
 // LES OUTILS, sous Windows : le compte par whoami.exe, les listes par Get-Acl
-// (Windows PowerShell 5.1), l'écriture par icacls.exe, tous par leur chemin
-// complet (windows-system-tools.ts). Aucun appel de méthode .NET : une machine
-// gérée peut imposer à PowerShell le mode de langage contraint, qui les refuse
-// (mesuré sur CI Windows, #1217) ; ces trois outils y répondent pareil.
+// (Windows PowerShell 5.1), l'écriture par icacls.exe en ligne de commande,
+// tous par leur chemin complet (windows-system-tools.ts). Aucun appel de
+// méthode .NET : une machine gérée peut imposer à PowerShell le mode de langage
+// contraint, qui les refuse (mesuré sur CI Windows, #1217) ; ces trois outils y
+// répondent pareil. Aucune forme qui demande un privilège qu'un compte
+// ordinaire n'a pas (`/restore` en demande un : mesuré, refusé sans élévation).
 //
 // Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
-// 0,8 s froid ; une écriture, deux icacls.exe pour le dossier (le dossier de
-// travail où s'écrit la liste, rendu privé, puis la liste) et un par fichier
-// secret, une lecture de plus (ce dossier de travail), une passe sur tout ce
-// que le dossier contient (1,0 à 1,1 s pour 20 000 fichiers sur CI Windows),
-// puis la lecture d'après. Un dossier est lu UNE fois par processus (`knownPrivate`, plus bas) :
+// 0,8 s froid ; une écriture, au plus deux icacls.exe pour le dossier, chacun
+// une passe sur tout ce qu'il contient (1,4 à 2,2 s pour 20 000 fichiers sous
+// un compte ordinaire sur CI Windows), un par fichier secret, puis la lecture
+// d'après. Un dossier est lu UNE fois par processus (`knownPrivate`, plus bas) :
 // un démarrage le lit trois fois, une par processus qui l'ouvre (`up`, le
 // runner, le tableau de bord).
 //
 // Une borne par phase (`SYSTEM_TOOL_TIMEOUT_MS`), la lecture, puis l'écriture
 // avec sa relecture ; la dépasser est une erreur à part
 // (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un
-// oui. Une ouverture entière dure donc au plus deux bornes (la passe sur les
-// dossiers de travail laissés ne lance aucun outil). Un outil qui échoue
+// oui. Une ouverture entière dure donc au plus deux bornes. Un outil qui échoue
 // est une autre erreur (`PRIVATE_FOLDER_TOOL_FAILED`) : Nodal n'a pas pu lire
 // ou poser les droits, ce qui ne dit rien du dossier.
 
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmdirSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, resolve, win32 } from 'node:path';
+import { resolve, win32 } from 'node:path';
 import { windowsPowerShellArgs, windowsPowerShellPath } from './windows-powershell';
 import { systemToolPath } from './windows-system-tools';
 
@@ -102,18 +98,23 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
 
 /**
  * Why a folder is refused: it is not private (the folder's fault: another
- * owner, another account let in, a disk that keeps no per-user permissions),
- * or Nodal could not read or set its permissions (a tool past its bound, a
- * tool that failed), which says nothing of the folder, or the working folder
- * Nodal uses to set them is not one it can use (`workFolderFault`), which
- * says that another account can write in the folder, not that the folder
- * must move.
+ * owner, another account let in, a disk that keeps no per-user permissions);
+ * entries set on the folder itself let other accounts in, which Nodal does not
+ * remove (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`: the remedy is the person's, not a
+ * move of the folder for a disk's sake); or Nodal could not read or set its
+ * permissions (a tool past its bound, a tool that failed), which says nothing
+ * of the folder.
  */
 export type PrivateFolderErrorCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
+  | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
   | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-  | 'PRIVATE_FOLDER_TOOL_FAILED'
-  | 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED';
+  | 'PRIVATE_FOLDER_TOOL_FAILED';
+
+/** The refusals that come from what was read, before anything is written. */
+export type PrivateFolderRefusalCode =
+  | 'PRIVATE_FOLDER_NOT_PRIVATE'
+  | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
 
 /** Whether a tool that failed or ran past its bound was reading the permissions, or setting them. */
 export type PrivateFolderPhase = 'checking' | 'setting';
@@ -132,13 +133,11 @@ export class PrivateFolderError extends Error {
     phase: PrivateFolderPhase = 'checking',
   ) {
     super(
-      code === 'PRIVATE_FOLDER_NOT_PRIVATE'
+      code === 'PRIVATE_FOLDER_NOT_PRIVATE' || code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
         ? `The folder ${folder} is not private to the account running Nodal: ${reason}.`
-        : code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED'
-          ? `The folder ${folder} holds a working folder Nodal cannot use: ${reason}.`
-          : phase === 'setting'
-            ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
-            : `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`,
+        : phase === 'setting'
+          ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
+          : `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`,
     );
     this.name = 'PrivateFolderError';
     this.code = code;
@@ -157,6 +156,17 @@ export const PRIVATE_FOLDER_ADVICE =
   'point NODALAI_HOME at it; under WSL, keep it in the Linux file system (the default, ' +
   '~/.nodalai).';
 
+/**
+ * What to do about entries set on a folder that let other accounts in
+ * (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`). Someone set them: Nodal does not undo
+ * them, the person does, or chooses another folder.
+ */
+export const PRIVATE_FOLDER_ENTRIES_ADVICE =
+  "Nodal does not remove entries someone set on a folder. Remove them yourself from the folder's " +
+  'Security properties, or use another folder (NODALAI_HOME for the Nodal folder, ' +
+  'NODALAI_CONFIG_PATH for a config kept elsewhere). The root of a drive holds such entries ' +
+  'for every account: use a folder inside it.';
+
 /** A permission Nodal changed, and what it was before: said once, by whoever opened the folder. */
 export interface PrivacyChange {
   readonly path: string;
@@ -166,7 +176,6 @@ export interface PrivacyChange {
 
 /** The change in one line, for a log or a terminal. */
 export function describePrivacyChange(change: PrivacyChange): string {
-  if (change.after === 'removed') return `Nodal removed ${change.path}: ${change.before}.`;
   return (
     `Nodal made ${change.path} private to the account running it. ` +
     `Its permissions were: ${change.before}. They are now: ${change.after}.`
@@ -277,11 +286,6 @@ function admitted(principal: string, sid: string): boolean {
   return sddlNamesOf(sid).includes(principal) || ADMITTED_WINDOWS_PRINCIPALS.includes(principal);
 }
 
-/** The access list Nodal sets on a folder it makes private: three entries, handed down. */
-function privateFolderSddl(sid: string): string {
-  return `D:PAI(A;OICI;FA;;;${sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`;
-}
-
 /** The access list part of `sddl`, as it is read (`D:…`), for a message. */
 function daclText(sddl: string): string {
   return /D:[A-Z_]*(?:\([^)]*\))*/.exec(sddl)?.[0] ?? sddl;
@@ -329,16 +333,7 @@ function folderDaclFault(sddl: string, sid: string): string | null {
   if (others.length > 0) {
     return `its access list lets other accounts in (${others.join(', ')}: ${daclText(sddl)})`;
   }
-  const handedDown = entries.some(
-    ([type, flags, rights, , , who]) =>
-      type === 'A' &&
-      /OI/.test(flags ?? '') &&
-      /CI/.test(flags ?? '') &&
-      !/IO/.test(flags ?? '') &&
-      /^(FA|0x1f01ff)$/.test(rights ?? '') &&
-      sddlNamesOf(sid).includes(who ?? ''),
-  );
-  if (!handedDown) {
+  if (!handsDownFullControl(entries, sid)) {
     return `its access list does not hand the account full control down to what it holds (${daclText(sddl)})`;
   }
   return null;
@@ -416,9 +411,18 @@ function windowsReading(files: readonly string[], lines: readonly string[]): Rea
   return { me: sid, folder: { sddl: folder.trim() }, files: seen };
 }
 
-function readWindows(dir: string, files: readonly string[], deadline: number): Reading {
+/**
+ * Read `target` (the folder as the tools are given it) and `files`; a tool
+ * that fails or runs past its bound names the folder as `shownAs`.
+ */
+function readWindows(
+  target: string,
+  files: readonly string[],
+  deadline: number,
+  shownAs: string = target,
+): Reading {
   const out = runTool(
-    dir,
+    shownAs,
     // The program, its arguments and the module path pinned first come from
     // windows-powershell.ts, like every PowerShell Nodal runs.
     windowsPowerShellPath(),
@@ -426,7 +430,7 @@ function readWindows(dir: string, files: readonly string[], deadline: number): R
     {
       ...process.env,
       NODAL_WHOAMI: systemToolPath('whoami.exe'),
-      NODAL_PRIVATE_PATHS: [dir, ...files].join('\n'),
+      NODAL_PRIVATE_PATHS: [target, ...files].join('\n'),
     },
     'reading the permissions',
     deadline,
@@ -450,18 +454,25 @@ function readPosix(dir: string, files: readonly string[]): Reading {
 }
 
 /**
- * Read `dir` and the files named, within one bound. What could not be read is
- * `PRIVATE_FOLDER_TOOL_FAILED` (or `_TOOL_TIMEOUT`): Nodal could not check,
- * which is never "not private", nor a yes.
+ * Read `target` and the files named, within one bound. What could not be read
+ * is `PRIVATE_FOLDER_TOOL_FAILED` (or `_TOOL_TIMEOUT`), the folder named as
+ * `shownAs`: Nodal could not check, which is never "not private", nor a yes.
  */
-function read(dir: string, files: readonly string[], deadline: number): Reading {
+function read(
+  target: string,
+  files: readonly string[],
+  deadline: number,
+  shownAs: string = target,
+): Reading {
   try {
-    return HOST_IS_WINDOWS ? readWindows(dir, files, deadline) : readPosix(dir, files);
+    return HOST_IS_WINDOWS
+      ? readWindows(target, files, deadline, shownAs)
+      : readPosix(target, files);
   } catch (err) {
     if (err instanceof PrivateFolderError) throw err;
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_TOOL_FAILED',
-      dir,
+      shownAs,
       `its permissions could not be read: ${toolOutput(err)}`,
     );
   }
@@ -474,22 +485,113 @@ function boundFromNow(): number {
 
 // ─── What to do about it ─────────────────────────────────────────────────────
 
-/** What one path needs: nothing, a refusal (not ours to change), or a change. */
-type Need = { readonly refuse: string } | { readonly change: string } | null;
+/**
+ * What one path needs: nothing, a refusal before anything is written (not
+ * Nodal's to change), or a change, with the icacls.exe calls that make it on
+ * Windows, in order (none on POSIX, where a change is one `chmod`).
+ */
+type Need =
+  | { readonly refuse: string; readonly code: PrivateFolderRefusalCode }
+  | { readonly change: string; readonly icacls: readonly (readonly string[])[] }
+  | null;
 
-function needOf(seen: Seen, me: string | number, isFolder: boolean): Need {
+/** Whether an entry's flags (`OICIID`…) say it was inherited from the folder above. */
+function isInherited(flags: string | undefined): boolean {
+  const pairs: string[] = (flags ?? '').match(/../g) ?? [];
+  return pairs.includes('ID');
+}
+
+/** Whether `entries` hand the account `sid` full control down to files and subfolders. */
+function handsDownFullControl(entries: readonly string[][], sid: string): boolean {
+  return entries.some(
+    ([type, flags, rights, , , who]) =>
+      type === 'A' &&
+      /OI/.test(flags ?? '') &&
+      /CI/.test(flags ?? '') &&
+      !/IO/.test(flags ?? '') &&
+      /^(FA|0x1f01ff)$/.test(rights ?? '') &&
+      sddlNamesOf(sid).includes(who ?? ''),
+  );
+}
+
+/**
+ * What Nodal does to a FOLDER's list on Windows, from the list as read: Nodal
+ * makes its folder private by setting its three entries on it and by no
+ * longer inheriting. It never removes an entry set on the folder itself: one
+ * that lets another account in was set by someone, on purpose or by Windows
+ * (a drive's root, a folder shared with a second account, a folder restored
+ * with its permissions), and it is refused, nothing written, named with what
+ * was read, like a folder another account owns.
+ *
+ *   - CUT (`/inheritance:r`): an entry INHERITED from the folder above lets
+ *     another account in. The folder keeps only the entries set on it.
+ *   - SET (`/grant:r`, the account, SYSTEM and Administrators, full control
+ *     handed down to files and subfolders): before a cut, so that the three
+ *     are there once the inherited ones are gone; or when the account does not
+ *     have its full control handed down.
+ *   - REFUSE: an entry SET ON THE FOLDER lets another account in; or the
+ *     folder has no list at all, which no write of entries makes private.
+ *
+ * Left as they are: deny entries, CREATOR OWNER and OWNER RIGHTS, and the
+ * account's other entries (`/grant:r` keeps an entry of the account whose
+ * flags differ: measured). Two calls, never one: a single icacls.exe call that
+ * did both applied them in an order of its own (measured on CI Windows).
+ *
+ * `target` is the folder as the tools are given it (resolved once, links
+ * followed).
+ */
+function folderNeed(target: string, sddl: string, sid: string): Need {
+  const entries = daclEntries(sddl);
+  if (entries === null) {
+    return {
+      refuse: `it has no access list, so every account may open it (${sddl}): the disk does not keep per-user permissions`,
+      code: 'PRIVATE_FOLDER_NOT_PRIVATE',
+    };
+  }
+  const setOnIt = othersLetIn(
+    entries.filter(([, flags]) => !isInherited(flags)),
+    sid,
+  );
+  if (setOnIt.length > 0) {
+    return {
+      refuse: `entries set on the folder itself let other accounts in (${setOnIt.join(', ')}: ${daclText(sddl)})`,
+      code: 'PRIVATE_FOLDER_EXPLICIT_ENTRIES',
+    };
+  }
+  const cut =
+    othersLetIn(
+      entries.filter(([, flags]) => isInherited(flags)),
+      sid,
+    ).length > 0;
+  if (!cut && handsDownFullControl(entries, sid)) return null;
+  const icacls: string[][] = [
+    [target, '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'],
+  ];
+  if (cut) icacls.push([target, '/inheritance:r']);
+  return { change: folderDaclFault(sddl, sid) ?? 'its access list is not private', icacls };
+}
+
+function needOf(target: string, seen: Seen, me: string | number, isFolder: boolean): Need {
   if ('sddl' in seen) {
     const sid = String(me);
     const owner = ownerFault(seen.sddl, sid);
-    if (owner !== null) return { refuse: owner };
-    const access = isFolder ? folderDaclFault(seen.sddl, sid) : fileDaclFault(seen.sddl, sid);
-    return access === null ? null : { change: access };
+    if (owner !== null) return { refuse: owner, code: 'PRIVATE_FOLDER_NOT_PRIVATE' };
+    if (isFolder) return folderNeed(target, seen.sddl, sid);
+    // A secret FILE is Nodal's own data, written by it in a folder already
+    // private: `/reset` sets it back to what it inherits from that folder,
+    // which removes an entry set on it. The folder is a place the person may
+    // have chosen or shared: there, Nodal undoes nothing.
+    const access = fileDaclFault(seen.sddl, sid);
+    return access === null ? null : { change: access, icacls: [[target, '/reset']] };
   }
   if (seen.uid !== me) {
-    return { refuse: `it belongs to user ${seen.uid}, not to the user running Nodal (${me})` };
+    return {
+      refuse: `it belongs to user ${seen.uid}, not to the user running Nodal (${me})`,
+      code: 'PRIVATE_FOLDER_NOT_PRIVATE',
+    };
   }
   if ((seen.mode & 0o077) !== 0) {
-    return { change: `its mode ${seen.mode.toString(8)} lets other users in` };
+    return { change: `its mode ${seen.mode.toString(8)} lets other users in`, icacls: [] };
   }
   return null;
 }
@@ -504,49 +606,66 @@ function within(dir: string, path: string, fault: string): string {
   return path === dir ? fault : `${path}: ${fault}`;
 }
 
+/** What `planPrivacy` decides. */
+export type PrivacyPlan =
+  | { readonly refuse: string; readonly code: PrivateFolderRefusalCode }
+  | {
+      /** The paths whose permissions are written, the folder (as `dir`) first. */
+      readonly change: readonly string[];
+      readonly why: string;
+      /** Windows: the icacls.exe calls, in the order they run. Empty on POSIX. */
+      readonly icacls: readonly (readonly string[])[];
+    };
+
 /**
- * Plan what to do for `reading`: the first thing that is not ours to change
- * (another owner) refuses the whole, before anything is written; otherwise the
- * paths whose permissions must be written, with why. Pure: read in, plan out.
+ * Plan what to do for `reading`, the reading of `dir` and its secret files:
+ * the first thing that is not Nodal's to change refuses the whole, before
+ * anything is written; otherwise the paths whose permissions must be written,
+ * why, and the calls that write them. Pure: read in, plan out.
+ *
+ * `target` is the folder as it was read and as the tools are given it: `dir`
+ * resolved once (a junction or a link followed). `dir` names it in what is
+ * said and in `change`.
  */
-export function planPrivacy(
-  dir: string,
-  reading: Reading,
-): { readonly refuse: string } | { readonly change: readonly string[]; readonly why: string } {
-  const paths: [string, Seen, boolean][] = [
-    [dir, reading.folder, true],
-    ...[...reading.files].map(([p, s]): [string, Seen, boolean] => [p, s, false]),
+export function planPrivacy(dir: string, reading: Reading, target: string = dir): PrivacyPlan {
+  const paths: [string, string, Seen, boolean][] = [
+    [dir, target, reading.folder, true],
+    ...[...reading.files].map(([p, s]): [string, string, Seen, boolean] => [p, p, s, false]),
   ];
   const change: string[] = [];
   const why: string[] = [];
-  for (const [path, seen, isFolder] of paths) {
-    const need = needOf(seen, reading.me, isFolder);
+  const icacls: (readonly string[])[] = [];
+  for (const [path, toolPath, seen, isFolder] of paths) {
+    const need = needOf(toolPath, seen, reading.me, isFolder);
     if (need === null) continue;
-    if ('refuse' in need) return { refuse: within(dir, path, need.refuse) };
+    if ('refuse' in need) return { refuse: within(dir, path, need.refuse), code: need.code };
     change.push(path);
     why.push(within(dir, path, need.change));
+    icacls.push(...need.icacls);
   }
-  return { change, why: why.join('; ') };
+  return { change, why: why.join('; '), icacls };
 }
 
-/** The first fault of `reading`, or null: what `assertPrivateFolder` refuses. */
-function faultOf(dir: string, reading: Reading): string | null {
+/** What `assertPrivateFolder` refuses in `reading`, with its code, or null. */
+function faultOf(
+  dir: string,
+  reading: Reading,
+): { readonly code: PrivateFolderRefusalCode; readonly reason: string } | null {
   const plan = planPrivacy(dir, reading);
-  return 'refuse' in plan ? plan.refuse : plan.change.length > 0 ? plan.why : null;
+  if ('refuse' in plan) return { code: plan.code, reason: plan.refuse };
+  return plan.change.length > 0 ? { code: 'PRIVATE_FOLDER_NOT_PRIVATE', reason: plan.why } : null;
 }
 
 /**
- * Write the permissions of `change` (paths of `reading`), then read them again,
- * all before `deadline` (one bound for the phase).
+ * Write what `plan` says, then read the permissions again, all before
+ * `deadline` (one bound for the phase).
  *
- * Windows, with icacls.exe: the folder's exact list set in one go (`/restore`
- * of a list file, the whole list, protection included, nothing removed then
- * added back: `setFolderList`), then each secret file set back to what it
- * inherits from the folder (`/reset`). Inside the folder's own call, Windows
- * passes the new list on to what the folder holds first and sets the folder's
- * own list last (measured on 20,000 files, for icacls and for .NET alike: a
- * call cut short leaves the folder's own list as it was), so a pass cut short
- * is seen as not private, and done again, at the next opening.
+ * Windows: the icacls.exe calls of the plan, in their order: for the folder,
+ * its three entries set, then inheritance cut when it must be; then each
+ * secret file set back to what it inherits from the folder (`/reset`). Each
+ * call on the folder is one pass over what it holds; a call cut short leaves
+ * the folder's own list as it was (measured on 20,000 files, CI Windows), so a
+ * pass cut short is seen as not private, and done again, at the next opening.
  *
  * POSIX: one `chmod` per path, the folder first.
  *
@@ -560,340 +679,20 @@ function faultOf(dir: string, reading: Reading): string | null {
  */
 function writeAndRead(
   dir: string,
+  target: string,
   files: readonly string[],
-  reading: Reading,
-  change: readonly string[],
+  plan: { readonly change: readonly string[]; readonly icacls: readonly (readonly string[])[] },
   deadline: number,
 ): Reading {
   if (HOST_IS_WINDOWS) {
     const icacls = systemToolPath('icacls.exe');
-    if (change.includes(dir)) setFolderList(dir, String(reading.me), deadline);
-    for (const file of change) {
-      if (file === dir) continue;
-      runTool(dir, icacls, [file, '/reset'], process.env, 'setting the permissions', deadline);
+    for (const args of plan.icacls) {
+      runTool(dir, icacls, args, process.env, 'setting the permissions', deadline);
     }
-    return readWindows(dir, files, deadline);
+    return readWindows(target, files, deadline, dir);
   }
-  for (const p of change) chmodSync(p, p === dir ? 0o700 : 0o600);
-  return readPosix(dir, files);
-}
-
-/**
- * The name every working folder starts with (`setFolderList`), followed by a
- * random suffix. Fixed, so that one left by a start cut short is found by the
- * next (`clearLeftoverWorkFolders`).
- */
-export const WORK_FOLDER_PREFIX = '.nodal-acl-';
-
-/**
- * Set `dir`'s list to exactly the private one: icacls.exe `/restore`, run on
- * the folder itself with the name `.`, reads the list from a file. The folder
- * itself, not its parent: it works the same for a folder at the root of a
- * drive, which has none (measured, #1217). The command-line form
- * (`/inheritance:r /grant:r`) does not give that list on a folder that already
- * has entries: it keeps the account's other entries and the deny entries, and
- * runs one pass over the folder's contents per change (measured); `/restore`
- * sets the exact list in one pass.
- *
- * WHERE THAT FILE IS WRITTEN: in a working folder created in `dir` itself, so
- * that nothing outside the folder being made private is relied on (a temporary
- * directory is not always private). It is made private first, by the command-
- * line form, which on a new folder gives exactly the private list (measured,
- * also under a parent that lets another account change it), with `/L`, which
- * makes icacls act on a link itself and not on its target (measured: without
- * it, a directory link's target is changed). Then, before anything is written
- * in it, it is checked to be a real folder, owned by the account, private and
- * empty (`workFolderFault`). Then the list file is created exclusively in it.
- *
- * Then it is removed, on every path, by `removeWorkFolder`: only if it still
- * has the form Nodal gives it, never anything else, never recursively. One
- * that something else changed is left as it is and named; a removal that fails
- * after a successful write is a refusal, said with its path. One left by a
- * start cut short is judged by a later start (`clearLeftoverWorkFolders`).
- *
- * A working folder that disappears while it is used (another start removed it,
- * see `clearLeftoverWorkFolders`) fails this write at the next step, whichever
- * it is: the call that makes it private does not find it
- * (`PRIVATE_FOLDER_TOOL_FAILED`); the check finds it no longer there, or the
- * list cannot be created in it (`PRIVATE_FOLDER_WORK_FOLDER_REFUSED`); the
- * call that sets the list does not find the list (`PRIVATE_FOLDER_TOOL_FAILED`).
- * No list is ever set from a file this start did not write.
- */
-function setFolderList(dir: string, me: string, deadline: number): void {
-  const icacls = systemToolPath('icacls.exe');
-  const work = mkdtempSync(join(dir, WORK_FOLDER_PREFIX));
-  let failure: unknown = null;
-  let changed: string | null = null;
-  try {
-    runTool(
-      dir,
-      icacls,
-      [
-        work,
-        '/L',
-        '/inheritance:r',
-        '/grant:r',
-        `*${me}:(OI)(CI)F`,
-        '*S-1-5-18:(OI)(CI)F',
-        '*S-1-5-32-544:(OI)(CI)F',
-      ],
-      process.env,
-      'setting the permissions',
-      deadline,
-    );
-    changed = workFolderFault(work, deadline);
-    if (changed === null) {
-      const list = join(work, WORK_LIST);
-      try {
-        writeFileSync(list, Buffer.from(`.\r\n${privateFolderSddl(me)}\r\n`, 'utf16le'), {
-          flag: 'wx',
-        });
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT') changed = 'is no longer there (the list could not be created in it)';
-        else if (code === 'EEXIST') changed = `holds a ${WORK_LIST} this start did not write`;
-        else {
-          throw new PrivateFolderError(
-            'PRIVATE_FOLDER_TOOL_FAILED',
-            dir,
-            `writing the list in the working folder ${work}: ${toolOutput(err)}`,
-            'setting',
-          );
-        }
-      }
-      if (changed === null) {
-        runTool(
-          dir,
-          icacls,
-          [dir, '/restore', list],
-          process.env,
-          'setting the permissions',
-          deadline,
-        );
-      }
-    }
-  } catch (err) {
-    failure = err;
-  }
-  const removal = removeWorkFolder(work);
-  if (failure !== null) {
-    // A working folder left behind is said with the failure, never dropped.
-    if (removal.outcome !== 'left' || !(failure instanceof PrivateFolderError)) throw failure;
-    throw new PrivateFolderError(
-      failure.code,
-      failure.folder,
-      `${failure.reason}. The working folder ${work} was left as it is (it ${removal.why}): ` +
-        'remove it before starting again',
-      failure.phase,
-    );
-  }
-  if (changed !== null) {
-    throw new PrivateFolderError(
-      'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
-      dir,
-      `the working folder ${work}, which Nodal created in it to set its permissions, ${changed}: ` +
-        'something other than this start changed it while Nodal was setting the permissions. ' +
-        'Nothing was written in it; ' +
-        (removal.outcome === 'removed'
-          ? 'it was removed'
-          : removal.outcome === 'gone'
-            ? 'it is no longer there'
-            : `it was left as it is (it ${removal.why}): remove it before starting again`),
-      'setting',
-    );
-  }
-  if (removal.outcome === 'left') {
-    // After a successful write, what is left is the list file, or its folder.
-    throw new PrivateFolderError(
-      'PRIVATE_FOLDER_TOOL_FAILED',
-      dir,
-      `the working folder ${work}, where Nodal wrote the list it gave icacls.exe, ` +
-        `could not be removed: it ${removal.why}`,
-      'setting',
-    );
-  }
-}
-
-/** The one file Nodal writes in a working folder. */
-const WORK_LIST = 'list.txt';
-
-/** What `removeWorkFolder` did with a working folder. */
-type WorkFolderRemoval =
-  | { readonly outcome: 'removed' }
-  | { readonly outcome: 'gone' }
-  | { readonly outcome: 'left'; readonly why: string; readonly touched: boolean };
-
-/**
- * Remove a working folder, only if it has the form Nodal gives one: a real
- * folder (not a link, not a junction) holding nothing, or only `list.txt` as
- * an ordinary file. Two calls that never recurse (`unlink` of the file, then
- * `rmdir`), so that nothing is ever removed through a link, and a folder that
- * gains anything between the check and the removal is not removed (`rmdir`
- * refuses a folder that is not empty). Anything else is left as it is, with
- * what it is (`why`), and `touched` says whether its list file was removed
- * before the folder could not be. One function for the working folder of this
- * start and for one a start left.
- *
- * The check and the removal are two steps: an account that can write in the
- * Nodal folder can change what is between them. That account can act on the
- * Nodal folder anyway until it is private (#1268).
- */
-function removeWorkFolder(work: string): WorkFolderRemoval {
-  const code = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? toolOutput(err);
-  const left = (why: string, touched = false): WorkFolderRemoval => ({
-    outcome: 'left',
-    why,
-    touched,
-  });
-  let inside: string[];
-  try {
-    const st = lstatSync(work, { throwIfNoEntry: false });
-    if (st === undefined) return { outcome: 'gone' };
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      return left('is not a real folder (a link or a junction)');
-    }
-    inside = readdirSync(work);
-  } catch (err) {
-    return left(`could not be read (${code(err)})`);
-  }
-  const other = inside.filter((n) => n !== WORK_LIST);
-  if (other.length > 0) {
-    return left(`holds what Nodal does not put in a working folder (${other.join(', ')})`);
-  }
-  let touched = false;
-  if (inside.length > 0) {
-    const list = join(work, WORK_LIST);
-    const st = lstatSync(list, { throwIfNoEntry: false });
-    if (st !== undefined && (st.isSymbolicLink() || !st.isFile())) {
-      return left(
-        `holds a ${WORK_LIST} that is not an ordinary file (a folder, a link or a junction)`,
-      );
-    }
-    try {
-      unlinkSync(list);
-      touched = true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        return left(`could not be removed (its ${WORK_LIST}: ${code(err)})`);
-      }
-    }
-  }
-  try {
-    rmdirSync(work);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { outcome: 'gone' };
-    return left(`could not be removed (${code(err)})`, touched);
-  }
-  return { outcome: 'removed' };
-}
-
-/**
- * What is wrong with this start's working folder before anything is written in
- * it, or null: it must be a real folder (not a link, not a junction), owned by
- * the account, private, and empty. A reading that fails or runs past its bound
- * is thrown with the working folder named.
- */
-function workFolderFault(work: string, deadline: number): string | null {
-  const st = lstatSync(work, { throwIfNoEntry: false });
-  if (st === undefined) return 'is no longer there';
-  if (st.isSymbolicLink() || !st.isDirectory())
-    return 'is not a real folder (a link or a junction)';
-  let reading: Reading;
-  try {
-    reading = read(work, [], deadline);
-  } catch (err) {
-    if (!(err instanceof PrivateFolderError)) throw err;
-    throw new PrivateFolderError(
-      err.code,
-      work,
-      `reading the working folder ${work}: ${err.reason}`,
-      err.phase,
-    );
-  }
-  const fault = faultOf(work, reading);
-  if (fault !== null) return `is not private to the account running Nodal (${fault})`;
-  const inside = readdirSync(work);
-  if (inside.length > 0) return `is not empty (it holds ${inside.join(', ')})`;
-  return null;
-}
-
-/**
- * The working folders a start that did not finish left in `dir`.
- *
- * Only on Windows, the one system where Nodal creates them (`setFolderList`):
- * elsewhere a folder of that name is not Nodal's, and nothing is said of it.
- *
- * Only those older than the bound of a write (`SYSTEM_TOOL_TIMEOUT_MS`), by
- * their modification time (the last entry added to them or removed from
- * them). Two starts can open the folder at once (the check comes before the
- * start lock), and a younger one may be the other start's, not even private
- * yet: it is left as it is, not judged, and a later start judges it. An older
- * one is no longer used by any start whose process ran on: each step of a
- * write is bounded. A start whose process was suspended past that bound in the
- * middle of a write (a machine put to sleep) can still be using it; if it is
- * removed, that start fails at its next step, saying so (`setFolderList` says
- * which check catches it), and sets no list.
- *
- * What decides is what it holds, never its list of permissions (nothing is
- * read from it or written in it): one that has the form Nodal gives a working
- * folder is removed by `removeWorkFolder` and said; any other refuses the
- * opening, named, and is left as it is. No tool is run, so the pass has no
- * bound of its own.
- */
-function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
-  if (!HOST_IS_WINDOWS) return [];
-  const removed: PrivacyChange[] = [];
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX));
-  } catch (err) {
-    throw new PrivateFolderError(
-      'PRIVATE_FOLDER_TOOL_FAILED',
-      dir,
-      `listing it for the working folders a start that did not finish left: ${toolOutput(err)}`,
-    );
-  }
-  for (const name of names) {
-    const work = join(dir, name);
-    const st = lstatSync(work, { throwIfNoEntry: false });
-    if (st === undefined || Date.now() - st.mtimeMs < toolTimeoutMs) continue;
-    const removal = removeWorkFolder(work);
-    if (removal.outcome === 'left') {
-      throw new PrivateFolderError(
-        'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
-        dir,
-        `${work}, named as Nodal names its working folders and older than the bound of a ` +
-          `write, ${removal.why}. ` +
-          (removal.touched
-            ? `Its ${WORK_LIST} was removed, the folder left: remove it, then start again`
-            : 'Nothing was changed in it: remove it, then start again'),
-      );
-    }
-    if (removal.outcome === 'removed') {
-      removed.push({ path: work, before: LEFTOVER, after: 'removed' });
-    }
-  }
-  return removed;
-}
-
-/** What a removed working folder was, as `describePrivacyChange` says it. */
-const LEFTOVER =
-  'a folder named as Nodal names its working folders, holding nothing or only the list file ' +
-  'Nodal writes in one, and older than the bound of a write';
-
-/**
- * A refusal that comes after Nodal changed permissions carries what it
- * changed: every change is said, on every path, a refusal included.
- */
-function withChanges(err: unknown, changes: readonly PrivacyChange[]): unknown {
-  if (!(err instanceof PrivateFolderError) || changes.length === 0) return err;
-  const said = changes.map((c) => describePrivacyChange(c).replace(/\.$/, '')).join('. ');
-  return new PrivateFolderError(
-    err.code,
-    err.folder,
-    `${err.reason}. Before that: ${said}`,
-    err.phase,
-  );
+  for (const p of plan.change) chmodSync(p === dir ? target : p, p === dir ? 0o700 : 0o600);
+  return readPosix(target, files);
 }
 
 /**
@@ -965,9 +764,30 @@ export function assertPrivateFolder(dir: string, files: readonly string[] = []):
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
   if (alreadyPrivate(key, named)) return;
-  const fault = faultOf(key, read(key, named, boundFromNow()));
-  if (fault !== null) throw new PrivateFolderError('PRIVATE_FOLDER_NOT_PRIVATE', dir, fault);
+  const fault = faultOf(key, read(resolvedOnce(key), named, boundFromNow(), key));
+  if (fault !== null) throw new PrivateFolderError(fault.code, dir, fault.reason);
   rememberPrivate(key, named);
+}
+
+/**
+ * The folder as the tools are given it: `dir` with its links and junctions
+ * followed, resolved ONCE, and that same path goes to the reader and to the
+ * writer. Get-Acl and icacls.exe, given a junction, read and change the
+ * junction itself, not the folder where the files go (measured on CI Windows,
+ * #1217). A path that is not there has nothing to resolve: it is given as it
+ * is, and reading it fails, said.
+ */
+function resolvedOnce(dir: string): string {
+  if (!existsSync(dir)) return dir;
+  try {
+    return realpathSync(dir);
+  } catch (err) {
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_TOOL_FAILED',
+      dir,
+      `its path could not be resolved: ${toolOutput(err)}`,
+    );
+  }
 }
 
 /**
@@ -975,38 +795,37 @@ export function assertPrivateFolder(dir: string, files: readonly string[] = []):
  * private to the account running Nodal. Returns what was changed, with what
  * there was: empty when everything already was (the common case, read only).
  *
- * Reads first, owners and lists. Something that belongs to another account is
- * refused, and NOTHING is changed: Nodal does not take a folder away from an
- * account that may need it (a service, a container user). Otherwise the
- * permissions are written in one call (see `writeAndRead`) and read again.
- * Throws `PrivateFolderError` when it cannot be made private (another owner, a
- * disk that keeps no per-user permissions, a tool past its bound).
+ * Reads first, owners and lists. Something that belongs to another account,
+ * and a folder whose own entries let another account in, are refused, and
+ * NOTHING is changed: Nodal does not take a folder away from an account that
+ * may need it (a service, a container user), nor undo what someone set
+ * (`folderNeed`). Otherwise the permissions are written (`writeAndRead`) and
+ * read again: private, or a refusal with what was read. Throws
+ * `PrivateFolderError` when it cannot be made private (another owner, entries
+ * set on the folder, a disk that keeps no per-user permissions, a tool past
+ * its bound).
  */
 export function makeFolderPrivate(dir: string, files: readonly string[] = []): PrivacyChange[] {
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
   mkdirSync(key, { recursive: true, mode: 0o700 });
   if (alreadyPrivate(key, named)) return [];
-  const before = read(key, named, boundFromNow());
-  const plan = planPrivacy(key, before);
+  const target = resolvedOnce(key);
+  const before = read(target, named, boundFromNow(), key);
+  const plan = planPrivacy(key, before, target);
   if ('refuse' in plan) {
-    throw new PrivateFolderError(
-      'PRIVATE_FOLDER_NOT_PRIVATE',
-      dir,
-      `${plan.refuse}; nothing was changed`,
-    );
+    throw new PrivateFolderError(plan.code, dir, `${plan.refuse}; nothing was changed`);
   }
   if (plan.change.length === 0) {
-    const removed = clearLeftoverWorkFolders(key);
     rememberPrivate(key, named);
-    return removed;
+    return [];
   }
   // From here on, a refusal may come after some paths were changed: each one
   // says which paths were being changed, and what they were.
   const unfinished = unfinishedChange(key, before, plan.change);
   let after: Reading;
   try {
-    after = writeAndRead(key, named, before, plan.change, boundFromNow());
+    after = writeAndRead(key, target, named, plan, boundFromNow());
   } catch (err) {
     // A tool past its bound, a tool that failed (icacls.exe, or chmod on
     // POSIX): Nodal could not set the permissions, which says nothing of the
@@ -1026,7 +845,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_NOT_PRIVATE',
       dir,
-      `${fault}, read again after Nodal set the permissions. ${unfinished}`,
+      `${fault.reason}, read again after Nodal set the permissions. ${unfinished}`,
       'setting',
     );
   }
@@ -1035,14 +854,8 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     const now = path === key ? after.folder : after.files.get(path);
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
-  let removed: PrivacyChange[];
-  try {
-    removed = clearLeftoverWorkFolders(key);
-  } catch (err) {
-    throw withChanges(err, changes);
-  }
   rememberPrivate(key, named);
-  return [...changes, ...removed];
+  return changes;
 }
 
 /**
