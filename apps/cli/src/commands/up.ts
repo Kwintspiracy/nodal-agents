@@ -1084,28 +1084,11 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     }
   }
 
-  // ── 5. Spawn runner ───────────────────────────────────────────────────────
-
-  const runnerEnv = buildEnvForRunner(config, databaseUrl);
-  const runnerSpinner = ora('Starting runner…').start();
-  const runnerProcess = spawnRunner(runnerEnv, { detach: opts.detach });
-  running.runner = runnerProcess;
-  runnerSpinner.succeed(chalk.green('Runner started'));
-
-  // ── 6. Spawn web ──────────────────────────────────────────────────────────
-
-  const webEnv = buildEnvForWeb(config, databaseUrl);
-  const webSpinnerLabel = opts.dev ? 'Starting web (dev — HMR)…' : 'Starting web…';
-  const webSpinner = ora(webSpinnerLabel).start();
-  const webProcess = spawnWeb(webEnv, { dev: opts.dev, detach: opts.detach });
-  running.web = webProcess;
-  webSpinner.succeed(chalk.green('Web started'));
-
   /**
-   * A start that fails once the services are spawned. Both are tree-killed,
-   * awaited, so no orphan node.exe survives to hold the port (the next `up`
-   * would fail at health check: the new runner can't bind on :3001 because
-   * the old one is still alive behind a dead cmd.exe parent); then the
+   * A start that fails once a service is spawned. What was spawned is
+   * tree-killed, awaited, so no orphan node.exe survives to hold the port (the
+   * next `up` would fail at health check: the new runner can't bind on :3001
+   * because the old one is still alive behind a dead cmd.exe parent); then the
    * database. A server that ended its start BECAUSE another program listens on
    * the other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
    * the pre-flight's refusal, word for word, naming who holds it now
@@ -1113,7 +1096,9 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
    * is said, once everything is stopped, for a failure that is not an exit.
    */
   const stopStartedAndThrow = async (err: unknown, hint?: string): Promise<never> => {
-    await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
+    await Promise.allSettled(
+      [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
+    );
     const database = await pg.stop(CLUSTER_STOP_BUDGET_MS);
     clearPids();
     if (err instanceof ServiceExitedError) {
@@ -1126,6 +1111,37 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     }
     throw withDatabaseState(err, database);
   };
+
+  // ── 5. Spawn runner ───────────────────────────────────────────────────────
+  // A spawn that throws (its log cannot be opened, a value cmd.exe cannot
+  // carry) goes through the same stop as any failure after it.
+
+  const runnerEnv = buildEnvForRunner(config, databaseUrl);
+  const runnerSpinner = ora('Starting runner…').start();
+  let runnerProcess: SpawnResult;
+  try {
+    runnerProcess = spawnRunner(runnerEnv, { detach: opts.detach });
+  } catch (err) {
+    runnerSpinner.fail('Runner did not start');
+    return stopStartedAndThrow(err);
+  }
+  running.runner = runnerProcess;
+  runnerSpinner.succeed(chalk.green('Runner started'));
+
+  // ── 6. Spawn web ──────────────────────────────────────────────────────────
+
+  const webEnv = buildEnvForWeb(config, databaseUrl);
+  const webSpinnerLabel = opts.dev ? 'Starting web (dev — HMR)…' : 'Starting web…';
+  const webSpinner = ora(webSpinnerLabel).start();
+  let webProcess: SpawnResult;
+  try {
+    webProcess = spawnWeb(webEnv, { dev: opts.dev, detach: opts.detach });
+  } catch (err) {
+    webSpinner.fail('Web did not start');
+    return stopStartedAndThrow(err);
+  }
+  running.web = webProcess;
+  webSpinner.succeed(chalk.green('Web started'));
 
   // The pids recorded for `down`: the services themselves. Detached on
   // Windows, the processes spawned are the cmd.exe that start them

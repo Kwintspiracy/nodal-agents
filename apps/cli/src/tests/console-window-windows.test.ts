@@ -45,9 +45,19 @@ import {
   PROBE,
   read,
   step,
+  treeOf,
   until,
   type Reading,
 } from './console-probe.ts';
+
+// A probe declared on another system is refused when the file loads, not
+// reported as a case: a case that does not run on Windows would be counted
+// there as skipped, and the job's `--no-skip` check would refuse every run.
+if (PROBE && !ON_WINDOWS) {
+  throw new Error(
+    'NODAL_CONSOLE_PROBE=1 on a system that is not Windows: it is a Windows measurement',
+  );
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_ROOT = join(HERE, '..', '..');
@@ -134,6 +144,33 @@ function launcherEnv(d: string, file: string, args: readonly string[]): Record<s
   };
 }
 
+/**
+ * Waits, up to `ms`, for every process of the tree read under `root` in
+ * `reading` (the service and everything it started) to end, each known by its
+ * pid and its name. Kills nothing. At the bound it fails, naming what is left:
+ * the folder those processes work in cannot be removed while they run.
+ */
+async function treeEnded(reading: Reading, root: number, ms: number): Promise<void> {
+  const tree = treeOf(reading.procs, root);
+  const watched = reading.procs
+    .filter((p) => tree.has(p.pid))
+    .map((p) => ({ pid: p.pid, name: p.name.toLowerCase() }));
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const now = await read();
+    const left = watched.filter((w) =>
+      now.procs.some((p) => p.pid === w.pid && p.name.toLowerCase() === w.name),
+    );
+    if (left.length === 0) return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the tree under ${root} did not end within ${ms} ms: ${JSON.stringify(left)}`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+}
+
 /** After the launcher has exited: what the start left on the machine. */
 async function afterLaunch(d: string, before: Reading, expectedArgs: readonly string[]) {
   const status = readFileSync(join(d, 'status.txt'), 'utf8');
@@ -165,18 +202,10 @@ async function afterLaunch(d: string, before: Reading, expectedArgs: readonly st
   expect(seen.newWindows).toEqual([]);
   // Its arguments arrived as written, and its output reached its log.
   expect(logged).toContain(`SERVICE READY ${JSON.stringify(expectedArgs)}`);
-  // The service ends by itself: wait for it, so its folder can be removed.
-  for (let i = 0; i < 40; i++) {
-    if (!(await read()).procs.some((p) => p.pid === service)) break;
-    await new Promise((r) => setTimeout(r, 1_000));
-  }
+  // The service and what it started end by themselves (the stand-in's pings
+  // outlive it): wait for all of them, so their folder can be removed.
+  await treeEnded(after, service, 60_000);
 }
-
-describe.runIf(PROBE && !ON_WINDOWS)('console probe declared off Windows', () => {
-  it('fails: NODAL_CONSOLE_PROBE is a Windows measurement', () => {
-    throw new Error('NODAL_CONSOLE_PROBE=1 on a system that is not Windows');
-  });
-});
 
 describe.runIf(PROBE && ON_WINDOWS)(
   'what Nodal starts to outlive its launcher gives no program a console of its own (#1274) @cap:installer-et-demarrer/moteur',
@@ -274,11 +303,8 @@ setTimeout(() => process.exit(0), 3000);
       expect(servers).toHaveLength(1);
       expect(seen[0]!.consoles).toEqual([]);
       expect(seen[0]!.newWindows).toEqual([]);
-      const server = servers[0]!.pid;
-      for (let i = 0; i < 40; i++) {
-        if (!(await read()).procs.some((p) => p.pid === server)) break;
-        await new Promise((r) => setTimeout(r, 1_000));
-      }
+      // The cmd.exe pg_ctl started, the server and what it started.
+      await treeEnded(after, cmd, 60_000);
     }, 180_000);
   },
 );

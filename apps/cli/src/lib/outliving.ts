@@ -152,8 +152,8 @@ export function outlivingSpawn(
 /**
  * Starts `start` so that it outlives this process. The handle returned is
  * cmd.exe's on Windows (it ends with the program, with the program's exit
- * code, or with this process) and the program's own elsewhere; the program's
- * pid on Windows is read by `outlivingServicePids`.
+ * code, or with this process) and the program's own elsewhere. Launching only:
+ * a caller that records pids reads them itself (`up`, `outlivingServicePids`).
  */
 export function startOutliving(start: OutlivingStart): ResultPromise {
   const spawn = outlivingSpawn(start);
