@@ -8,12 +8,19 @@
 // registry lives under it), on ports given by the test kit, never the local
 // install's. Another program, this test, holds `[::1]` of some of the
 // install's ports before `up` starts. Each case ends at `up`'s refusal. Where
-// that refusal sits is read in the code, not observed here: in `up.ts`
-// (`startHoldingTheLock`) both refusals, the Windows sweep's
-// (`portConflictRefusal` after `listenersOnInstallPorts`) and the plan's
-// (`answerStrangers` after `planInstallPorts`), come before
-// `startEmbeddedPostgres`, `spawnRunner` and `spawnWeb`. This test observes
-// only what that order should leave behind. What is asserted is read from the
+// that refusal sits is read in the code, not observed here. `up.ts`
+// (`startHoldingTheLock`) can refuse a taken address in three places, with one
+// text (`portConflictRefusal`): the Windows sweep (after
+// `listenersOnInstallPorts`) and the plan (`answerStrangers` after
+// `planInstallPorts`), both before `startEmbeddedPostgres`, `spawnRunner` and
+// `spawnWeb`; and a late one, after the start, when a server ended it with
+// `LOOPBACK_TWIN_IN_USE` (`conflictSaidByServer`, then
+// `portConflictRefusal(late, …)`, `up.ts` l.1187). The late refusal prints the
+// same text, once, and exits 1: if the plan stopped seeing an address, the exit
+// code and the output asserted here would not tell the two apart. Only the
+// traces would: the late one comes after the database and the servers were
+// started. This test observes those traces, not the order.
+// What is asserted is read from the
 // outside, after `up` has exited, in one value (`whatUpLeft`): the exit code
 // and output, and the traces a SERVICE START leaves —
 //   - files in the install folder: every file and folder under the data
