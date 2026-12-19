@@ -2,10 +2,10 @@ name: CI Windows
 
 # THROWAWAY BRANCH for #1217, never merged: measure 2 and its five mutation
 # legs, printed, every job green by construction. The tree: fix/safe-state-files
-# at b367b9adb merged with main, #1294's checker and launcher as they stand at
-# 1dc93a748 (scripts/expect-tests-ran.mjs, scripts/run-recording-exit.mjs and
-# their test), and the wiring of --exit-code-file in scripts/permission-gate.mjs
-# and scripts/run-tests-as-standard-account.ps1. Jobs COPIED from measure 1 bis
+# at fdf9ba912 (main with #1294 merged, and the wiring of --exit-code-file and
+# of the cleared output paths in scripts/permission-gate.mjs and
+# scripts/run-tests-as-standard-account.ps1); outside scripts/measure and this
+# file, the two trees are the same. Jobs COPIED from measure 1 bis
 # (run 50482251858, every job green): the gate's two jobs and the unit shard
 # that holds packages/shared (its architecture test imports
 # scripts/permission-gate.mjs). Only these are added:
