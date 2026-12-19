@@ -8,8 +8,9 @@
 // registry lives under it), on ports given by the test kit, never the local
 // install's. Another program, this test, holds `[::1]` of some of the
 // install's ports before `up` starts. Each case ends at `up`'s refusal. Where
-// that refusal sits is read in the code, not observed here. `up.ts`
-// (`startHoldingTheLock`) can refuse a taken address in three places, with one
+// that refusal sits is read in the code, not observed here. `up.ts` can
+// refuse a taken address in three places (`startDatabase` the first two,
+// `startHoldingTheLock` the late one), with one
 // text (`portConflictRefusal`): the Windows sweep (after
 // `listenersOnInstallPorts`) and the plan (`answerStrangers` after
 // `planInstallPorts`), both before `startEmbeddedPostgres`, `spawnRunner` and
