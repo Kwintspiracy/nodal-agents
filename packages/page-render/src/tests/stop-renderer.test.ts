@@ -3,24 +3,33 @@
 //
 // L'arbre : une racine `node`, lancée comme puppeteer lance le navigateur
 // (cheffe de son groupe sous Unix, `detached` sous Unix seulement), qui lance
-// un enfant, qui lance un petit-enfant. Les deux descendants tournent sans
-// fin (dans la limite de 60 s, pour qu'un test qui échoue ne laisse rien de
-// durable) et ne regardent pas leur parent, comme le processus de rendu d'une
-// page bloquée dans `for (;;) {}`. Sous Windows ils sont lancés `detached`
+// un enfant, qui lance un petit-enfant. Les deux descendants tournent tant
+// que le dossier du test existe (60 s au plus, dernier filet) et ne regardent
+// pas leur parent, comme le processus de rendu d'une page bloquée dans
+// `for (;;) {}`. Regarder un fichier ne touche pas la propriété testée. Sous Windows ils sont lancés `detached`
 // (DETACHED_PROCESS : aucune console) : un enfant non détaché d'un `node`
 // meurt avec le job Node de son parent, ce que les enfants du navigateur ne
 // font pas (même forme que job-owns-processes.test.ts dans packages/sandbox).
 //
-// Ce qui se prouve : quand `stopRenderer` rend la main, la racine et chaque
-// descendant sont morts, et il le dit (`false`).
+// Ce qui se prouve : quand `stopRenderer` rend la main, la racine est déjà
+// morte (vue par une veille ouverte avant l'arrêt, sans attente ajoutée),
+// chaque descendant l'est aussi, et il le dit (`false`). Et l'attente de la
+// mort de la racine ne dépasse pas le budget que l'appelant lui donne.
 //
 // Mutation vérifiée (annulée ensuite) : l'ancien ordre remis dans
 // `stopRenderer` (demander à la racine de sortir, comme `browser.close()`,
 // attendre sa sortie, ne tuer l'arbre que si elle vit encore) : la racine
-// sort, rien n'est tué, l'enfant et le petit-enfant vivent : rouge.
+// sort, rien n'est tué, l'enfant et le petit-enfant vivent : rouge. Le budget
+// ignoré (5 s en dur) : le second cas attend 5 s pour 300 ms, rouge. Le retour
+// sans attente (`gone` posé à vrai) : le second cas rouge partout ; le premier
+// rouge sous Unix seulement (la racine, tuée, reste un zombie tant que Node ne
+// l'a pas ramassée), car sous Windows taskkill ne rend la main qu'une fois la
+// racine terminée.
 //
 // Nettoyage : chaque descendant est tenu par une veille (`watchProcess`) et
-// tué par elle, jamais par son numéro (#841) ; la racine par son handle.
+// tué par elle, jamais par son numéro (#841) ; la racine par son handle. Un
+// descendant qu'une mise en place ratée laisserait sans veille sort de
+// lui-même quand `afterEach` retire le dossier.
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -35,7 +44,7 @@ import { stopRenderer } from '../render';
 // son entrée), comme un navigateur à qui l'on dit `close()`.
 const LINK = `
 const { spawn } = require('node:child_process');
-const { writeFileSync } = require('node:fs');
+const { existsSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const [dir, name, below] = process.argv.slice(2);
 if (below) {
@@ -49,7 +58,9 @@ if (below) {
 writeFileSync(join(dir, name + '.pid'), String(process.pid));
 if (name === 'root') process.stdin.on('data', () => process.exit(0));
 setTimeout(() => process.exit(0), 60_000);
-setInterval(() => {}, 1_000);
+setInterval(() => {
+  if (!existsSync(dir)) process.exit(0);
+}, 200);
 `;
 
 let dir = '';
@@ -95,6 +106,8 @@ describe('stopRenderer: the whole tree of a renderer is gone when it returns (#1
     });
     const rootPid = await pidOf('root');
     expect(rootPid).toBe(root.pid);
+    const rootWatch = await watchProcess(rootPid);
+    watches.push(rootWatch);
     for (const name of ['child', 'grandchild']) {
       const w = await watchProcess(await pidOf(name));
       watches.push(w);
@@ -102,19 +115,50 @@ describe('stopRenderer: the whole tree of a renderer is gone when it returns (#1
     }
 
     const began = Date.now();
-    const survived = await stopRenderer(rootPid, root);
+    const survived = await stopRenderer(rootPid, root, 5_000);
     const tookMs = Date.now() - began;
+    const rootAliveAtReturn = rootWatch.alive();
 
     expect(survived, `stopRenderer said the root survived (${tookMs} ms)`).toBe(false);
+    expect(rootAliveAtReturn, `the root was alive when stopRenderer returned (${tookMs} ms)`).toBe(
+      false,
+    );
     // Unix : tué par SIGKILL, un descendant reste un instant un zombie avant
     // que son nouveau parent le ramasse ; d'où une courte attente.
-    const [child, grandchild] = watches;
-    expect(await deadWithin(child!, 2_000), `the child outlived the stop (${tookMs} ms)`).toBe(
+    const [, child, grandchild] = watches;
+    expect(await deadWithin(child!, 5_000), `the child outlived the stop (${tookMs} ms)`).toBe(
       true,
     );
     expect(
-      await deadWithin(grandchild!, 2_000),
+      await deadWithin(grandchild!, 5_000),
       `the grandchild outlived the stop (${tookMs} ms)`,
     ).toBe(true);
+  }, 30_000);
+
+  it('waits for the root no longer than the budget it is given, and says the root survived', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'nodal-stop-renderer-'));
+    const link = join(dir, 'link.cjs');
+    writeFileSync(link, LINK);
+    // A root that stays observable: a process the test holds, behind a
+    // `child` whose exit Node has already reported, so no signal is sent and
+    // `stopRenderer` only waits.
+    root = spawn(process.execPath, [link, dir, 'root', ''], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+    });
+    const held = await watchProcess(await pidOf('root'));
+    watches.push(held);
+    const reported = { exitCode: 0, signalCode: null } as unknown as ChildProcess;
+
+    const budgetMs = 300;
+    const began = Date.now();
+    const survived = await stopRenderer(held.pid, reported, budgetMs);
+    const tookMs = Date.now() - began;
+
+    expect(survived).toBe(true);
+    expect(held.alive(), 'no signal was sent to the held process').toBe(true);
+    expect(tookMs, `stopRenderer waited ${tookMs} ms for a budget of ${budgetMs} ms`).toBeLessThan(
+      budgetMs + 700,
+    );
   }, 30_000);
 });

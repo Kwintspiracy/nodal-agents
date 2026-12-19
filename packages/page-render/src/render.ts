@@ -14,10 +14,11 @@
 // cache et ses cookies entre agents et entre jobs, et serait un processus qui
 // survit à l'appel. Chaque appel a donc son navigateur, son profil, son proxy,
 // et une borne de temps ; à la fin, réussite, erreur ou dépassement, l'ARBRE
-// du navigateur est tué (`stopRenderer`) pendant que sa racine vit encore, et
-// l'appel vérifie que cette racine n'existe plus. Le runner arrête à son arrêt
-// ce qui tournerait encore, par le même geste (`closeAllRenderers`), et la
-// sortie du processus tue aussi (`process.on('exit')`).
+// du navigateur est tué (`stopRenderer`) avant que Node ait dit la sortie de
+// sa racine, et l'appel vérifie que cette racine n'existe plus. Le runner
+// arrête à son arrêt ce qui tournerait encore, par le même geste
+// (`closeAllRenderers`, avec une attente courte), et la sortie du processus
+// tue aussi (`process.on('exit')`).
 //
 // LE RUNNER LANCE LE MOTEUR LUI-MÊME, pas par `run_command`. Ce qu'il ouvre
 // est écrit par un agent : c'est le contenu le moins sûr qui soit. Il ne
@@ -208,32 +209,56 @@ export function liveRendererPids(): number[] {
   return [...live.keys()];
 }
 
+/** Ce que la fin d'un rendu attend la mort confirmée de la racine de son navigateur. */
+const RENDER_STOP_CONFIRM_MS = 5_000;
+
+/**
+ * Ce que l'arrêt du runner l'attend. Le CLI passe de SIGTERM à SIGKILL sur
+ * l'arbre du runner 1,5 s après le premier signal (`killPidTree`,
+ * apps/cli/src/lib/processes.ts) : le kill de l'arbre (lancement de taskkill
+ * compris sous Windows) plus cette attente doivent rester nettement en
+ * dessous, pour que la suite de l'arrêt (les canaux, la base) ait lieu. Une
+ * racine non confirmée dans ce délai reste dans `live` : le crochet de
+ * sortie la tue (`killNow`).
+ */
+const SHUTDOWN_STOP_CONFIRM_MS = 300;
+
 /** Arrête chaque navigateur de rendu encore en cours (l'arrêt du runner). */
 export async function closeAllRenderers(): Promise<void> {
-  await Promise.all([...live.entries()].map(([pid, child]) => stopRenderer(pid, child)));
+  await Promise.all(
+    [...live.entries()].map(([pid, child]) => stopRenderer(pid, child, SHUTDOWN_STOP_CONFIRM_MS)),
+  );
 }
 
 /**
  * L'arrêt d'un navigateur de rendu, le seul : la fin de chaque appel et
- * l'arrêt du runner. L'arbre est tué TANT QUE sa racine vit (#1255) : sous
- * Windows `taskkill /T` ne trouve les enfants que par leur parent vivant, et
- * sous Unix le groupe est celui de la racine. Une racine qui sort d'elle-même
+ * l'arrêt du runner. L'arbre est tué TANT QUE Node n'a pas dit la sortie de
+ * sa racine (#1255) : sous Windows `taskkill /T` ne trouve les enfants que
+ * par leur parent vivant, et sous Unix le groupe est celui de la racine
+ * (`@puppeteer/browsers` 3.2.7, `lib/launch.js:158`, la lance cheffe de son
+ * groupe : `opts.detached ??= process.platform !== 'win32'`). Une racine qui sort d'elle-même
  * (après `browser.close()`) laisse ses enfants hors d'atteinte, celui qui rend
  * une page bloquée compris : aucune fermeture polie ne précède donc l'arrêt,
  * et le profil, temporaire, n'a rien à sauver. Aucun signal ne part vers un pid
- * dont le processus n'est plus tenu (`child` a dit sa sortie) : il pourrait
- * déjà désigner un autre processus (#841).
+ * dont Node a déjà dit la sortie (`child.exitCode` ou `child.signalCode`
+ * posé) : il pourrait déjà désigner un autre processus (#841).
  *
- * Rend vrai si la racine vit ENCORE après.
+ * `confirmMs` est l'attente de la mort de la racine, le budget de l'appelant :
+ * la fin d'un rendu peut attendre, l'arrêt du runner non. Rend vrai si la
+ * racine vit ENCORE au bout de ce délai ; elle reste alors dans `live`.
  */
-export async function stopRenderer(pid: number, child: ChildProcess): Promise<boolean> {
+export async function stopRenderer(
+  pid: number,
+  child: ChildProcess,
+  confirmMs: number,
+): Promise<boolean> {
   if (child.exitCode === null && child.signalCode === null) {
     await killProcessTree(pid, {
       backstop: () => child.kill('SIGKILL'),
       context: { what: 'page-renderer' },
     });
   }
-  const gone = await waitGone(pid, 5_000);
+  const gone = await waitGone(pid, confirmMs);
   if (gone) live.delete(pid);
   return !gone;
 }
@@ -622,7 +647,9 @@ export async function renderPdf(req: RenderPdfRequest): Promise<RenderPdfResult>
   }
   // Arrêté par `closeAllRenderers` pendant l'appel : il n'est plus dans `live`.
   const survived =
-    pid !== undefined && child !== null && live.has(pid) ? await stopRenderer(pid, child) : false;
+    pid !== undefined && child !== null && live.has(pid)
+      ? await stopRenderer(pid, child, RENDER_STOP_CONFIRM_MS)
+      : false;
   await Promise.all([
     proxy.close(),
     rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
