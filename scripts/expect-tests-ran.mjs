@@ -31,8 +31,9 @@
 // red unless that file says 0. The file holds one of four states (see
 // run-recording-exit.mjs): `started` (written before the command starts, so a
 // launch cut after the launcher wrote it never leaves an earlier `0` in place;
-// the two ways it is never written, and what the caller does about them, are
-// in run-recording-exit.mjs), `<code>`,
+// a launcher that ends before it opened the file for writing leaves an
+// earlier file as it was, and what the caller does about it is in
+// run-recording-exit.mjs), `<code>`,
 // `signal <NAME>` or `error <message>`. Only `0` is green; a missing or empty
 // file is red too.
 //

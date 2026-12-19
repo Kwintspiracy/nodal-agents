@@ -13,9 +13,9 @@
 //
 // Once the launcher has written the file, it describes THIS launch, never an
 // earlier one on the same path: it is written before the command starts, then
-// replaced when the command ends. Until then, what an earlier launch left
-// there is still there (see "An earlier file", below). What it holds, one
-// line:
+// replaced when the command ends. Until the launcher opens it for writing,
+// what an earlier launch left there is still there (see "An earlier file",
+// below). What it holds, one line:
 //   started             the command was started and has not ended; still
 //                       there afterwards, it was cut (the launcher was killed
 //                       or timed out) before it could say how it ended
@@ -40,12 +40,13 @@
 // A last write (the code, `signal`, `error`) failing is an exception nobody
 // catches: the launcher exits 1 (Node's exit code for it, read in its
 // documentation), and the file says `started` (not opened) or is empty or
-// cut (opened). The reader takes `started`, an empty file and any cut of
-// these lines as red: a cut is never `0` unless the command exited 0.
+// cut (opened). The reader takes `started`, an empty file and a cut line as
+// red, except `0\n` cut to `0`, which reads green and is what the command
+// did: a write starts at the beginning, so a cut is a start of the line.
 //
-// An earlier file. Whenever the launcher ends before it has written the file,
-// the file of an earlier launch on the same path is still there, a `0`
-// included. For example: Node could not load this script; a stop received
+// An earlier file. Whenever the launcher ends before it has opened the file
+// for writing, the file of an earlier launch on the same path is still there,
+// a `0` included. For example: Node could not load this script; a stop received
 // before the launcher's first lines (below); a usage error (no command: exit
 // 2, nothing written); a file that exists but cannot be opened for writing
 // (above). The launcher cannot warn anyone: the job it exists for cannot read
