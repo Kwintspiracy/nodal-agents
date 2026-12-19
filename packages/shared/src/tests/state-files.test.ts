@@ -47,9 +47,12 @@ import {
   privateFileFault,
   privateFolderFault,
   PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_OWNER_ADVICE,
+  PRIVATE_FILE_ENTRY_ADVICE,
   type FolderReader,
   type Reading,
 } from '../private-folder';
+import { NodalHomeNotPrivateError } from '../nodal-instances';
 import { interruptPermissionWrite } from './fixtures/interrupted-permission-write';
 
 // The tool a write of permissions runs, as a pass-through spy: one test cuts
@@ -458,6 +461,8 @@ describe('a file that carries a secret is written only into a private folder @ca
       function refusalOpening(how: {
         icaclsFailsOn?: string;
         readingAfter: ((paths: string[]) => string[]) | 'fails';
+        /** Secret files read with the second folder. */
+        filesOfB?: readonly string[];
       }): PrivateFolderError {
         const a = join(dir, 'a');
         const b = join(dir, 'b');
@@ -492,7 +497,10 @@ describe('a file that carries a secret is written only into a private folder @ca
         }) as typeof execFileSync);
         try {
           _forgetPrivateFoldersForTests();
-          makeFoldersPrivate([{ dir: a }, { dir: b }]);
+          makeFoldersPrivate([
+            { dir: a },
+            { dir: b, files: (how.filesOfB ?? []).map((n) => join(b, n)) },
+          ]);
         } catch (e) {
           return e as PrivateFolderError;
         } finally {
@@ -535,6 +543,77 @@ describe('a file that carries a secret is written only into a private folder @ca
         expect(err.folder).toBe(join(dir, 'b'));
         expect(err.reason).toContain('read again after Nodal set the permissions');
         expectBothNamed(err);
+        // What is left to change is the disk's doing: the disk advice.
+        expect(new NodalHomeNotPrivateError(err).message).toContain(PRIVATE_FOLDER_ADVICE);
+      });
+
+      // The reading after the writes says the cause it reads, with its code,
+      // and so its remedy: something changed between the write and the
+      // reading (another process of the account, an administrator), or a
+      // call answered 0 without doing what it was asked.
+      const OTHER = 'S-1-5-21-1-2-3-1002';
+      const causes: [string, Parameters<typeof refusalOpening>[0], string, string][] = [
+        [
+          'another owner',
+          { readingAfter: () => [SET, `O:${OTHER}D:PAI(A;OICI;FA;;;${ME})`] },
+          'PRIVATE_FOLDER_OTHER_OWNER',
+          PRIVATE_FOLDER_OWNER_ADVICE,
+        ],
+        [
+          'an entry set on the folder that lets another account change it',
+          { readingAfter: () => [SET, `${SET}(A;OICI;0x1301bf;;;BU)`] },
+          'PRIVATE_FOLDER_EXPLICIT_ENTRIES',
+          PRIVATE_FOLDER_ENTRIES_ADVICE,
+        ],
+        [
+          'an entry on a secret file for an alias Nodal cannot name',
+          {
+            filesOfB: ['secrets.key'],
+            readingAfter: () => [SET, SET, `O:${ME}D:PAI(A;;FA;;;${ME})(A;;FW;;;DU)`],
+          },
+          'PRIVATE_FOLDER_FILE_ENTRIES',
+          PRIVATE_FILE_ENTRY_ADVICE,
+        ],
+      ];
+      for (const [cause, how, code, advice] of causes) {
+        it(`the reading after finds ${cause}: its own code and remedy, both folders named`, () => {
+          const err = refusalOpening(how);
+          expect(err.code).toBe(code);
+          expect(err.folder).toBe(join(dir, 'b'));
+          expect(err.reason).toContain('read again after Nodal set the permissions');
+          expectBothNamed(err);
+          const message = new NodalHomeNotPrivateError(err).message;
+          expect(message).toContain(advice);
+          expect(message).not.toContain(PRIVATE_FOLDER_ADVICE);
+        });
+      }
+
+      it("a secret write whose folder reads, after Nodal set it, as another owner's: STATE_FILE_NOT_PRIVATE with the remedy of that cause", () => {
+        const exec = vi.mocked(execFileSync);
+        const passThrough = exec.getMockImplementation()!;
+        let readings = 0;
+        exec.mockImplementation(((file: string, args: readonly string[], options?: unknown) => {
+          if (/(^|[\\/])icacls\.exe$/i.test(file)) return '';
+          const paths = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.[
+            'NODAL_PRIVATE_PATHS'
+          ];
+          if (paths === undefined) return passThrough(file, args, options as never);
+          readings += 1;
+          const list = readings === 1 ? OPEN : `O:${OTHER}D:PAI(A;OICI;FA;;;${ME})`;
+          return [`"host\\me","${ME}"`, ...paths.split('\n').map(() => list)].join('\r\n');
+        }) as typeof execFileSync);
+        try {
+          _forgetPrivateFoldersForTests();
+          const file = join(dir, 'new', 'secrets.key');
+          const err = catchError(() => createStateFile(file, '{"n":1}', SECRET));
+          expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
+          expect(err.message).toContain('read again after Nodal set the permissions');
+          expect(err.message).toContain(PRIVATE_FOLDER_OWNER_ADVICE);
+          expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
+          expect(existsSync(file)).toBe(false);
+        } finally {
+          exec.mockImplementation(passThrough);
+        }
       });
     },
   );
@@ -682,7 +761,7 @@ describe('a file that carries a secret is written only into a private folder @ca
         err = e;
       }
       expect(err).toBeInstanceOf(PrivateFolderError);
-      expect((err as PrivateFolderError).code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+      expect((err as PrivateFolderError).code).toBe('PRIVATE_FOLDER_OTHER_OWNER');
       expect((err as Error).message).toContain('its owner is BU, another account');
       expect((err as Error).message).toContain('nothing was changed');
       expect(sddlOf(theirs)).toBe(before);

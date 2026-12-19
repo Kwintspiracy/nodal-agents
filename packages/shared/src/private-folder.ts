@@ -1315,9 +1315,13 @@ export function makeFoldersPrivate(folders: readonly FolderToOpen[]): FolderPriv
     changing.forEach((w, i) => {
       const now = after[i]!;
       const fault = faultOf(planPrivacy(w.key, now, w.target, w.folder));
+      // The reading after says the cause it reads, with its code and so its
+      // remedy: what is left to change (a disk that keeps no per-user
+      // permissions) is PRIVATE_FOLDER_NOT_PRIVATE (`faultOf`); another owner,
+      // or an entry set since, is said as such.
       if (fault !== null) {
         throw new PrivateFolderError(
-          'PRIVATE_FOLDER_NOT_PRIVATE',
+          fault.code,
           w.named,
           `${fault.reason}, read again after Nodal set the permissions. ${unfinished()}`,
           'setting',
