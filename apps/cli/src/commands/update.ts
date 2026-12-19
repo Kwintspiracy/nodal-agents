@@ -4,7 +4,7 @@
 //  1. Read installed version + fetch latest from npm.
 //  2. If already on latest → print notice, return.
 //  3. Otherwise: runDown() (best-effort), npm install -g nodal-agents@latest,
-//     then optionally restart with a detached `nodal-agents up`.
+//     then optionally restart with `nodal-agents up --detach`, awaited.
 //
 // FAIL LOUD invariant: permission errors and npm-not-found are reported with
 // actionable messages and the process exits non-zero. No silent fallbacks.
@@ -118,27 +118,35 @@ export async function runUpdate(opts: UpdateOptions = {}): Promise<void> {
     return;
   }
 
-  // Spawn the global `nodal-agents up` DETACHED so it outlives this process
-  // and resolves the NEW global shim (the fresh cli.js written by npm install).
-  // We deliberately do NOT await — the goal is fire-and-forget.
-  console.log(chalk.gray('  Starting updated services (detached)…'));
-  try {
-    const child = execa('nodal-agents', ['up'], {
-      detached: true,
-      stdio: 'ignore',
-      // Prefer the PATH-resolved global shim so the new version is loaded.
-      shell: process.platform === 'win32',
-    });
-    child.unref();
-  } catch {
-    // Spawn itself failed (e.g. nodal-agents not yet on PATH after install).
-    // Give the user a clear fallback rather than crashing silently.
-    console.log(
-      chalk.yellow(
-        '  Could not auto-start. Run `nodal-agents up` manually to start the updated stack.',
+  console.log(chalk.gray('  Starting the updated services…'));
+  const restart = await runDetachedUp();
+  if (restart.failed) {
+    console.error(
+      chalk.red(
+        `\n  ✗ The updated services did not start: ${restart.shortMessage}\n` +
+          '  Run `nodal-agents up` to start them and see why.',
       ),
     );
+    process.exit(1);
   }
 
-  console.log(chalk.green(`  ✓ Updated to ${latest}. Services starting in background.`));
+  console.log(chalk.green(`  ✓ Updated to ${latest}. Services running in the background.`));
+}
+
+/**
+ * `nodal-agents up --detach` of the global shim on PATH (after an update, the
+ * cli.js npm just wrote), run to its end: it starts the services through
+ * `startOutliving`, waits for them to be healthy and returns. Its output is
+ * the user's; its exit code says whether the stack is up.
+ */
+export function runDetachedUp() {
+  return execa('nodal-agents', ['up', '--detach'], {
+    stdio: 'inherit',
+    // The PATH-resolved `.cmd` shim needs a shell on Windows.
+    shell: process.platform === 'win32',
+    // Started by a program with no console (a scheduled task, a service),
+    // cmd.exe gets a console of its own: hidden. With a console, it shares it.
+    windowsHide: true,
+    reject: false,
+  });
 }

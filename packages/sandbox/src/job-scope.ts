@@ -178,7 +178,8 @@ export class JobProcessScope {
       'pipe',
       'pipe',
     ];
-    const common = { cwd: launch.cwd, detached: true, env, stdio };
+    // Called off Windows only: there the child leads its own process group.
+    const common = { cwd: launch.cwd, detached: this.platform !== 'win32', env, stdio };
     const target = launch.target;
     const child =
       'command' in target

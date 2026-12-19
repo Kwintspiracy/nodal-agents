@@ -20,6 +20,7 @@ import {
   scanForOwnServerByName,
   scanForEmbeddedDbClientNames,
   scanForGitSpawnOutsideLauncher,
+  scanForWindowsDetachedSpawns,
   EXECUTABLE_SOURCE_EXTENSIONS,
 } from '@nodal-agents/test-kit';
 
@@ -199,6 +200,39 @@ describe('architecture invariants', () => {
       (a) => !found.some((v) => v.file.split('\\').join('/').endsWith(a.file) && v.text === a.line),
     );
     expect(stale).toEqual([]);
+  });
+
+  it('starts nothing detached on Windows, in apps/ and packages/ (#1274)', () => {
+    // A detached child on Windows has no console, and every console program it
+    // starts opens a window. What must outlive its launcher goes through
+    // `startOutliving`; elsewhere a child may lead its own process group only
+    // with the expression that is false on Windows. Tests are not read (their
+    // fixtures start stand-ins in every form).
+    const ALLOWED: readonly { file: string; line: string; why: string }[] = [
+      {
+        file: 'apps/cli/src/lib/outliving.ts',
+        line: 'detached: true,',
+        why: 'startOutliving, in its branch that never runs on Windows',
+      },
+    ];
+    const repo = join(srcDir, '..', '..', '..');
+    const found = ['apps', 'packages'].flatMap((root) =>
+      scanForWindowsDetachedSpawns({ srcDir: join(repo, root) }).filter(
+        (v) => !/\.test\.[cm]?[jt]sx?$/.test(v.file),
+      ),
+    );
+    const isAllowed = (v: { file: string; text: string }): boolean =>
+      ALLOWED.some((a) => v.file.split('\\').join('/').endsWith(a.file) && v.text === a.line);
+    assertNoViolations(
+      'processus détaché sous Windows',
+      found.filter((v) => !isAllowed(v)),
+    );
+    // An entry that no longer matches anything is a stale exemption.
+    expect(
+      ALLOWED.filter(
+        (a) => !found.some((v) => isAllowed(v) && v.file.split('\\').join('/').endsWith(a.file)),
+      ),
+    ).toEqual([]);
   });
 
   it('hosts the ONE path identity rule — no second copy even inside this package', () => {
