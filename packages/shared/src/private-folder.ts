@@ -63,12 +63,17 @@
 // ordinaire n'a pas (`/restore` en demande un : mesuré, refusé sans élévation).
 //
 // Coût sous Windows (mesuré) : une lecture, un PowerShell, ~0,2 s chaud, jusqu'à
-// 0,8 s froid ; une écriture, au plus deux icacls.exe pour le dossier, chacun
-// une passe sur tout ce qu'il contient (1,4 à 2,2 s pour 20 000 fichiers sous
-// un compte ordinaire sur CI Windows), un par fichier secret, puis la lecture
-// d'après. Un dossier est lu UNE fois par processus (`knownPrivate`, plus bas) :
-// un démarrage le lit trois fois, une par processus qui l'ouvre (`up`, le
-// runner, le tableau de bord).
+// 0,8 s froid, pour TOUS les dossiers d'une ouverture ensemble
+// (`makeFoldersPrivate` : le dossier de Nodal, ses dossiers à liste propre,
+// celui d'une config gardée ailleurs) ; une écriture, au plus deux icacls.exe
+// par dossier, chacun une passe sur tout ce qu'il contient (1,4 à 2,2 s pour
+// 20 000 fichiers sous un compte ordinaire sur CI Windows), deux ou trois par
+// fichier secret, puis UNE lecture d'après pour les dossiers changés. Un
+// dossier est lu UNE fois par processus (`knownPrivate`, plus bas) : un
+// démarrage lit trois fois, une par processus qui l'ouvre (`up`, le runner, le
+// tableau de bord). Un fichier secret NEUF reçoit sa liste par deux icacls.exe,
+// jugés par leur code de sortie et pas relus : 39 ms par écriture secrète en
+// tout (médiane, run 50450365196), dont 32 ms pour les deux appels.
 //
 // Une borne par phase (`SYSTEM_TOOL_TIMEOUT_MS`), la lecture, puis l'écriture
 // avec sa relecture ; la dépasser est une erreur à part
@@ -514,34 +519,51 @@ const account_: { sid?: string } = ((): { sid?: string } => {
   return (g[slot] ??= {});
 })();
 
-/** Turn the reader's lines into a Reading. */
-function windowsReading(files: readonly string[], lines: readonly string[]): Reading {
-  const [account, folder, ...rest] = lines;
-  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(account ?? '')?.[1];
-  if (sid === undefined || folder === undefined || folder === '-') {
-    throw new Error(`the permissions reader answered: ${lines.join(' | ') || 'nothing'}`);
-  }
-  account_.sid = sid;
-  const seen = new Map<string, Seen>();
-  files.forEach((f, i) => {
-    const line = rest[i];
-    if (line !== undefined && line !== '-') seen.set(f, { sddl: line.trim() });
-  });
-  return { me: sid, folder: { sddl: folder.trim() }, files: seen };
+/** A folder to read: as the tools are given it, the files named in it, and how Nodal names it. */
+interface ToRead {
+  readonly target: string;
+  readonly files: readonly string[];
+  readonly shownAs: string;
 }
 
 /**
- * Read `target` (the folder as the tools are given it) and `files`; a tool
- * that fails or runs past its bound names the folder as `shownAs`.
+ * Turn the reader's lines into one Reading per folder, in the order the paths
+ * were given: the account first, then each folder and its files. A folder the
+ * reader did not find is a failure of the reading, naming that folder.
  */
-function readWindows(
-  target: string,
-  files: readonly string[],
-  deadline: number,
-  shownAs: string = target,
-): Reading {
+function windowsReadings(folders: readonly ToRead[], lines: readonly string[]): Reading[] {
+  const [account, ...rest] = lines;
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(account ?? '')?.[1];
+  if (sid === undefined) {
+    throw new Error(`the permissions reader answered: ${lines.join(' | ') || 'nothing'}`);
+  }
+  account_.sid = sid;
+  let at = 0;
+  return folders.map((f) => {
+    const folder = rest[at++];
+    if (folder === undefined || folder === '-') {
+      throw new PrivateFolderError(
+        'PRIVATE_FOLDER_TOOL_FAILED',
+        f.shownAs,
+        `its permissions could not be read: the permissions reader answered: ${lines.join(' | ')}`,
+      );
+    }
+    const seen = new Map<string, Seen>();
+    for (const file of f.files) {
+      const line = rest[at++];
+      if (line !== undefined && line !== '-') seen.set(file, { sddl: line.trim() });
+    }
+    return { me: sid, folder: { sddl: folder.trim() }, files: seen };
+  });
+}
+
+/**
+ * Read every folder of `folders` and its files in ONE PowerShell call; a tool
+ * that fails or runs past its bound names the first folder.
+ */
+function readWindows(folders: readonly ToRead[], deadline: number): Reading[] {
   const out = runTool(
-    shownAs,
+    folders[0]?.shownAs ?? '?',
     // The program, its arguments and the module path pinned first come from
     // windows-powershell.ts, like every PowerShell Nodal runs.
     windowsPowerShellPath(),
@@ -549,12 +571,12 @@ function readWindows(
     {
       ...process.env,
       NODAL_WHOAMI: systemToolPath('whoami.exe'),
-      NODAL_PRIVATE_PATHS: [target, ...files].join('\n'),
+      NODAL_PRIVATE_PATHS: folders.flatMap((f) => [f.target, ...f.files]).join('\n'),
     },
     'reading the permissions',
     deadline,
   );
-  return windowsReading(files, out.trim().split(/\r?\n/));
+  return windowsReadings(folders, out.trim().split(/\r?\n/));
 }
 
 function readPosix(dir: string, files: readonly string[]): Reading {
@@ -573,25 +595,21 @@ function readPosix(dir: string, files: readonly string[]): Reading {
 }
 
 /**
- * Read `target` and the files named, within one bound. What could not be read
- * is `PRIVATE_FOLDER_TOOL_FAILED` (or `_TOOL_TIMEOUT`), the folder named as
+ * Read the folders of `folders` and their files, within one bound: on Windows
+ * in one call, whatever their number. What could not be read is
+ * `PRIVATE_FOLDER_TOOL_FAILED` (or `_TOOL_TIMEOUT`), the folder named as its
  * `shownAs`: Nodal could not check, which is never "not private", nor a yes.
  */
-function read(
-  target: string,
-  files: readonly string[],
-  deadline: number,
-  shownAs: string = target,
-): Reading {
+function read(folders: readonly ToRead[], deadline: number): Reading[] {
   try {
     return HOST_IS_WINDOWS
-      ? readWindows(target, files, deadline, shownAs)
-      : readPosix(target, files);
+      ? readWindows(folders, deadline)
+      : folders.map((f) => readPosix(f.target, f.files));
   } catch (err) {
     if (err instanceof PrivateFolderError) throw err;
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_TOOL_FAILED',
-      shownAs,
+      folders[0]?.shownAs ?? '?',
       `its permissions could not be read: ${toolOutput(err)}`,
     );
   }
@@ -851,8 +869,9 @@ function faultOf(
 }
 
 /**
- * Write what `plan` says, then read the permissions again, all before
- * `deadline` (one bound for the phase).
+ * Write what `plan` says for the folder `dir`, before `deadline` (one bound
+ * for the phase, shared by every folder of an opening). The reading after is
+ * the caller's: one for every folder changed (`makeFoldersPrivate`).
  *
  * Windows: the icacls.exe calls of the plan, in their order: for the folder,
  * its three entries set, then inheritance cut when it must be; then each
@@ -871,22 +890,20 @@ function faultOf(
  * which paths were being changed and what they were (`unfinishedChange`),
  * and what to do comes with its code, not from here.
  */
-function writeAndRead(
+function writePlan(
   dir: string,
   target: string,
-  files: readonly string[],
   plan: { readonly change: readonly string[]; readonly icacls: readonly (readonly string[])[] },
   deadline: number,
-): Reading {
+): void {
   if (HOST_IS_WINDOWS) {
     const icacls = systemToolPath('icacls.exe');
     for (const args of plan.icacls) {
       runTool(dir, icacls, args, process.env, 'setting the permissions', deadline);
     }
-    return readWindows(target, files, deadline, dir);
+    return;
   }
   for (const p of plan.change) chmodSync(p === dir ? target : p, p === dir ? 0o700 : 0o600);
-  return readPosix(target, files);
 }
 
 /**
@@ -963,7 +980,11 @@ export function assertPrivateFolder(
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
   if (alreadyPrivate(key, named)) return [];
-  const plan = planPrivacy(key, read(resolvedOnce(key), named, boundFromNow(), key));
+  const [reading] = read(
+    [{ target: resolvedOnce(key), files: named, shownAs: key }],
+    boundFromNow(),
+  );
+  const plan = planPrivacy(key, reading!);
   const fault = faultOf(plan);
   if (fault !== null) throw new PrivateFolderError(fault.code, dir, fault.reason);
   rememberPrivate(key, named);
@@ -992,85 +1013,198 @@ function resolvedOnce(dir: string): string {
 }
 
 /**
+ * A folder to open (`makeFoldersPrivate`): its path, the secret files in it,
+ * and whether Nodal may change it (`change`, the default: created when
+ * missing, then made private) or only reads it (`check`: the folder of a
+ * config kept elsewhere is the person's; its secret files still receive their
+ * list).
+ */
+export interface FolderToOpen {
+  readonly dir: string;
+  readonly files?: readonly string[];
+  readonly folder?: 'change' | 'check';
+}
+
+/** A folder as planned: its name, as the tools are given it, how it reads, how it may be changed. */
+export interface FolderToPlan {
+  readonly dir: string;
+  readonly target?: string;
+  readonly reading: Reading;
+  readonly folder?: 'change' | 'check';
+}
+
+/** What an opening of several folders does: the plan of each, or the first refusal. */
+export type FoldersPlan =
+  | { readonly refuse: string; readonly code: PrivateFolderRefusalCode; readonly dir: string }
+  | {
+      readonly plans: readonly {
+        readonly dir: string;
+        readonly plan: Exclude<PrivacyPlan, { refuse: string }>;
+      }[];
+      /** Every call, folder after folder, in the order given. */
+      readonly icacls: readonly (readonly string[])[];
+      readonly readers: readonly FolderReader[];
+    };
+
+/**
+ * Plan the opening of several folders read together (`planPrivacy` for each,
+ * in the order given). The first folder that refuses refuses the whole,
+ * before anything is written to any of them, naming that folder. Pure.
+ */
+export function planFoldersPrivacy(folders: readonly FolderToPlan[]): FoldersPlan {
+  const plans: { dir: string; plan: Exclude<PrivacyPlan, { refuse: string }> }[] = [];
+  for (const f of folders) {
+    const plan = planPrivacy(f.dir, f.reading, f.target ?? f.dir, f.folder ?? 'change');
+    if ('refuse' in plan) return { refuse: plan.refuse, code: plan.code, dir: f.dir };
+    plans.push({ dir: f.dir, plan });
+  }
+  return {
+    plans,
+    icacls: plans.flatMap(({ plan }) => plan.icacls),
+    readers: plans.flatMap(({ plan }) => plan.readers),
+  };
+}
+
+/**
  * Create `dir` if needed and make it, and those of `files` that are there,
- * private to the account running Nodal. Returns what was changed, with what
- * there was (none when everything already was: the common case, read only),
- * and the entries set on the folder that let another account read it, left
- * as they are, for the caller to say (`FolderReader`). Both are empty when this
- * process already read the folder: said once per process.
- *
- * Reads first, owners and lists. Something that belongs to another account,
- * and a folder whose own entries let another account do more than read it,
- * are refused, and NOTHING is changed: Nodal does not take a folder away from
- * an account that may need it (a service, a container user), nor undo what
- * someone set (`folderNeed`). Otherwise the permissions are written
- * (`writeAndRead`) and read again: private, or a refusal with what was read.
- * Throws `PrivateFolderError` when it cannot be made private (another owner,
- * entries set on the folder, a disk that keeps no per-user permissions, a
- * tool past its bound).
+ * private to the account running Nodal: `makeFoldersPrivate` for one folder.
  */
 export function makeFolderPrivate(
   dir: string,
   files: readonly string[] = [],
   folder: 'change' | 'check' = 'change',
 ): FolderPrivacy {
-  const key = resolve(dir);
-  const named = files.map((f) => resolve(f));
-  if (folder === 'change') mkdirSync(key, { recursive: true, mode: 0o700 });
-  if (alreadyPrivate(key, named)) return { changes: [], readers: [] };
-  const target = resolvedOnce(key);
-  const before = read(target, named, boundFromNow(), key);
-  const plan = planPrivacy(key, before, target, folder);
-  if ('refuse' in plan) {
-    throw new PrivateFolderError(plan.code, dir, `${plan.refuse}; nothing was changed`);
+  return makeFoldersPrivate([{ dir, files, folder }]);
+}
+
+/**
+ * Open several folders at once, each with its secret files: one reading for
+ * all of them (one PowerShell call on Windows, whatever their number), one
+ * plan each, the writes folder after folder, and one reading again of those
+ * that changed. Returns what was changed, with what there was (none when
+ * everything already was: the common case, read only), and the entries set on
+ * a folder that let another account read it, left as they are, for the
+ * caller to say (`FolderReader`). A folder this process already read is not
+ * read again: both are empty when all of them were.
+ *
+ * Reads first, owners and lists. Something that belongs to another account,
+ * and a folder whose own entries let another account do more than read it,
+ * are refused, and NOTHING is changed, in any of the folders: Nodal does not
+ * take a folder away from an account that may need it (a service, a container
+ * user), nor undo what someone set (`folderNeed`). Otherwise the permissions
+ * are written (`writePlan`) and read again: private, or a refusal naming the
+ * folder, with what was being changed in it.
+ * Throws `PrivateFolderError` when one cannot be made private (another owner,
+ * entries set on the folder, a disk that keeps no per-user permissions, a
+ * tool past its bound).
+ */
+export function makeFoldersPrivate(folders: readonly FolderToOpen[]): FolderPrivacy {
+  const wanted = folders.map((f) => ({
+    named: f.dir,
+    key: resolve(f.dir),
+    files: (f.files ?? []).map((x) => resolve(x)),
+    folder: f.folder ?? 'change',
+  }));
+  for (const w of wanted) {
+    if (w.folder === 'change') mkdirSync(w.key, { recursive: true, mode: 0o700 });
   }
-  if (plan.change.length === 0) {
-    rememberPrivate(key, named);
-    return { changes: [], readers: plan.readers };
-  }
-  // From here on, a refusal may come after some paths were changed: each one
-  // says which paths were being changed, and what they were.
-  const unfinished = unfinishedChange(key, before, plan.change);
-  let after: Reading;
-  try {
-    after = writeAndRead(key, target, named, plan, boundFromNow());
-  } catch (err) {
-    // A tool past its bound, a tool that failed (icacls.exe, or chmod on
-    // POSIX): Nodal could not set the permissions, which says nothing of the
-    // folder. Only the reading after the write judges the folder.
-    if (err instanceof PrivateFolderError) {
-      throw new PrivateFolderError(err.code, dir, `${err.reason}. ${unfinished}`, 'setting');
-    }
-    throw new PrivateFolderError(
-      'PRIVATE_FOLDER_TOOL_FAILED',
-      dir,
-      `${plan.why}; setting its permissions failed: ${toolOutput(err)}. ${unfinished}`,
-      'setting',
-    );
-  }
-  const fault = faultOf(planPrivacy(key, after, target, folder));
-  if (fault !== null) {
-    throw new PrivateFolderError(
-      'PRIVATE_FOLDER_NOT_PRIVATE',
-      dir,
-      `${fault.reason}, read again after Nodal set the permissions. ${unfinished}`,
-      'setting',
-    );
-  }
-  const changes = plan.change.map((path) => {
-    const was = path === key ? before.folder : before.files.get(path);
-    const now = path === key ? after.folder : after.files.get(path);
-    return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
+  const todo = wanted
+    .filter((w) => !alreadyPrivate(w.key, w.files))
+    .map((w) => ({ ...w, target: resolvedOnce(w.key) }));
+  if (todo.length === 0) return { changes: [], readers: [] };
+  const toRead = (w: (typeof todo)[number]): ToRead => ({
+    target: w.target,
+    files: w.files,
+    shownAs: w.key,
   });
-  rememberPrivate(key, named);
-  return { changes, readers: plan.readers };
+  const before = read(todo.map(toRead), boundFromNow());
+  const planned = planFoldersPrivacy(
+    todo.map((w, i) => ({ dir: w.key, target: w.target, reading: before[i]!, folder: w.folder })),
+  );
+  if ('refuse' in planned) {
+    const w = todo.find((t) => t.key === planned.dir);
+    throw new PrivateFolderError(
+      planned.code,
+      w?.named ?? planned.dir,
+      `${planned.refuse}; nothing was changed`,
+    );
+  }
+  const changing = todo
+    .map((w, i) => ({ ...w, before: before[i]!, plan: planned.plans[i]!.plan }))
+    .filter((w) => w.plan.change.length > 0);
+  if (changing.length > 0) {
+    // From here on, a refusal may come after some paths were changed: each one
+    // names its folder, says which paths of it were being changed and what
+    // they were, and which folders were set before it.
+    const deadline = boundFromNow();
+    const done: string[] = [];
+    const unfinished = (w: (typeof changing)[number]): string =>
+      unfinishedChange(w.key, w.before, w.plan.change) +
+      (done.length > 0 ? `; before it, Nodal set the permissions of ${done.join(', ')}` : '');
+    for (const w of changing) {
+      try {
+        writePlan(w.key, w.target, w.plan, deadline);
+      } catch (err) {
+        // A tool past its bound, a tool that failed (icacls.exe, or chmod on
+        // POSIX): Nodal could not set the permissions, which says nothing of the
+        // folder. Only the reading after the write judges the folder.
+        if (err instanceof PrivateFolderError) {
+          throw new PrivateFolderError(
+            err.code,
+            w.named,
+            `${err.reason}. ${unfinished(w)}`,
+            'setting',
+          );
+        }
+        throw new PrivateFolderError(
+          'PRIVATE_FOLDER_TOOL_FAILED',
+          w.named,
+          `${w.plan.why}; setting its permissions failed: ${toolOutput(err)}. ${unfinished(w)}`,
+          'setting',
+        );
+      }
+      done.push(w.key);
+    }
+    done.length = 0;
+    let after: Reading[];
+    try {
+      after = read(changing.map(toRead), deadline);
+    } catch (err) {
+      if (err instanceof PrivateFolderError) {
+        throw new PrivateFolderError(err.code, err.folder, err.reason, 'setting');
+      }
+      throw err;
+    }
+    const changes: PrivacyChange[] = [];
+    changing.forEach((w, i) => {
+      const now = after[i]!;
+      const fault = faultOf(planPrivacy(w.key, now, w.target, w.folder));
+      if (fault !== null) {
+        throw new PrivateFolderError(
+          'PRIVATE_FOLDER_NOT_PRIVATE',
+          w.named,
+          `${fault.reason}, read again after Nodal set the permissions. ${unfinished(w)}`,
+          'setting',
+        );
+      }
+      for (const path of w.plan.change) {
+        const was = path === w.key ? w.before.folder : w.before.files.get(path);
+        const is = path === w.key ? now.folder : now.files.get(path);
+        changes.push({ path, before: was ? shown(was) : '?', after: is ? shown(is) : '?' });
+      }
+    });
+    for (const w of todo) rememberPrivate(w.key, w.files);
+    return { changes, readers: planned.readers };
+  }
+  for (const w of todo) rememberPrivate(w.key, w.files);
+  return { changes: [], readers: planned.readers };
 }
 
 /**
  * Give the NEW secret file `path`, just created by this process, its own
  * list, BEFORE its first byte: the account, SYSTEM and Administrators, full
- * control, nothing inherited (`ownListCalls`), then read it again
- * (`privateFileFault`). Windows only: on POSIX the file is created 0600.
+ * control, nothing inherited (`ownListCalls`). Windows only: on POSIX the file
+ * is created 0600.
  *
  * The caller holds the file open with share mode 0 (state-files.ts,
  * `writeNewFile`): a file created in a folder inherits what the folder hands
@@ -1080,12 +1214,17 @@ export function makeFolderPrivate(
  * exclusively, the file cannot be opened by anyone else until it is closed,
  * and icacls.exe sets its list all the same (measured).
  *
- * Throws `PrivateFolderError`, phase `setting`, naming the folder: a tool that
- * failed or ran past its bound, or a list that is not the file's own once read
- * again. Nothing secret has been written then.
+ * The list is NOT read again: the two calls are judged by their exit codes.
+ * The folder was read before (once per process), so a disk that keeps no
+ * per-user permissions never gets here. What is not seen: a file system that
+ * would answer 0 without applying the list. No such case was measured; the
+ * proof with a second account (second-account.test.ts) would read a byte.
  *
- * Cost (measured, CI Windows, ordinary account): the two calls, 32 ms; the
- * reading again, one PowerShell, about 0.2 s warm, up to 0.8 s cold.
+ * Throws `PrivateFolderError`, phase `setting`, naming the folder: a tool that
+ * failed or ran past its bound. Nothing secret has been written then.
+ *
+ * Cost (measured, CI Windows, run 50450365196): 39 ms per secret write in
+ * all (median), of which the two calls take 32 ms.
  */
 export function protectNewSecretFile(path: string): void {
   if (!HOST_IS_WINDOWS) return;
@@ -1102,22 +1241,6 @@ export function protectNewSecretFile(path: string): void {
         process.env,
         'setting the permissions of a new secret file',
         deadline,
-      );
-    }
-    const after = read(folder, [path], deadline);
-    const seen = after.files.get(path);
-    const fault =
-      seen === undefined
-        ? 'it was not there when read again'
-        : 'sddl' in seen
-          ? privateFileFault(seen.sddl, String(after.me))
-          : null;
-    if (fault !== null) {
-      throw new PrivateFolderError(
-        'PRIVATE_FOLDER_NOT_PRIVATE',
-        folder,
-        `${path}: ${fault}, read again after Nodal set its permissions`,
-        'setting',
       );
     }
   } catch (err) {

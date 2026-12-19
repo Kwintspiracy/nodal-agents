@@ -354,18 +354,6 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
           : 'If it happens again, check that the tool named above starts and answers in a terminal.'),
     );
   }
-  if (err.phase === 'setting') {
-    // A new file's own list, set and read again (`protectNewSecretFile`): the
-    // folder was found private, the file is what is not.
-    return new StateFileError(
-      'STATE_FILE_NOT_PRIVATE',
-      target,
-      `Refused to write ${target}: it carries a secret, and the new file that would hold it ` +
-        `did not take permissions of its own (${err.reason}).\n` +
-        'Nothing secret was written, and the file on disk is the one that was there before.\n' +
-        PRIVATE_FOLDER_ADVICE,
-    );
-  }
   return new StateFileError(
     'STATE_FILE_NOT_PRIVATE',
     target,
@@ -414,7 +402,7 @@ const NEW_FILE = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL
  * errors; `secret` says whether it carries one (see "Private" above).
  *
  * A secret file on Windows, in this order: created and held with share mode 0;
- * its own list set and read again (`protectNewSecretFile`); then its bytes,
+ * its own list set, judged by the tools' exit codes (`protectNewSecretFile`); then its bytes,
  * flushed; then closed, and opened again for reading, so that what the caller
  * does next (a rename, a hard link) never meets a handle held exclusively. The
  * name cannot be replaced in between: nobody else may change the folder

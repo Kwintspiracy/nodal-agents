@@ -38,6 +38,7 @@ import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
   makeFolderPrivate,
+  planFoldersPrivacy,
   PrivateFolderError,
   planPrivacy,
   privateFileFault,
@@ -1090,6 +1091,84 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
         readers: [],
       });
     }
+  });
+
+  // Several folders read together (makeFoldersPrivate): the Nodal folder,
+  // its own folders, the folder of a config kept elsewhere. One plan each, in
+  // the order given; the first refusal refuses the whole, naming its folder.
+  describe('planFoldersPrivacy: several folders, one reading', () => {
+    const GROUP = 'S-1-5-21-1-2-3-1010';
+    const SUB = `${D}\\pg-data`;
+    const ELSEWHERE = 'C:\\cfg';
+    const FILE = `${ELSEWHERE}\\config.json`;
+
+    it('the folder left with its reader, a folder created inside that inherits the read: set and cut, the reader returned once', () => {
+      const planned = planFoldersPrivacy([
+        { dir: D, reading: folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;0x1200a9;;;${GROUP})`) },
+        {
+          dir: SUB,
+          reading: folder(`O:${ME}D:AI(A;OICIID;FA;;;${ME})(A;OICIID;0x1200a9;;;${GROUP})`),
+        },
+      ]);
+      expect(planned).toMatchObject({
+        icacls: [SET(SUB), CUT(SUB)],
+        readers: [{ folder: D, who: GROUP, entry: `(A;OICI;0x1200a9;;;${GROUP})` }],
+      });
+      expect('plans' in planned && planned.plans.map((p) => [p.dir, p.plan.change])).toEqual([
+        [D, []],
+        [SUB, [SUB]],
+      ]);
+    });
+
+    it('a folder inside with a modify entry set on it refuses the whole, naming it, even when the folder before it had a change to make', () => {
+      expect(
+        planFoldersPrivacy([
+          { dir: D, reading: folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`) },
+          { dir: SUB, reading: folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;0x1301bf;;;BU)`) },
+        ]),
+      ).toEqual({
+        refuse: expect.stringContaining('let other accounts do more than read it (BU'),
+        code: EXPLICIT,
+        dir: SUB,
+      });
+    });
+
+    it('the calls follow the folders in the order given: the folder, a folder inside, then the secret file of a config kept elsewhere', () => {
+      const planned = planFoldersPrivacy([
+        { dir: D, reading: folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`) },
+        { dir: SUB, reading: folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`) },
+        {
+          dir: ELSEWHERE,
+          folder: 'check',
+          reading: folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})`, [
+            [FILE, `O:${ME}D:AI(A;ID;FA;;;${ME})`],
+          ]),
+        },
+      ]);
+      expect(planned).toMatchObject({
+        icacls: [SET(D), CUT(D), SET(SUB), CUT(SUB), ...OWN(FILE)],
+        readers: [],
+      });
+    });
+
+    it('the folder of a config kept elsewhere is only read: a change it would need refuses the whole, naming it', () => {
+      expect(
+        planFoldersPrivacy([
+          { dir: D, reading: folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})`) },
+          {
+            dir: ELSEWHERE,
+            folder: 'check',
+            reading: folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`),
+          },
+        ]),
+      ).toEqual({
+        refuse: expect.stringContaining(
+          'entries it inherits from the folder above let other accounts in (BU',
+        ),
+        code: NOT_PRIVATE,
+        dir: ELSEWHERE,
+      });
+    });
   });
 
   it('a folder read, never changed (a config kept elsewhere): what it would need refuses the whole; its secret files still get their list', () => {

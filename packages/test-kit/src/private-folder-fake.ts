@@ -55,6 +55,13 @@ interface PrivateFolderModuleLike {
     dir: string,
     files?: readonly string[],
   ) => { readonly changes: readonly unknown[]; readonly readers: readonly unknown[] };
+  readonly makeFoldersPrivate: (
+    folders: readonly {
+      readonly dir: string;
+      readonly files?: readonly string[];
+      readonly folder?: 'change' | 'check';
+    }[],
+  ) => { readonly changes: readonly unknown[]; readonly readers: readonly unknown[] };
   readonly assertPrivateFolder: (dir: string, files?: readonly string[]) => readonly unknown[];
 }
 
@@ -81,6 +88,14 @@ export function privateFolderAnswering<M extends PrivateFolderModuleLike>(
     makeFolderPrivate: (dir: string) => {
       mkdirSync(dir, { recursive: true });
       refuse(dir);
+      return { changes: [], readers: [] };
+    },
+    // The real one reads all its folders at once: the first is the one named.
+    makeFoldersPrivate: (folders) => {
+      for (const f of folders) {
+        if ((f.folder ?? 'change') === 'change') mkdirSync(f.dir, { recursive: true });
+      }
+      if (folders[0] !== undefined) refuse(folders[0].dir);
       return { changes: [], readers: [] };
     },
     assertPrivateFolder: (dir: string) => {

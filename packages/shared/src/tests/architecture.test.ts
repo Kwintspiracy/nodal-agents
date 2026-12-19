@@ -574,7 +574,7 @@ const REPO_ROOT = join(srcDir, '..', '..', '..');
 
 /** A call that sets permissions for real when it runs on Windows. */
 const SETS_PERMISSIONS =
-  /\b(?:makeFolderPrivate|openNodalHome|openNodalHomeFolder|makeNodalHomePrivate|protectNewSecretFile|createMasterKeyFile|createNodalConfigFile|updateNodalConfigFile|ensureConfigDir|createConfig|updateConfig|getMasterKey)\s*\(|carriesSecret:\s*true|icacls[\s\S]{0,200}?\/(?:grant|inheritance|reset|deny|setowner|remove)\b/;
+  /\b(?:makeFolderPrivate|makeFoldersPrivate|openNodalHome|makeNodalHomePrivate|protectNewSecretFile|createMasterKeyFile|createNodalConfigFile|updateNodalConfigFile|ensureConfigDir|createConfig|updateConfig|getMasterKey)\s*\(|carriesSecret:\s*true|icacls[\s\S]{0,200}?\/(?:grant|inheritance|reset|deny|setowner|remove)\b/;
 
 const TEST_FILE = /\.test\.(?:ts|tsx|mts|mjs|js)$/;
 const NOT_SOURCE = new Set(['node_modules', 'dist', '.next', '.turbo', '.claude', 'coverage']);

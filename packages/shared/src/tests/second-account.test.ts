@@ -43,8 +43,14 @@ const SHARED = process.env['NODAL_SECOND_ACCOUNT_DIR'];
 const GROUP = process.env['NODAL_SECOND_ACCOUNT_GROUP'];
 const RUNS_HERE = process.platform === 'win32' && SHARED !== undefined && GROUP !== undefined;
 
-/** How many times the config is written while the reader tries to open it. */
-const WRITES = 20;
+/**
+ * How many times the config is written while the reader tries to open it.
+ * Each write creates two new secret files (the temporary file and the last good
+ * copy's), each held about 32 ms before its list is set (two icacls.exe calls,
+ * measured on CI Windows, run 50450365196): 100 windows, about 3 s in all, for
+ * a reader that loops without pause. The reader must meet at least one.
+ */
+const WRITES = 50;
 
 const CONFIG_SPEC: StateFileSpec<{ n: number; s: string }> = {
   label: 'The test config',

@@ -3,13 +3,9 @@
 import { join } from 'path';
 import { existsSync, chmodSync } from 'fs';
 import { randomBytes } from 'crypto';
+import { homedir } from 'os';
 import { nodalHome } from '@nodal-agents/shared/nodal-home';
-import {
-  NODAL_HOME_PRIVATE_FOLDERS,
-  openNodalHome,
-  openNodalHomeFolder,
-  type NodalHomePrivateFolder,
-} from '@nodal-agents/shared/nodal-instances';
+import { openNodalHome, type NodalHomePrivateFolder } from '@nodal-agents/shared/nodal-instances';
 import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
   createNodalConfigFile,
@@ -53,18 +49,17 @@ export function ensureConfigDir(): void {
   // instances (le bac à sable des AUTRES le refuse dès lors), créé, puis rendu
   // privé. S'il ne peut pas l'être, l'erreur nomme le dossier, la raison et
   // quoi faire (NodalHomeNotPrivateError), et rien d'autre n'est fait.
-  openNodalHome();
+  //
+  // La base, les journaux et l'état des processus portent LEUR PROPRE liste
+  // (SECRET-002) : le dossier de Nodal peut porter une entrée de lecture posée
+  // pour un autre compte, que Nodal laisse, et un dossier créé dedans en
+  // hériterait. Créés ici s'ils manquent, puis lus et ouverts AVEC le dossier,
+  // dans la même lecture (`createFolders`, nodal-instances.ts).
+  //
   // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
   // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il
   // manque, et refuse un dossier existant qui ne l'est pas (state-files.ts).
-  //
-  // La base, les journaux et l'état des processus portent LEUR PROPRE liste
-  // (SECRET-002), à chaque appel : le dossier de Nodal peut porter une entrée
-  // de lecture posée pour un autre compte, que Nodal laisse, et un dossier créé
-  // dedans en hériterait. Même règle que pour le dossier lui-même
-  // (`openNodalHomeFolder`) : lire d'abord, poser et couper s'il le faut,
-  // refuser une entrée posée qui laisse un autre compte faire plus que lire.
-  for (const { name } of NODAL_HOME_PRIVATE_FOLDERS) openNodalHomeFolder(homeFolder(name));
+  openNodalHome(process.env, homedir(), process.platform, { createFolders: true });
 }
 
 // ─── Read ─────────────────────────────────────────────────────────────────────

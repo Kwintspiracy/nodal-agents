@@ -15,7 +15,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
@@ -40,7 +42,6 @@ import {
   describeHomeReader,
   nodalInstancesDir,
   openNodalHome,
-  openNodalHomeFolder,
   readNodalInstances,
   registerNodalInstance,
   unregisterNodalInstance,
@@ -692,8 +693,12 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
         const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
         const paths = env?.['NODAL_PRIVATE_PATHS'];
         if (paths === undefined) return passThrough(file, args, options as never);
-        const [, ...files] = paths.split('\n');
-        return [`"host\\me","${ME}"`, READ, ...files.map(() => '-')].join('\r\n');
+        // One reading for every folder: each folder there reads as READ, a
+        // file as absent.
+        const lines = paths
+          .split('\n')
+          .map((p) => (existsSync(p) && statSync(p).isDirectory() ? READ : '-'));
+        return [`"host\\me","${ME}"`, ...lines].join('\r\n');
       }) as typeof execFileSync);
       let opened: ReturnType<typeof openNodalHome> | undefined;
       let said: string[];
@@ -848,8 +853,10 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
 // The folders of Nodal inside its folder (the database, the logs, the record
 // of the processes) carry their own list (SECRET-002): created in a Nodal
 // folder that lets another account read it, they would inherit that entry.
-// `openNodalHomeFolder` opens each one by the rule of the Nodal folder itself.
-describe('openNodalHomeFolder: the folders of Nodal inside its folder carry their own list @cap:installer-et-demarrer/moteur', () => {
+// They are opened WITH the Nodal folder, in the same reading
+// (`makeNodalHomePrivate`), by the rule of the Nodal folder itself; the CLI
+// creates those that are missing first (`createFolders`).
+describe('the folders of Nodal inside its folder carry their own list, opened with it in one reading @cap:installer-et-demarrer/moteur', () => {
   /** A Nodal folder whose own entry lets Users read it (Windows), or 0755 (POSIX). */
   function readableHome(): string {
     if (process.platform === 'win32') makeFolderPrivate(user);
@@ -857,6 +864,7 @@ describe('openNodalHomeFolder: the folders of Nodal inside its folder carry thei
     mkdirSync(home);
     openFolder(home);
     _forgetPrivateFoldersForTests();
+    _forgetSaidReadersForTests();
     return home;
   }
   function said(run: () => void): string[] {
@@ -868,12 +876,19 @@ describe('openNodalHomeFolder: the folders of Nodal inside its folder carry thei
       warn.mockRestore();
     }
   }
+  const open = (home: string): void => {
+    openNodalHome({ NODALAI_HOME: home }, user, undefined, { createFolders: true });
+  };
+  /** The lines that name `dir` as a folder Nodal made private. */
+  const madeOf = (lines: string[], dir: string): string[] =>
+    lines.filter((l) => l.startsWith(`Nodal made ${dir} private`));
 
-  it('created in a Nodal folder others can read: private from the start, the read entry not handed down, nothing said', () => {
+  it('created in a Nodal folder others can read: private from the start, the read entry not handed down, nothing said of them', () => {
     const home = readableHome();
+    const lines = said(() => open(home));
     for (const { name } of NODAL_HOME_PRIVATE_FOLDERS) {
       const dir = join(home, name);
-      expect(said(() => openNodalHomeFolder(dir))).toEqual([]);
+      expect(madeOf(lines, dir)).toEqual([]);
       if (process.platform === 'win32') {
         expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
         expect(folderSddl(dir)).not.toContain(';BU)');
@@ -883,14 +898,46 @@ describe('openNodalHomeFolder: the folders of Nodal inside its folder carry thei
     }
   });
 
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: the Nodal folder, its three folders and its secret files are read in ONE call, and read again in one after they changed',
+    () => {
+      const home = readableHome();
+      writeFileSync(join(home, 'config.json'), '{}');
+      const exec = vi.mocked(execFileSync);
+      exec.mockClear();
+      open(home);
+      const powershell = exec.mock.calls.filter(([file]) => /powershell\.exe$/i.test(String(file)));
+      // One reading before (the folder, its three folders, the config), one
+      // after (the three folders created and cut, the config given its list).
+      expect(powershell).toHaveLength(2);
+      const paths = (call: (typeof powershell)[number]): string[] =>
+        String((call[2] as { env?: NodeJS.ProcessEnv }).env?.['NODAL_PRIVATE_PATHS']).split('\n');
+      expect(paths(powershell[0]!)).toEqual(
+        expect.arrayContaining([
+          home,
+          join(home, 'config.json'),
+          ...NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => join(home, name)),
+        ]),
+      );
+      // Opened again in this process: nothing read.
+      exec.mockClear();
+      open(home);
+      expect(exec.mock.calls.filter(([file]) => /powershell\.exe$/i.test(String(file)))).toEqual(
+        [],
+      );
+    },
+  );
+
   it('already there and readable by others (created before, by a plain mkdir): made private, and the change said with what there was', () => {
     const home = readableHome();
     const dir = join(home, 'pg-data');
     mkdirSync(dir, { mode: 0o755 });
     if (process.platform !== 'win32') chmodSync(dir, 0o755);
-    const lines = said(() => openNodalHomeFolder(dir));
+    const lines = madeOf(
+      said(() => open(home)),
+      dir,
+    );
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain(`Nodal made ${dir} private to the account running it.`);
     if (process.platform === 'win32') {
       expect(lines[0]).toContain('(A;OICIID;FR;;;BU)');
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
@@ -898,22 +945,41 @@ describe('openNodalHomeFolder: the folders of Nodal inside its folder carry thei
       expect(lines[0]).toContain('mode 755');
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
-    // Opened again in a new process: private, nothing written, nothing said.
+    // Opened again in a new process: private, nothing written, nothing said of it.
     _forgetPrivateFoldersForTests();
-    expect(said(() => openNodalHomeFolder(dir))).toEqual([]);
+    expect(
+      madeOf(
+        said(() => open(home)),
+        dir,
+      ),
+    ).toEqual([]);
+  });
+
+  it('the runner and the dashboard open the folders that exist, and create none', () => {
+    const home = readableHome();
+    mkdirSync(join(home, 'logs'), { mode: 0o755 });
+    if (process.platform !== 'win32') chmodSync(join(home, 'logs'), 0o755);
+    said(() => openNodalHome({ NODALAI_HOME: home }, user));
+    expect(existsSync(join(home, 'pg-data'))).toBe(false);
+    expect(existsSync(join(home, 'pids'))).toBe(false);
+    if (process.platform === 'win32') {
+      expect(folderSddl(join(home, 'logs'))).toMatch(PRIVATE_FOLDER_SDDL);
+    } else {
+      expect(statSync(join(home, 'logs')).mode & 0o777).toBe(0o700);
+    }
   });
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: an entry set on one of them lets Users modify it: Nodal does not start, the folder named, its list left as it was',
+    'Windows: an entry set on one of them lets Users modify it: Nodal does not start, that folder named, nothing changed in any of them',
     () => {
       const home = readableHome();
       const dir = join(home, 'logs');
       mkdirSync(dir);
       openFolder(dir, 0o755, 'M');
-      const before = folderSddl(dir);
+      const before = { home: folderSddl(home), dir: folderSddl(dir) };
       let err: unknown = null;
       try {
-        openNodalHomeFolder(dir);
+        open(home);
       } catch (e) {
         err = e;
       }
@@ -921,7 +987,7 @@ describe('openNodalHomeFolder: the folders of Nodal inside its folder carry thei
       expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
       expect((err as Error).message).toContain(`The folder ${dir} is not private`);
       expect((err as Error).message).toContain('do more than read it (BU');
-      expect(folderSddl(dir)).toBe(before);
+      expect({ home: folderSddl(home), dir: folderSddl(dir) }).toEqual(before);
     },
   );
 
@@ -935,11 +1001,89 @@ describe('openNodalHomeFolder: the folders of Nodal inside its folder carry thei
       openFolder(dir);
       _forgetPrivateFoldersForTests();
       _forgetSaidReadersForTests();
-      const lines = said(() => openNodalHomeFolder(dir));
+      const lines = said(() => open(home)).filter((l) => l.includes(`The folder ${dir} `));
       expect(lines).toEqual([
         describeFolderReader({ folder: dir, who: 'BU', entry: '(A;OICI;FR;;;BU)' }),
       ]);
       expect(lines[0]).not.toContain('stay closed');
+    },
+  );
+});
+
+// Measures #1217 prints in the CI Windows jobs that run this file (an ordinary
+// account; PowerShell in constrained language mode): read in their logs, and
+// asserted only on what they must hold.
+describe('measures printed by the permission jobs (#1217) @cap:installer-et-demarrer/moteur', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const repoRoot = join(here, '..', '..', '..', '..');
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: an opening as the CLI does it, in a process of its own: a new Nodal folder, then the same one at the next start; its duration and its PowerShell calls',
+    () => {
+      // tsx is not a dependency of this package; the CLI's runs the fixture.
+      const tsx = pathToFileURL(
+        createRequire(join(repoRoot, 'apps', 'cli', 'package.json')).resolve('tsx'),
+      ).href;
+      const home = join(user, 'timed home');
+      const open = (): { ms: number; powershell: number } => {
+        const r = spawnSync(
+          process.execPath,
+          [
+            '--import',
+            tsx,
+            join(here, 'fixtures', 'time-nodal-home-opening.fixture.ts'),
+            home,
+            user,
+          ],
+          { encoding: 'utf-8', windowsHide: true, timeout: 300_000 },
+        );
+        if (r.status !== 0) throw new Error(`the opening failed (${r.status}): ${r.stderr}`);
+        return JSON.parse(r.stdout.trim().split(/\r?\n/).pop()!) as {
+          ms: number;
+          powershell: number;
+        };
+      };
+      const created = open();
+      const next = open();
+      console.warn(
+        `MEASURE #1217 opening of the Nodal folder, its three folders created: ${created.ms} ms, ` +
+          `${created.powershell} PowerShell call(s); the next start: ${next.ms} ms, ` +
+          `${next.powershell} PowerShell call(s)`,
+      );
+      // One reading, whatever the number of folders; one more only after a change.
+      expect(created.powershell).toBeLessThanOrEqual(2);
+      expect(next.powershell).toBe(1);
+    },
+    600_000,
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: how a folder that carries an entry for a group is named, by Get-Acl and by icacls.exe (printed, for a ticket)',
+    () => {
+      const dir = join(user, 'named');
+      mkdirSync(dir);
+      openFolder(dir);
+      const ps = spawnSync(
+        join(windowsTool('WindowsPowerShell'), 'v1.0', 'powershell.exe'),
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '$ErrorActionPreference = "Stop"; $ExecutionContext.SessionState.LanguageMode; (Get-Acl -LiteralPath $env:NAMED_DIR).AccessToString',
+        ],
+        { encoding: 'utf-8', windowsHide: true, env: { ...process.env, NAMED_DIR: dir } },
+      );
+      const ic = spawnSync(windowsTool('icacls.exe'), [dir], {
+        encoding: 'utf-8',
+        windowsHide: true,
+      });
+      console.warn(
+        `MEASURE #1217 names. Get-Acl AccessToString (exit ${ps.status}):\n${ps.stdout}${ps.stderr}` +
+          `\nicacls.exe (exit ${ic.status}):\n${ic.stdout}${ic.stderr}`,
+      );
+      // icacls.exe names the group whatever the language mode: the premise of the print.
+      expect(ic.status).toBe(0);
+      expect(ic.stdout).toMatch(/\\Users:\(OI\)\(CI\)/);
     },
   );
 });
