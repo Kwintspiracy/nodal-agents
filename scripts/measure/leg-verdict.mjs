@@ -26,11 +26,22 @@ for (let i = 0; i < rest.length; i += 2) {
 }
 
 const lines = (name) => (logs[name] ?? '').split(/\r?\n/);
-// A failed case, as vitest's default reporter prints it: `×` before the case,
-// or `FAIL` before the file and the case in the failure summary.
-const failedCase = (l) => /(^|\s)×\s/.test(l) || /(^|\s)FAIL\s/.test(l);
+// A failed case, as vitest's default reporter prints it: `×` FIRST on the
+// line, before the case, or `FAIL` first, before the file and the case in the
+// failure summary. Anywhere else on a line it is not one: run 50487362529
+// took "✓ 12 relecteurs × 50 constats", a case that passed, for a failure.
+const failedCase = (l) => /^\s*(×|FAIL)\s/.test(l);
 const failed = (name) => lines(name).filter(failedCase);
 const holding = (name, text) => lines(name).filter((l) => l.includes(text));
+// A mutation that does not compile proves nothing about what it changes: run
+// 50487362529's red-first leg went red on a quote that ended the string early
+// (`Transform failed`, `PARSE_ERROR`), never in constrained language mode.
+// A missing log proves nothing either: never "none".
+const compiled = (name) => {
+  if (logs[name] === null) return [];
+  const broken = lines(name).filter((l) => /Transform failed|PARSE_ERROR/.test(l));
+  return broken.length === 0 ? ['none'] : broken;
+};
 
 /** Each expectation: what it says, and the lines that prove it (none = not found). */
 function expectations() {
@@ -47,11 +58,17 @@ function expectations() {
     case 'red-first':
       return [
         ['the judged step is red', outcome === 'failure' ? [`outcome=${outcome}`] : []],
-        ['a case of the gate failed in constrained language mode', failed('run')],
+        ['the mutation compiled', compiled('run'), true],
+        ['a case of the gate failed', failed('run')],
+        [
+          'for the reason: the constrained language mode refused the method call',
+          lines('run').filter((l) => /Cannot invoke method|core types/.test(l)),
+        ],
       ];
     case 'outside-test':
       return [
         ['the judged step is red', outcome === 'failure' ? [`outcome=${outcome}`] : []],
+        ['the mutation compiled', compiled('run'), true],
         [
           'the error raised outside every test is in the run',
           holding('run', 'left behind by the measure'),
@@ -59,7 +76,10 @@ function expectations() {
         ['the check read the recorded exit 1', holding('check', 'the run exited 1')],
         [
           'no case failed: the report alone would have been green',
-          failed('run').length === 0 && holding('check', 'failed in the report').length === 0
+          logs.run !== null &&
+          logs.check !== null &&
+          failed('run').length === 0 &&
+          holding('check', 'failed in the report').length === 0
             ? ['none']
             : [...failed('run'), ...holding('check', 'failed in the report')],
           true,
@@ -68,6 +88,7 @@ function expectations() {
     case 'read-as-change':
       return [
         ['the judged step is red', outcome === 'failure' ? [`outcome=${outcome}`] : []],
+        ['the mutation compiled', compiled('run'), true],
         [
           'the case of a read entry set on the Nodal folder failed',
           failed('run').filter((l) => l.includes('lets Users READ')),
@@ -77,6 +98,7 @@ function expectations() {
     case 'existing-not-relisted':
       return [
         ['the judged step is red', outcome === 'failure' ? [`outcome=${outcome}`] : []],
+        ['the mutation compiled', compiled('std'), true],
         [
           'the writer of the two-account proof failed',
           failed('std').filter((l) => l.includes('a read entry set on the folder')),

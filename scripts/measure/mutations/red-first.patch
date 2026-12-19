@@ -7,7 +7,7 @@ index 3c34abb7f..feb425fef 100644
    "$ErrorActionPreference = 'Stop'",
    "$me = & $env:NODAL_WHOAMI /user /fo csv /nh; if ($LASTEXITCODE -ne 0) { throw ('whoami.exe exited with code ' + $LASTEXITCODE + ': ' + $me) }; $me",
 -  'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { "-" } }',
-+  'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).GetSecurityDescriptorSddlForm('All') } else { "-" } }',
++  'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).GetSecurityDescriptorSddlForm("All") } else { "-" } }',
  ].join('; ');
  
  /**
