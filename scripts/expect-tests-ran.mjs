@@ -10,10 +10,22 @@
 // files it names passed no test.
 //
 // It also makes it red when the report holds a failed test or a file that
-// failed to load. A job that starts vitest under another account cannot read
-// its exit code (Start-Process -Credential gives none, measured on CI Windows,
-// run 50441519109): the report is then the only verdict, and a report is read
-// whole or not at all.
+// failed to load, and when the report does not say `success: true`. A report
+// is read whole or not at all.
+//
+// The report alone is never the verdict. What vitest 4.1.6 writes there
+// (JsonReporter.onTestRunEnd, read in vitest/dist/chunks/index.*.js): the
+// counts of suites and tests by state, each file with its cases, and
+// `success`, which is `(files.length > 0 || passWithNoTests) &&
+// numFailedTestSuites === 0 && numFailedTests === 0`. What it does not: an
+// error raised outside every test, such as a rejection nobody catches. vitest
+// then exits 1 with a report where every case passed and `success` is true
+// (measured with vitest 4.1.6). So the run's exit code is part of the verdict
+// wherever it exists: a job reads it itself, or, when it cannot (a run started
+// under another account: Start-Process -Credential gives none, measured on CI
+// Windows, run 50441519109), the run goes through `run-recording-exit.mjs`,
+// which writes it into a file, and `--exit-code-file <file>` makes this step
+// red unless that file says 0.
 //
 // With `--no-skip`, it also makes the job red when a case of a named file
 // did not run (skipped, pending, todo: any status other than passed or
@@ -21,7 +33,15 @@
 // setting proves nothing for a case that skipped there, and a file where one
 // case passed still hides the others.
 //
-// Usage: node scripts/expect-tests-ran.mjs [--no-skip] <report.json> <test file>...
+// Two limits, known and not handled here:
+//   - a named file is recognised by the end of its path, so two packages in
+//     one report with the same relative path can be taken for each other;
+//   - `--no-skip` sees a case that was REGISTERED and then skipped, not a
+//     case the file never registers (`if (...) it(...)`).
+//
+// Usage: node scripts/expect-tests-ran.mjs [--no-skip] [--exit-code-file <file>] <report.json> <test file>...
+// The options come before the report, in any order; an unknown one is a usage
+// error.
 
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -83,18 +103,81 @@ export function whatFailed(report) {
   });
 }
 
+/**
+ * What the report's own verdict says against it: `success` anything but true,
+ * with the counts it gives. A report without the field says nothing, and is red.
+ */
+export function reportVerdict(report) {
+  if (report?.success === true) return [];
+  const counts = ['numFailedTestSuites', 'numFailedTests', 'numTotalTests']
+    .map((k) => `${k} ${String(report?.[k])}`)
+    .join(', ');
+  return report === null || typeof report !== 'object' || !('success' in report)
+    ? [`the report has no success field (${counts})`]
+    : [`the report says success: ${JSON.stringify(report.success)} (${counts})`];
+}
+
+/**
+ * What the file written by run-recording-exit.mjs says against the run: null
+ * when it says 0, otherwise what it holds, or why it could not be read.
+ */
+export function recordedExitProblem(path) {
+  let said;
+  try {
+    said = readFileSync(path, 'utf8').trim();
+  } catch (err) {
+    return `the exit code file ${path} could not be read: ${err.code ?? err.message}`;
+  }
+  if (said === '0') return null;
+  if (said === '') return `the exit code file ${path} is empty`;
+  return /^\d+$/.test(said)
+    ? `the run exited ${said} (${path})`
+    : `the run did not exit with a code: ${said} (${path})`;
+}
+
+const USAGE =
+  'Usage: expect-tests-ran.mjs [--no-skip] [--exit-code-file <file>] <report.json> <test file>...';
+
+/** The command line: options before the report, in any order. Throws USAGE otherwise. */
+export function parseArgs(args) {
+  const out = { noSkip: false, exitCodeFile: null, reportPath: null, files: [] };
+  let i = 0;
+  for (; i < args.length && args[i].startsWith('--'); i += 1) {
+    if (args[i] === '--no-skip') out.noSkip = true;
+    else if (
+      args[i] === '--exit-code-file' &&
+      args[i + 1] !== undefined &&
+      !args[i + 1].startsWith('--')
+    )
+      out.exitCodeFile = args[++i];
+    else throw new Error(USAGE);
+  }
+  [out.reportPath, ...out.files] = args.slice(i);
+  // After the report every argument is a file: one that reads as an option is
+  // an option misplaced, refused rather than looked for as a file.
+  if (out.files.some((f) => f.startsWith('--'))) throw new Error(USAGE);
+  if (!out.reportPath || out.files.length === 0) throw new Error(USAGE);
+  return out;
+}
+
 function main() {
-  const args = process.argv.slice(2);
-  const noSkip = args[0] === '--no-skip';
-  const [reportPath, ...files] = noSkip ? args.slice(1) : args;
-  if (!reportPath || files.length === 0) {
-    console.error('Usage: expect-tests-ran.mjs [--no-skip] <report.json> <test file>...');
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err.message);
     process.exit(2);
   }
+  const { noSkip, exitCodeFile, reportPath, files } = opts;
+  // Said before the report is read: a report that cannot be read must not hide it.
+  const exitProblem = exitCodeFile === null ? null : recordedExitProblem(exitCodeFile);
+  if (exitProblem !== null) console.error(exitProblem);
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+  const verdict = reportVerdict(report);
   const failed = whatFailed(report);
   const missing = filesThatRanNothing(report, files);
   const notRun = noSkip ? casesThatDidNotRun(report, files) : [];
+  for (const v of verdict) console.error(v);
   if (failed.length > 0) {
     console.error(`${failed.length} failed in the report:`);
     for (const f of failed) console.error(`  ${f}`);
@@ -107,12 +190,19 @@ function main() {
     console.error('These cases did not run, so the job proves nothing for them:');
     for (const c of notRun) console.error(`  ${c}`);
   }
-  if (failed.length > 0 || missing.length > 0 || notRun.length > 0) process.exit(1);
-  console.log(
-    noSkip
-      ? `Every case of the named test files ran, and none failed (${files.length} files).`
-      : `Every named test file passed at least one test, and none failed (${files.length} files).`,
-  );
+  if (
+    exitProblem !== null ||
+    verdict.length > 0 ||
+    failed.length > 0 ||
+    missing.length > 0 ||
+    notRun.length > 0
+  ) {
+    process.exit(1);
+  }
+  const ran = noSkip
+    ? `Every case of the named test files ran, and none failed (${files.length} files).`
+    : `Every named test file passed at least one test, and none failed (${files.length} files).`;
+  console.log(exitCodeFile === null ? ran : `${ran} The run exited 0.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

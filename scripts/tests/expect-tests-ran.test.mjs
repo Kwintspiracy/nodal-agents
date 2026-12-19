@@ -2,12 +2,20 @@
 // named test file ran no test.
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { casesThatDidNotRun, filesThatRanNothing, whatFailed } from '../expect-tests-ran.mjs';
+import {
+  casesThatDidNotRun,
+  filesThatRanNothing,
+  parseArgs,
+  recordedExitProblem,
+  reportVerdict,
+  whatFailed,
+} from '../expect-tests-ran.mjs';
 
 const file = (name, ...statuses) => ({
   name: `D:\\a\\repo\\packages\\shared\\${name.replace(/\//g, '\\')}`,
@@ -144,6 +152,10 @@ describe('expect-tests-ran, the command: its exit and what it says', () => {
   writeFileSync(
     report,
     JSON.stringify({
+      success: true,
+      numFailedTestSuites: 0,
+      numFailedTests: 0,
+      numTotalTests: 2,
       testResults: [named('src/tests/a.test.ts', ['passed', 'one'], ['skipped', 'the guard'])],
     }),
   );
@@ -182,11 +194,297 @@ describe('expect-tests-ran, the command: its exit and what it says', () => {
     expect(r.stderr).toContain('SyntaxError');
   });
 
+  const USAGE =
+    'Usage: expect-tests-ran.mjs [--no-skip] [--exit-code-file <file>] <report.json> <test file>...';
+
   it('no file named: usage, exit 2', () => {
     const r = run('--no-skip', report);
+    expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({ status: 2, stderr: USAGE });
+  });
+
+  it('an option after the report, or unknown: usage, exit 2, never looked for as a file', () => {
+    for (const args of [
+      [report, '--no-skip', 'src/tests/a.test.ts'],
+      ['--skip-nothing', report, 'src/tests/a.test.ts'],
+    ]) {
+      const r = run(...args);
+      expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({ status: 2, stderr: USAGE });
+    }
+  });
+
+  const exitFile = (name, text) => {
+    const p = join(dir, name);
+    writeFileSync(p, text);
+    return p;
+  };
+
+  it('--exit-code-file saying 0, in either order with --no-skip: the run is green only on it', () => {
+    const zero = exitFile('zero.txt', '0\n');
+    const clean = join(dir, 'clean.json');
+    writeFileSync(
+      clean,
+      JSON.stringify({
+        success: true,
+        testResults: [named('src/tests/a.test.ts', ['passed', 'one'])],
+      }),
+    );
+    for (const args of [
+      ['--no-skip', '--exit-code-file', zero],
+      ['--exit-code-file', zero, '--no-skip'],
+    ]) {
+      const r = run(...args, clean, 'src/tests/a.test.ts');
+      expect({ status: r.status, stdout: r.stdout.trim() }).toEqual({
+        status: 0,
+        stdout:
+          'Every case of the named test files ran, and none failed (1 files). The run exited 0.',
+      });
+    }
+  });
+
+  it('--exit-code-file saying anything but 0, or absent: red, said, whatever the report says', () => {
+    const cases = [
+      [exitFile('one.txt', '1\n'), `the run exited 1 (${join(dir, 'one.txt')})`],
+      [
+        exitFile('signal.txt', 'signal SIGTERM\n'),
+        `the run did not exit with a code: signal SIGTERM (${join(dir, 'signal.txt')})`,
+      ],
+      [
+        join(dir, 'absent.txt'),
+        `the exit code file ${join(dir, 'absent.txt')} could not be read: ENOENT`,
+      ],
+    ];
+    for (const [file, said] of cases) {
+      const r = run('--exit-code-file', file, report, 'src/tests/a.test.ts');
+      expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({ status: 1, stderr: said });
+    }
+  });
+
+  it('--exit-code-file without a file: usage, exit 2', () => {
+    for (const args of [
+      ['--exit-code-file'],
+      ['--exit-code-file', '--no-skip', report, 'src/tests/a.test.ts'],
+    ]) {
+      expect(run(...args).status).toBe(2);
+    }
+  });
+
+  it('a report that does not say success: true: red, with its counts', () => {
+    const failedSuite = join(dir, 'failed-suite.json');
+    writeFileSync(
+      failedSuite,
+      JSON.stringify({
+        success: false,
+        numFailedTestSuites: 1,
+        numFailedTests: 0,
+        numTotalTests: 1,
+        testResults: [named('src/tests/a.test.ts', ['passed', 'one'])],
+      }),
+    );
+    const r = run(failedSuite, 'src/tests/a.test.ts');
     expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({
+      status: 1,
+      stderr:
+        'the report says success: false (numFailedTestSuites 1, numFailedTests 0, numTotalTests 1)',
+    });
+  });
+});
+
+describe('expect-tests-ran: the report is never the verdict alone', () => {
+  it('success true: nothing to say; false: said with its counts; absent: red too', () => {
+    expect(reportVerdict({ success: true })).toEqual([]);
+    expect(
+      reportVerdict({
+        success: false,
+        numFailedTestSuites: 2,
+        numFailedTests: 0,
+        numTotalTests: 5,
+      }),
+    ).toEqual([
+      'the report says success: false (numFailedTestSuites 2, numFailedTests 0, numTotalTests 5)',
+    ]);
+    expect(reportVerdict({ testResults: [] })).toEqual([
+      'the report has no success field (numFailedTestSuites undefined, numFailedTests undefined, numTotalTests undefined)',
+    ]);
+    expect(reportVerdict(null)).toEqual([
+      'the report has no success field (numFailedTestSuites undefined, numFailedTests undefined, numTotalTests undefined)',
+    ]);
+    expect(reportVerdict({ success: 'true' })).toEqual([
+      'the report says success: "true" (numFailedTestSuites undefined, numFailedTests undefined, numTotalTests undefined)',
+    ]);
+  });
+
+  it('the exit code file: only 0 is no problem', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'expect-tests-ran-exit-'));
+    try {
+      const at = (name, text) => {
+        const p = join(dir, name);
+        writeFileSync(p, text);
+        return p;
+      };
+      expect(recordedExitProblem(at('a', '0\n'))).toBeNull();
+      expect(recordedExitProblem(at('b', '0'))).toBeNull();
+      expect(recordedExitProblem(at('c', '1\n'))).toBe(`the run exited 1 (${join(dir, 'c')})`);
+      expect(recordedExitProblem(at('d', '00\n'))).toBe(`the run exited 00 (${join(dir, 'd')})`);
+      expect(recordedExitProblem(at('e', 'error spawn x ENOENT\n'))).toBe(
+        `the run did not exit with a code: error spawn x ENOENT (${join(dir, 'e')})`,
+      );
+      expect(recordedExitProblem(at('f', ''))).toBe(
+        `the exit code file ${join(dir, 'f')} is empty`,
+      );
+      expect(recordedExitProblem(join(dir, 'none'))).toBe(
+        `the exit code file ${join(dir, 'none')} could not be read: ENOENT`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the command line: options before the report, in any order; anything else is usage', () => {
+    expect(parseArgs(['r.json', 'a.ts'])).toEqual({
+      noSkip: false,
+      exitCodeFile: null,
+      reportPath: 'r.json',
+      files: ['a.ts'],
+    });
+    const both = { noSkip: true, exitCodeFile: 'x', reportPath: 'r.json', files: ['a.ts', 'b.ts'] };
+    expect(parseArgs(['--no-skip', '--exit-code-file', 'x', 'r.json', 'a.ts', 'b.ts'])).toEqual(
+      both,
+    );
+    expect(parseArgs(['--exit-code-file', 'x', '--no-skip', 'r.json', 'a.ts', 'b.ts'])).toEqual(
+      both,
+    );
+    for (const bad of [
+      [],
+      ['r.json'],
+      ['--no-skip', 'r.json'],
+      ['r.json', '--no-skip', 'a.ts'],
+      ['--exit-code-file'],
+      ['--exit-code-file', '--no-skip', 'r.json', 'a.ts'],
+      ['--noskip', 'r.json', 'a.ts'],
+    ]) {
+      expect(() => parseArgs(bad), JSON.stringify(bad)).toThrow(/^Usage: /);
+    }
+  });
+});
+
+// The whole chain, on the real vitest of this repository: a test that passes
+// and leaves a rejection nobody catches. vitest exits 1, and its report says
+// every case passed and `success: true`. The report alone is green; the exit
+// written by the launcher makes it red.
+describe('run-recording-exit + expect-tests-ran, on a real vitest run', () => {
+  const require = createRequire(import.meta.url);
+  const vitest = join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
+  const script = fileURLToPath(new URL('../expect-tests-ran.mjs', import.meta.url));
+  const launcher = fileURLToPath(new URL('../run-recording-exit.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'expect-tests-ran-real-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  // The child vitest is a run of its own, not a worker of this one.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('VITEST') && k !== 'NODE_OPTIONS'),
+  );
+
+  const runFixture = (name, body) => {
+    const root = join(dir, name);
+    mkdirSync(root);
+    writeFileSync(join(root, 'vitest.config.mjs'), 'export default {};\n');
+    writeFileSync(join(root, 'a.test.mjs'), body);
+    const exit = join(root, 'exit.txt');
+    const report = join(root, 'report.json');
+    const launched = spawnSync(
+      process.execPath,
+      [
+        launcher,
+        exit,
+        process.execPath,
+        vitest,
+        'run',
+        '--root',
+        root,
+        '--reporter=json',
+        `--outputFile=${report}`,
+      ],
+      { cwd: root, env, encoding: 'utf8', timeout: 120_000 },
+    );
+    const check = (...opts) =>
+      spawnSync(process.execPath, [script, ...opts, report, 'a.test.mjs'], { encoding: 'utf8' });
+    return { launched, exit, report, check };
+  };
+
+  it('a rejection nobody catches: exit 1 recorded; the report alone says green, with the exit file red', () => {
+    const r = runFixture(
+      'unhandled',
+      "import { it, expect } from 'vitest';\n" +
+        "it('passes, and leaves a rejection nobody catches', () => {\n" +
+        "  Promise.reject(new Error('left behind'));\n" +
+        '  expect(1).toBe(1);\n' +
+        '});\n',
+    );
+    expect(r.launched.status).toBe(1);
+    expect(readFileSync(r.exit, 'utf8')).toBe('1\n');
+    const report = JSON.parse(readFileSync(r.report, 'utf8'));
+    expect({ success: report.success, failed: report.numFailedTests }).toEqual({
+      success: true,
+      failed: 0,
+    });
+    expect(r.check().status).toBe(0);
+    const withExit = r.check('--exit-code-file', r.exit);
+    expect({ status: withExit.status, stderr: withExit.stderr.trim() }).toEqual({
+      status: 1,
+      stderr: `the run exited 1 (${r.exit})`,
+    });
+  });
+
+  it('a clean run: exit 0 recorded, green with the exit file', () => {
+    const r = runFixture(
+      'clean',
+      "import { it, expect } from 'vitest';\nit('passes', () => expect(1).toBe(1));\n",
+    );
+    expect(r.launched.status).toBe(0);
+    expect(readFileSync(r.exit, 'utf8')).toBe('0\n');
+    const ok = r.check('--no-skip', '--exit-code-file', r.exit);
+    expect({ status: ok.status, stdout: ok.stdout.trim() }).toEqual({
+      status: 0,
+      stdout:
+        'Every case of the named test files ran, and none failed (1 files). The run exited 0.',
+    });
+  });
+});
+
+describe('run-recording-exit: what it writes when there is no exit code', () => {
+  const launcher = fileURLToPath(new URL('../run-recording-exit.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'run-recording-exit-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('a command that cannot be started: "error <message>", exit 1', () => {
+    const exit = join(dir, 'exit.txt');
+    const missing = join(dir, 'no-such-program');
+    const r = spawnSync(process.execPath, [launcher, exit, missing], { encoding: 'utf8' });
+    expect(r.status).toBe(1);
+    expect(readFileSync(exit, 'utf8')).toMatch(/^error spawn .*no-such-program ENOENT\n$/);
+  });
+
+  it('the exit code of the command, passed on', () => {
+    const exit = join(dir, 'exit-3.txt');
+    const r = spawnSync(process.execPath, [
+      launcher,
+      exit,
+      process.execPath,
+      '-e',
+      'process.exit(3)',
+    ]);
+    expect({ status: r.status, written: readFileSync(exit, 'utf8') }).toEqual({
+      status: 3,
+      written: '3\n',
+    });
+  });
+
+  it('no command: usage, exit 2, nothing written', () => {
+    const exit = join(dir, 'never.txt');
+    const r = spawnSync(process.execPath, [launcher, exit], { encoding: 'utf8' });
+    expect({ status: r.status, stderr: r.stderr.trim(), written: existsSync(exit) }).toEqual({
       status: 2,
-      stderr: 'Usage: expect-tests-ran.mjs [--no-skip] <report.json> <test file>...',
+      stderr: 'Usage: run-recording-exit.mjs <file> <command> [arguments...]',
+      written: false,
     });
   });
 });
