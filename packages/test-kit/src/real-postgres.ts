@@ -18,13 +18,13 @@
 // saute est un test vert par absence.
 
 import { mkdtemp, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { SHARED_POSTGRES_KEY, type SharedPostgres } from './shared-postgres';
 import { withPostgresClusterStart } from './cluster-lock';
 import { pickFreePort } from './test-ports';
+import { installedPorts } from './installed-ports';
 import {
   registerTestCluster,
   resolveTestPgCtl,
@@ -128,43 +128,6 @@ export async function loadEmbeddedPostgres(): Promise<{
     ctor: ctor as EmbeddedPostgresCtor,
     resolved: `${resolved} (natifs attendus sous ${binDir})`,
   };
-}
-
-/**
- * Les ports que l'INSTALLATION locale utilise, lus dans `~/.nodalai/config.json`.
- *
- * Un cluster de test ne doit jamais en prendre un (issue #130) : un survivant
- * assis sur le port Postgres du poste de travail est un ÉTRANGER pour
- * `nodal-agents up` — sa preuve de propriété passe par le data dir de
- * l'installation, pas par le port — et `up` refuse alors de démarrer, comme il
- * doit. La réparation n'est donc PAS d'apprendre à `up` à reconnaître un
- * cluster de test : le module `orphans.ts` d'apps/cli existe précisément parce
- * qu'une table de processus ne peut pas dire à qui appartient un cluster, et
- * cette leçon a coûté une base de données vivante le 14/09. Elle est de rendre
- * la collision IMPOSSIBLE.
- *
- * Aucun secret n'est lu ici : seulement les trois numéros de port. Une
- * configuration absente ou illisible rend la liste vide — il n'y a alors pas
- * d'installation à protéger.
- *
- * L'installation du dossier PAR DÉFAUT seulement, pas celle que `NODALAI_HOME`
- * désignerait : test-kit ne peut pas dépendre de `@nodal-agents/shared` (qui
- * calcule ce dossier), shared dépendant de test-kit pour ses propres tests.
- * Les ports tirés ici (`test-ports.ts`) sont au-dessus de ceux du produit.
- */
-export function installedPorts(
-  configPath: string = join(homedir(), '.nodalai', 'config.json'),
-): number[] {
-  try {
-    const cfg = JSON.parse(readFileSync(configPath, 'utf-8')) as unknown;
-    const ports = (cfg as { ports?: unknown })?.ports;
-    if (ports === null || typeof ports !== 'object') return [];
-    return Object.values(ports as Record<string, unknown>).filter(
-      (v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0,
-    );
-  } catch {
-    return [];
-  }
 }
 
 /**

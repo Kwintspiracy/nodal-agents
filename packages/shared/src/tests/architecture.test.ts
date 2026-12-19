@@ -69,9 +69,10 @@ describe('architecture invariants', () => {
         srcDir: join(repo, root),
         skipDirs: ['tests', '__tests__'],
         extensions: EXECUTABLE_SOURCE_EXTENSIONS,
-        // test-kit cannot depend on shared (shared's tests depend on it):
-        // its test clusters avoid the DEFAULT install's ports, said there.
-        skipFiles: ['packages/shared/src/nodal-home.ts', 'packages/test-kit/src/real-postgres.ts'],
+        // test-kit cannot depend on shared (shared's tests depend on it): the
+        // profile it gives each test file holds that profile's Nodal folder,
+        // said there.
+        skipFiles: ['packages/shared/src/nodal-home.ts', 'packages/test-kit/src/profile-guard.ts'],
       }),
     );
     assertNoViolations('chemin ~/.nodalai recopié', violations);

@@ -29,16 +29,21 @@
 // run whose log turbo flushed badly, or whose worker died with no output, still
 // leaves behind which files never reported.
 //
-// THE NODAL FOLDER. Every test file runs with a Nodal folder of its own, in
-// the temporary directory, removed after it (`NODAL_HOME_SETUP`, first of
-// every package's setup files): code under test that opens the Nodal folder
-// may change permissions in it, and the default one is the person's
-// (packages/test-kit/src/nodal-home-guard.ts says what happened without it).
+// THE PROFILE. Every test file runs in a profile of its own, in the temporary
+// directory, with its Nodal folder in it, removed after it
+// (`TEST_PROFILE_SETUP`, first of every package's setup files): code under
+// test that opens the Nodal folder may change permissions in it, and the
+// default one is the person's (packages/test-kit/src/profile-guard.ts says what
+// happened without it). The one reading of the person's profile is here, in
+// vitest's main process, before any test: the ports of the installation, handed
+// to the test files as numbers (packages/test-kit/src/installed-ports.ts).
+import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { RunReportReporter } from './packages/test-kit/src/vitest-run-report.ts';
 import { exitReportingForks } from './packages/test-kit/src/vitest-worker-exit.ts';
+import { INSTALLED_PORTS_ENV, portsInConfig } from './packages/test-kit/src/installed-ports.ts';
 
 export const TEST_TIMEOUT_MS = 60_000;
 
@@ -61,9 +66,9 @@ export const WORKSPACES_ROOT_SETUP = fileURLToPath(
   new URL('./packages/test-kit/src/setup-workspaces-root.ts', import.meta.url),
 );
 
-/** Gives each test file its own Nodal folder (THE NODAL FOLDER above). */
-export const NODAL_HOME_SETUP = fileURLToPath(
-  new URL('./packages/test-kit/src/setup-nodal-home.ts', import.meta.url),
+/** Gives each test file its own profile and Nodal folder (THE PROFILE above). */
+export const TEST_PROFILE_SETUP = fileURLToPath(
+  new URL('./packages/test-kit/src/setup-test-profile.ts', import.meta.url),
 );
 
 /** Where CI wants the report files; unset everywhere else. */
@@ -84,7 +89,10 @@ export const baseConfig = defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    setupFiles: [NODAL_HOME_SETUP],
+    setupFiles: [TEST_PROFILE_SETUP],
+    env: {
+      [INSTALLED_PORTS_ENV]: portsInConfig(join(homedir(), '.nodalai', 'config.json')).join(','),
+    },
     exclude: EXCLUDE,
     testTimeout: TEST_TIMEOUT_MS,
     hookTimeout: TEST_TIMEOUT_MS,

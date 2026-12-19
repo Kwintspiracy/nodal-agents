@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installedPorts } from '../real-postgres';
+import { INSTALLED_PORTS_ENV, installedPorts, portsInConfig } from '../installed-ports';
 import {
   bindableOnLoopbacks,
   pickFreePort,
@@ -41,24 +41,46 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-describe('installedPorts', () => {
+describe('portsInConfig', () => {
   it('rend les ports déclarés par l’installation', () => {
     const path = aConfig(
       JSON.stringify({ ports: { web: 3000, runner: 3001, postgres: 25444 }, bind: 'lan' }),
     );
-    expect(installedPorts(path).sort((a, b) => a - b)).toEqual([3000, 3001, 25444]);
+    expect(portsInConfig(path).sort((a, b) => a - b)).toEqual([3000, 3001, 25444]);
   });
 
   it('rend une liste vide quand il n’y a pas d’installation à protéger', () => {
-    expect(installedPorts(join(tmpdir(), 'nodal-ports-absent', 'config.json'))).toEqual([]);
-    expect(installedPorts(aConfig('pas du json'))).toEqual([]);
-    expect(installedPorts(aConfig('{}'))).toEqual([]);
+    expect(portsInConfig(join(tmpdir(), 'nodal-ports-absent', 'config.json'))).toEqual([]);
+    expect(portsInConfig(aConfig('pas du json'))).toEqual([]);
+    expect(portsInConfig(aConfig('{}'))).toEqual([]);
   });
 
   it('ignore ce qui n’est pas un numéro de port', () => {
     expect(
-      installedPorts(aConfig(JSON.stringify({ ports: { web: '3000', pg: 0, ok: 25444 } }))),
+      portsInConfig(aConfig(JSON.stringify({ ports: { web: '3000', pg: 0, ok: 25444 } }))),
     ).toEqual([25444]);
+  });
+});
+
+// Un fichier de test tourne dans un profil factice : il ne lit pas la
+// configuration de la personne. La base commune la lit avant tout test et ne
+// lui passe que les numéros (installed-ports.ts).
+describe('installedPorts', () => {
+  it('rend les numéros que la base a lus, sans lire aucun fichier', () => {
+    expect(installedPorts({ [INSTALLED_PORTS_ENV]: '3000,3001,25444' })).toEqual([
+      3000, 3001, 25444,
+    ]);
+    expect(installedPorts({ [INSTALLED_PORTS_ENV]: '' })).toEqual([]);
+  });
+
+  it('refuse, en le disant, une configuration qui ne les a pas passés', () => {
+    expect(() => installedPorts({})).toThrow(
+      `${INSTALLED_PORTS_ENV} is not set: the installation's ports are read by vitest.base.ts`,
+    );
+  });
+
+  it('dans ce processus de test, la base les a passés', () => {
+    expect(process.env[INSTALLED_PORTS_ENV]).toBeDefined();
   });
 });
 
