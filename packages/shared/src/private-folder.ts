@@ -833,7 +833,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     );
   }
   if (plan.change.length === 0) {
-    const removed = clearLeftoverWorkFolders(key);
+    const removed: PrivacyChange[] = [];
     rememberPrivate(key, named);
     return removed;
   }
@@ -871,7 +871,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     const now = path === key ? after.folder : after.files.get(path);
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
-  const removed = clearLeftoverWorkFolders(key);
+  const removed: PrivacyChange[] = [];
   rememberPrivate(key, named);
   return [...changes, ...removed];
 }
