@@ -1,13 +1,13 @@
 // Ce que lit un test pendant qu'un autre processus écrit (#1278) : les états
 // réels du fichier, puis plusieurs écrivains à la fois.
 
-import { afterAll, describe, expect, it } from 'vitest';
-import { spawn } from 'node:child_process';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { completeLines, jsonLines, pidLines } from '../complete-lines';
+import { completeLines, jsonLines, pidLines, untilLines } from '../complete-lines';
 
 const dir = mkdtempSync(join(tmpdir(), 'nodal-complete-lines-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -61,6 +61,48 @@ describe('a file of lines read while another process writes it (#1278)', () => {
   });
 });
 
+describe('a bounded wait on a file being written (#1278)', () => {
+  it('resolves on the fact: the lines, once they are complete', async () => {
+    const file = fileHolding(null);
+    setTimeout(() => appendFileSync(file, '{"a":1}\n{"b":'), 50);
+    setTimeout(() => appendFileSync(file, '2}\n'), 150);
+    expect(await untilLines(file, jsonLines, 2, { what: 'lines', timeoutMs: 10_000 })).toEqual([
+      { a: 1 },
+      { b: 2 },
+    ]);
+  });
+
+  it('at its bound, says what was read: the complete lines, and the line still being written', async () => {
+    const file = fileHolding('{"a":1}\n{"b":');
+    await expect(
+      untilLines(file, jsonLines, 2, { what: 'requests received', timeoutMs: 200 }),
+    ).rejects.toThrow(
+      /^requests received: 1 of 2 after \d+ ms in .*; complete lines read: \["\{\\"a\\":1\}"\]; a line was being written \(5 bytes after the last line end\)$/,
+    );
+  });
+
+  it('at its bound, says when the file was never created', async () => {
+    const file = fileHolding(null);
+    await expect(
+      untilLines(file, pidLines, 1, { what: 'containers started', timeoutMs: 100 }),
+    ).rejects.toThrow(
+      /^containers started: 0 of 1 after \d+ ms in .*; complete lines read: \[\]; the file was never created$/,
+    );
+  });
+});
+
+/**
+ * Les écrivains lancés, chacun avec sa sortie attendue dès son lancement : un
+ * seul propriétaire, qui les arrête par leur poignée sur tous les chemins.
+ */
+const writers: Array<{ child: ChildProcess; exited: Promise<[number | null]> }> = [];
+afterEach(async () => {
+  for (const { child, exited } of writers.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
+});
+
 /**
  * Un écrivain : `node -e <script> <fichier> <numéro> <lignes> <taille>`. Chaque
  * ligne part en UNE écriture en mode ajout, comme celles du faux SDK MXC.
@@ -79,15 +121,18 @@ describe('several processes appending to the same file while it is read (#1278)'
     const WRITERS = 4;
     const LINES = 150;
     const SIZE = 4_000;
-    const writers = Array.from({ length: WRITERS }, (_, w) =>
-      spawn(process.execPath, ['-e', WRITER, file, String(w), String(LINES), String(SIZE)], {
-        stdio: ['ignore', 'ignore', 'pipe'],
-        windowsHide: true,
-      }),
-    );
     const errors: string[] = [];
-    for (const c of writers) c.stderr.on('data', (d: Buffer) => errors.push(d.toString()));
-    const exits = writers.map(async (c) => (await once(c, 'exit')) as [number | null]);
+    for (let w = 0; w < WRITERS; w++) {
+      // Hidden, never detached, no inherited output.
+      const child = spawn(
+        process.execPath,
+        ['-e', WRITER, file, String(w), String(LINES), String(SIZE)],
+        { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
+      );
+      child.stderr.on('data', (d: Buffer) => errors.push(d.toString()));
+      writers.push({ child, exited: once(child, 'exit') as Promise<[number | null]> });
+    }
+    const exits = writers.map((x) => x.exited);
     let done = false;
     void Promise.all(exits).then(() => (done = true));
 
@@ -95,18 +140,12 @@ describe('several processes appending to the same file while it is read (#1278)'
     // that fall in the middle of an append are the ones this proves.
     let readings = 0;
     let last = 0;
-    try {
-      while (!done) {
-        const seen = jsonLines<{ w: number; i: number; pad: string }>(file);
-        expect(seen.length).toBeGreaterThanOrEqual(last);
-        last = seen.length;
-        readings++;
-        await new Promise((r) => setImmediate(r));
-      }
-    } finally {
-      // A reading that failed leaves writers running: stopped through their handle.
-      for (const c of writers) if (c.exitCode === null && c.signalCode === null) c.kill();
-      await Promise.all(exits);
+    while (!done) {
+      const seen = jsonLines<{ w: number; i: number; pad: string }>(file);
+      expect(seen.length).toBeGreaterThanOrEqual(last);
+      last = seen.length;
+      readings++;
+      await new Promise((r) => setImmediate(r));
     }
 
     expect(errors.join('')).toBe('');

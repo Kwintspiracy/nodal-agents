@@ -310,9 +310,11 @@ const [nodal, home] = [Number(process.argv[2]), process.argv[3]];
       const node = process.execPath;
       const info = join(ws, `${name}.json`);
       const beat = join(ws, `${name}.beat`);
+      // Le fichier du port est créé VIDE, puis écrit 300 ms plus tard : l'instant
+      // où un lecteur qui n'attend que son existence le lirait vide (#1278).
       writeFileSync(
         join(ws, 'srv.cjs'),
-        `const fs=require('fs');const s=require('http').createServer((q,r)=>r.end('server-in-job'));s.listen(0,process.argv[4],()=>{fs.writeFileSync(process.argv[2],String(s.address().port));setInterval(()=>fs.appendFileSync(process.argv[3],'.'),100);});`,
+        `const fs=require('fs');const s=require('http').createServer((q,r)=>r.end('server-in-job'));s.listen(0,process.argv[4],()=>{fs.writeFileSync(process.argv[2],'');setTimeout(()=>fs.writeFileSync(process.argv[2],String(s.address().port)),300);setInterval(()=>fs.appendFileSync(process.argv[3],'.'),100);});`,
       );
       writeFileSync(
         join(ws, 'wait.cjs'),

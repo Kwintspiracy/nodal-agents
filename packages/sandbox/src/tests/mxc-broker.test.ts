@@ -186,9 +186,7 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       abort.abort(new Error('no longer wanted'));
       expect(await settled(opening)).toEqual({ err: new Error('no longer wanted') });
       // The container opens one second later, on the broker side: it is killed there.
-      for (let i = 0; i < 100 && sdk.spawned().length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      await sdk.untilSpawned(1, 5_000);
       const { hosts } = await sdk.held();
       expect(hosts).toHaveLength(1);
       await mustDie(
@@ -238,10 +236,7 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       } as unknown as ContainerRequest);
     try {
       const outcomes = [settled(opening(), 10_000), settled(opening(), 10_000)];
-      for (let i = 0; i < 100 && sdk.received().length < 2; i++) {
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      expect(sdk.received(), 'both openings reached the SDK').toHaveLength(2);
+      expect(await sdk.untilReceived(2, 2_000), 'both openings reached the SDK').toHaveLength(2);
       // close() resolves: the broker said it left with nothing open (exit 0).
       await broker.close();
       for (const r of await Promise.all(outcomes)) {
@@ -288,9 +283,7 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
         opened.catch(() => undefined);
         if ('killIgnored' in machine) await opened;
         else {
-          for (let i = 0; i < 100 && sdk.received().length === 0; i++) {
-            await new Promise((r) => setTimeout(r, 20));
-          }
+          await sdk.untilReceived(1, 2_000);
         }
         const closing = await settled(broker.close(), 10_000);
         expect('err' in closing ? String((closing.err as Error).message) : 'resolved').toMatch(
@@ -456,9 +449,7 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       // The runner side of its output goes away; the next answer breaks.
       child.stdout?.destroy();
       ask(2);
-      for (let i = 0; i < 200 && sdk.received().length < 2; i++) {
-        await new Promise((r) => setTimeout(r, 20));
-      }
+      await sdk.untilReceived(2, 4_000);
       const code = await Promise.race([
         exited,
         new Promise<string>((r) => setTimeout(() => r('still running'), 10_000)),

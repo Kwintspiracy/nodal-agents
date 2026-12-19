@@ -115,9 +115,12 @@ describe.runIf(status?.state === 'available')(
       const here = fileURLToPath(new URL('.', import.meta.url));
       const tsx = resolve(here, '..', '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
       const info = join(dir, 'server.pid');
+      // Le fichier du pid est créé VIDE, puis écrit 300 ms plus tard : l'instant
+      // où un lecteur qui n'attend que son existence le lirait vide (#1278),
+      // rendu certain au lieu d'être rare.
       writeFileSync(
         join(dir, 'server.cjs'),
-        "require('http').createServer((q, s) => s.end('pong')).listen(0, '127.0.0.1', () => require('fs').writeFileSync(process.argv[2], String(process.pid)));\n",
+        "require('http').createServer((q, s) => s.end('pong')).listen(0, '127.0.0.1', () => { const fs = require('fs'); fs.writeFileSync(process.argv[2], ''); setTimeout(() => fs.writeFileSync(process.argv[2], String(process.pid)), 300); });\n",
       );
       const ready = join(dir, 'ready');
       writeFileSync(

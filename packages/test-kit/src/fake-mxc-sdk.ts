@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { jsonLines, pidLines } from './complete-lines';
+import { jsonLines, pidLines, untilLines } from './complete-lines';
 import { waitForDeath, watchProcess, type ProcessWatch } from './process-watch';
 
 /** Un refus de MXC avant qu'un conteneur existe (mots d'illustration, cités comme donnée). */
@@ -31,6 +31,13 @@ export interface FakeMxcSdk {
   received: () => Array<Record<string, unknown>>;
   /** Le pid de chaque « conteneur » (l'hôte de job) que le faux a lancé, dans l'ordre. */
   spawned: () => number[];
+  /**
+   * Attend que le faux ait reçu au moins `count` demandes, au plus `timeoutMs` ;
+   * au-delà, lève en disant ce qu'il a reçu jusque-là (complete-lines.ts).
+   */
+  untilReceived: (count: number, timeoutMs: number) => Promise<Array<Record<string, unknown>>>;
+  /** De même pour les « conteneurs » lancés. */
+  untilSpawned: (count: number, timeoutMs: number) => Promise<number[]>;
   /**
    * Ce que le faux tient : une veille (`watchProcess`) sur chaque courtier qui
    * l'a chargé et chaque hôte qu'il a lancé, ouverte dès que leur pid est écrit.
@@ -185,6 +192,16 @@ export async function spawn(request) {
     // seulement (complete-lines.ts, #1278).
     received: () => jsonLines<Record<string, unknown>>(record),
     spawned: () => pidLines(pids),
+    untilReceived: (count, timeoutMs) =>
+      untilLines(record, (f) => jsonLines<Record<string, unknown>>(f), count, {
+        what: 'requests the fake MXC SDK received',
+        timeoutMs,
+      }),
+    untilSpawned: (count, timeoutMs) =>
+      untilLines(pids, pidLines, count, {
+        what: 'containers the fake MXC SDK started',
+        timeoutMs,
+      }),
     cleanup: () => {
       // Les veilles se ferment (sans rien tuer : c'est `stop`) ; le dossier part.
       clearInterval(poll);

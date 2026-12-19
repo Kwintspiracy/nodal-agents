@@ -25,18 +25,36 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 
+/** Ce qu'une lecture a trouvé : les lignes complètes, et ce qui s'écrit encore. */
+export interface LinesRead {
+  /** Le fichier existe-t-il déjà. */
+  exists: boolean;
+  /** Les lignes complètes, dans l'ordre. */
+  lines: string[];
+  /** Les octets après la dernière fin de ligne : une ligne en cours d'écriture. */
+  pendingBytes: number;
+}
+
 /**
- * Les lignes complètes de `file` écrites jusqu'ici, dans l'ordre. Un fichier
- * absent ou vide n'en a aucune ; ce qui suit la dernière fin de ligne n'est pas
- * encore une ligne. Le texte est décodé APRÈS la coupe : un caractère dont seuls
- * les premiers octets sont écrits n'est jamais lu.
+ * Lit `file` jusqu'à sa dernière fin de ligne. Un fichier absent ou vide n'a
+ * aucune ligne ; ce qui suit la dernière fin de ligne n'est pas encore une
+ * ligne, seulement compté. Le texte est décodé APRÈS la coupe : un caractère
+ * dont seuls les premiers octets sont écrits n'est jamais lu.
  */
-export function completeLines(file: string): string[] {
-  if (!existsSync(file)) return [];
+export function readLines(file: string): LinesRead {
+  if (!existsSync(file)) return { exists: false, lines: [], pendingBytes: 0 };
   const bytes = readFileSync(file);
   const end = bytes.lastIndexOf(0x0a);
-  if (end === -1) return [];
-  return bytes.subarray(0, end).toString('utf8').split('\n');
+  return {
+    exists: true,
+    lines: end === -1 ? [] : bytes.subarray(0, end).toString('utf8').split('\n'),
+    pendingBytes: bytes.length - (end + 1),
+  };
+}
+
+/** Les lignes complètes de `file` écrites jusqu'ici, dans l'ordre (voir `readLines`). */
+export function completeLines(file: string): string[] {
+  return readLines(file).lines;
 }
 
 /** Lève en disant le fichier, la ligne et ce qu'elle contient. */
@@ -63,4 +81,37 @@ export function pidLines(file: string): number[] {
     if (!/^[1-9]\d*$/.test(line)) throw unreadable(file, i, line, 'not a pid');
     return Number(line);
   });
+}
+
+/**
+ * Attend que `read(file)` rende au moins `count` éléments : un FAIT, relu toutes
+ * les `pollMs`, borné par `timeoutMs`. La borne atteinte, lève en disant ce
+ * qui a été lu jusque-là : les lignes complètes, et si une ligne s'écrivait
+ * encore. Rend ce que `read` a rendu.
+ */
+export async function untilLines<T>(
+  file: string,
+  read: (file: string) => T[],
+  count: number,
+  opts: { what: string; timeoutMs: number; pollMs?: number },
+): Promise<T[]> {
+  const started = Date.now();
+  for (;;) {
+    const got = read(file);
+    if (got.length >= count) return got;
+    const waited = Date.now() - started;
+    if (waited >= opts.timeoutMs) {
+      const seen = readLines(file);
+      const state = !seen.exists
+        ? 'the file was never created'
+        : seen.pendingBytes > 0
+          ? `a line was being written (${String(seen.pendingBytes)} bytes after the last line end)`
+          : 'nothing after the last line end';
+      throw new Error(
+        `${opts.what}: ${String(got.length)} of ${String(count)} after ${String(waited)} ms in ${file}; ` +
+          `complete lines read: ${JSON.stringify(seen.lines.map((l) => l.slice(0, 200)))}; ${state}`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, opts.pollMs ?? 20));
+  }
 }

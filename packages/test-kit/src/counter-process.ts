@@ -92,7 +92,8 @@ export function readCounter(file: string): number {
     try {
       const text = readFileSync(file, 'utf8').trim();
       if (/^\d+$/.test(text)) return Number(text);
-      seen = `content ${JSON.stringify(text)}`;
+      // Un fichier créé mais pas encore écrit : rien n'est écrit, ce n'est pas 0 (#1278).
+      seen = text === '' ? 'nothing written: the file is empty' : `content ${JSON.stringify(text)}`;
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code === undefined || !TRANSIENT_FILE_ERRORS.includes(code)) throw e;
