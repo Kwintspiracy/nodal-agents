@@ -21,10 +21,13 @@
 #      same time, both handed the shared folder and the group's SID by a
 #      file of variables (node --env-file: a process started with -Credential
 #      gets the environment of its account's profile, not this one's);
-#   5. judges every report (scripts/expect-tests-ran.mjs): a process started
-#      with -Credential gives no exit code (measured, run 50441519109), so the
-#      reports are the verdict: every file passed a test, none failed, a
-#      missing report is red, and for the second account every case ran;
+#   5. judges every run (scripts/expect-tests-ran.mjs --exit-code-file): a
+#      process started with -Credential gives no exit code (measured, run
+#      50441519109), so each vitest run goes through
+#      scripts/run-recording-exit.mjs, which writes how it ended into a file
+#      this script reads; every file passed a test, none failed, the run
+#      exited 0, a missing report or exit is red, and for the second account
+#      every case ran;
 #   6. removes the accounts and the group, whatever happened.
 #
 # Usage (from the checkout's root):
@@ -44,6 +47,7 @@ $vitest = Join-Path $shared 'node_modules\vitest\vitest.mjs'
 if (-not (Test-Path -LiteralPath $vitest)) { $vitest = Join-Path $root 'node_modules\vitest\vitest.mjs' }
 if (-not (Test-Path -LiteralPath $vitest)) { throw "vitest is not installed under $shared nor $root" }
 $gate = Join-Path $root 'scripts\permission-gate.mjs'
+$recorder = Join-Path $root 'scripts\run-recording-exit.mjs'
 $writerFile = 'src/tests/second-account.test.ts'
 $readerFile = 'src/tests/second-account-reader.test.ts'
 
@@ -140,19 +144,21 @@ try {
     "NODAL_SECOND_ACCOUNT_DIR=$meet", "NODAL_SECOND_ACCOUNT_GROUP=$groupSid")
   $writerReport = Join-Path $work 'second-account-writer.json'
   $readerReport = Join-Path $work 'second-account-reader.json'
+  $writerExit = Join-Path $work 'second-account-writer.exit'
+  $readerExit = Join-Path $work 'second-account-reader.exit'
   $deadline = (Get-Date).AddMinutes($Minutes)
   $runs = @(
     (Start-AsAccount $one 'second-account-writer' $node @(
-      "--env-file=$envFile", $vitest, 'run', $writerFile, '--reporter=default', '--reporter=json',
+      $recorder, $writerExit, $node, "--env-file=$envFile", $vitest, 'run', $writerFile, '--reporter=default', '--reporter=json',
       "--outputFile=$writerReport") $shared),
     (Start-AsAccount $two 'second-account-reader' $node @(
-      "--env-file=$envFile", $vitest, 'run', $readerFile, '--reporter=default', '--reporter=json',
+      $recorder, $readerExit, $node, "--env-file=$envFile", $vitest, 'run', $readerFile, '--reporter=default', '--reporter=json',
       "--outputFile=$readerReport") $shared))
   foreach ($run in $runs) { Wait-AsAccount $run $deadline | Out-Null }
-  foreach ($pair in @(@($writerReport, $writerFile), @($readerReport, $readerFile))) {
-    if (-not (Test-Path -LiteralPath $pair[0])) { Write-Host "ERROR: no report at $($pair[0]), so no verdict"; $codes += 1; continue }
-    $codes += Invoke-Check (Split-Path -Leaf $pair[0]) @(
-      (Join-Path $root 'scripts\expect-tests-ran.mjs'), '--no-skip', $pair[0], $pair[1])
+  foreach ($judged in @(@($writerReport, $writerFile, $writerExit), @($readerReport, $readerFile, $readerExit))) {
+    if (-not (Test-Path -LiteralPath $judged[0])) { Write-Host "ERROR: no report at $($judged[0]), so no verdict"; $codes += 1; continue }
+    $codes += Invoke-Check (Split-Path -Leaf $judged[0]) @(
+      (Join-Path $root 'scripts\expect-tests-ran.mjs'), '--no-skip', '--exit-code-file', $judged[2], $judged[0], $judged[1])
   }
   $verdict = if (@($codes | Where-Object { $_ -ne 0 }).Count -eq 0) { 0 } else { 1 }
   Write-Host "Verdicts: $($codes -join ', ')"
