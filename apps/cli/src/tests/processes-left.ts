@@ -112,8 +112,10 @@ export interface StopDeps {
 
 /**
  * What became of the processes read. One that ended on its own is in neither
- * list; on Unix only while its number names nothing (see the header: a number
- * taken up receives the signal, and counts as stopped).
+ * list; on Unix only while its number names nothing. A number taken up by
+ * another process: before the second reading, it is in `notStopped` ("it now
+ * names another process"); after it, it receives the signal and counts as
+ * stopped (the limit in the header).
  */
 export interface StopResult {
   /** The processes the signal reached. */
