@@ -23,7 +23,7 @@
 // fichier ; sous POSIX, c'est O_APPEND. `complete-lines.test.ts` le mesure avec
 // plusieurs écrivains à la fois.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
 /** Ce qu'une lecture a trouvé : les lignes complètes, et ce qui s'écrit encore. */
 export interface LinesRead {
@@ -38,12 +38,24 @@ export interface LinesRead {
 /**
  * Lit `file` jusqu'à sa dernière fin de ligne. Un fichier absent ou vide n'a
  * aucune ligne ; ce qui suit la dernière fin de ligne n'est pas encore une
- * ligne, seulement compté. Le texte est décodé APRÈS la coupe : un caractère
- * dont seuls les premiers octets sont écrits n'est jamais lu.
+ * ligne, seulement compté, en octets. L'octet 0x0a n'apparaît jamais au milieu
+ * d'un caractère UTF-8 : la coupe ne tombe jamais dans un caractère, et un
+ * caractère dont seuls les premiers octets sont écrits reste après elle, non lu.
+ *
+ * UNE seule lecture : un fichier regardé deux fois (existe-t-il, puis son
+ * contenu) peut changer entre les deux. « Absent » est la réponse ENOENT de
+ * cette lecture ; toute autre erreur est levée telle quelle.
  */
 export function readLines(file: string): LinesRead {
-  if (!existsSync(file)) return { exists: false, lines: [], pendingBytes: 0 };
-  const bytes = readFileSync(file);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { exists: false, lines: [], pendingBytes: 0 };
+    }
+    throw err;
+  }
   const end = bytes.lastIndexOf(0x0a);
   return {
     exists: true,

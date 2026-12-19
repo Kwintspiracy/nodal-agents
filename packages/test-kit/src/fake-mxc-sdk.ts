@@ -41,6 +41,8 @@ export interface FakeMxcSdk {
   /**
    * Ce que le faux tient : une veille (`watchProcess`) sur chaque courtier qui
    * l'a chargé et chaque hôte qu'il a lancé, ouverte dès que leur pid est écrit.
+   * Un fichier de pids faux arrête le scan : `held()` rend ce qui était tenu
+   * avant, et `cleanup()` lève l'erreur.
    */
   held: () => Promise<{ brokers: ProcessWatch[]; hosts: ProcessWatch[] }>;
   /**
@@ -49,6 +51,10 @@ export interface FakeMxcSdk {
    * même quand ce que le test prouve a régressé.
    */
   stop: () => Promise<void>;
+  /**
+   * Ferme les veilles et retire le dossier du faux. Puis, si le scan des pids a
+   * trouvé un fichier faux, le lève : c'est la seule voie de cette erreur.
+   */
   cleanup: () => void;
 }
 
@@ -158,12 +164,24 @@ export async function spawn(request) {
     brokers: new Map<number, Promise<ProcessWatch>>(),
     hosts: new Map<number, Promise<ProcessWatch>>(),
   };
+  // Le scan ne lève jamais : il tourne dans un minuteur, où une erreur sortirait
+  // du worker de test sans nommer le test en cours. Un fichier de pids faux
+  // (une ligne complète qui n'est pas un pid) est GARDÉ, le scan s'arrête, et
+  // `cleanup()` (que chaque test appelle dans son `finally`) le lève, après
+  // avoir fait son travail. Une seule voie pour cette erreur.
+  let scanFailure: Error | undefined;
   const scan = (): void => {
-    for (const [file, into] of [
-      [brokerPids, watches.brokers],
-      [pids, watches.hosts],
-    ] as const) {
-      for (const pid of pidLines(file)) if (!into.has(pid)) into.set(pid, watchProcess(pid));
+    if (scanFailure) return;
+    try {
+      for (const [file, into] of [
+        [brokerPids, watches.brokers],
+        [pids, watches.hosts],
+      ] as const) {
+        for (const pid of pidLines(file)) if (!into.has(pid)) into.set(pid, watchProcess(pid));
+      }
+    } catch (err) {
+      scanFailure = err as Error;
+      clearInterval(poll);
     }
   };
   const poll = setInterval(scan, 25);
@@ -215,6 +233,11 @@ export async function spawn(request) {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       } catch {
         /* laissé au nettoyage de l'OS */
+      }
+      if (scanFailure) {
+        throw new Error(
+          `fake MXC SDK: a pid file it watches is wrong, its watch stopped there: ${scanFailure.message}`,
+        );
       }
     },
   };

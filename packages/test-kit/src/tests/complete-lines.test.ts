@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { completeLines, jsonLines, pidLines, untilLines } from '../complete-lines';
+import { completeLines, jsonLines, pidLines, readLines, untilLines } from '../complete-lines';
 
 const dir = mkdtempSync(join(tmpdir(), 'nodal-complete-lines-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -53,6 +53,23 @@ describe('a file of lines read while another process writes it (#1278)', () => {
     expect(() => jsonLines(json)).toThrow('"not json"');
     const pids = fileHolding('41\nx1\n42\n');
     expect(() => pidLines(pids)).toThrow(`${pids}, line 2: not a pid: "x1"`);
+  });
+
+  it('a character whose first bytes only are written stays after the cut, counted in bytes', () => {
+    // '€' is three bytes (e2 82 ac); the writer has written two of them.
+    const file = join(dir, `f${String(n++)}.ndjson`);
+    writeFileSync(
+      file,
+      Buffer.concat([Buffer.from('"é€"\n"€', 'utf8'), Buffer.from([0xe2, 0x82])]),
+    );
+    expect(readLines(file)).toEqual({ exists: true, lines: ['"é€"'], pendingBytes: 6 });
+    expect(jsonLines(file)).toEqual(['é€']);
+  });
+
+  it('a file that cannot be read for another reason than being absent is an error, not "absent"', () => {
+    // A directory: readFileSync answers EISDIR, on Windows as on POSIX.
+    expect(() => readLines(dir)).toThrow(/EISDIR/);
+    expect(() => jsonLines(dir)).toThrow(/EISDIR/);
   });
 
   it('every complete line, in order, the last one included once its line end is written', () => {
