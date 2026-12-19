@@ -365,6 +365,12 @@ interface UpRun {
   /** True when `until` held before the launchers exited. */
   reached: boolean;
   /**
+   * True when THIS launcher said its database is ready (`Postgres ready on
+   * port`): its start, password check included, is over. The cut waits for
+   * it once `until` holds (`runUpsOnce`).
+   */
+  ready: boolean;
+  /**
    * True when a launcher went as far as starting the runner or the web: its
    * own report, `Starting runner…` / `Starting web…`, printed as it spawns
    * them. Read from the run, not from a port another process may hold.
@@ -541,12 +547,26 @@ async function runUpsOnce(
         exitCode: l.exitCode() ?? null,
         output: l.output(),
         reached,
+        ready: l.output().includes('Postgres ready on port'),
         servicesStarted,
       }));
     });
   } finally {
     unregisterTestCluster(entry);
   }
+}
+
+/**
+ * A start that had to succeed did: `up` said its database is ready and never
+ * that it failed to start it. `reached` alone is the TEST's condition (its
+ * own login), which holds as soon as the role has moved, even when `up`
+ * fails after that.
+ */
+function expectStarted(run: UpRun): void {
+  expect(
+    { ready: run.ready, failed: run.output.includes('Failed to start Postgres') },
+    run.output,
+  ).toEqual({ ready: true, failed: false });
 }
 
 async function runUp(
@@ -643,6 +663,7 @@ describe.skipIf(!setup.ok)(
         });
 
         expect(run.reached, run.output).toBe(true);
+        expectStarted(run);
         expect(run.servicesStarted, run.output).toBe(false);
         // The password existed, on disk, before initdb wrote the first file.
         expect('atBirth' in seen, 'the cluster was seen coming into existence').toBe(true);
@@ -679,8 +700,8 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.servicesStarted, run.output).toBe(false);
-      expect(run.output).toContain('Postgres ready on port');
       expect(run.output).toContain("Replaced the database's original password");
       // Re-read after the run: the password config.json names opens the role,
       // and the shipped one no longer does.
@@ -721,6 +742,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       const after = fields();
       for (const key of ['serverActionsKey', 'authSecret']) {
         expect(after[key], key).toEqual(expect.stringMatching(/^[A-Za-z0-9+/]{43}=$/));
@@ -747,6 +769,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
       await withClusterAgain(install, async (port) => {
@@ -767,6 +790,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
     }, 300_000);
@@ -804,6 +828,7 @@ describe.skipIf(!setup.ok)(
           },
         });
         expect(run.reached, run.output).toBe(true);
+        expectStarted(run);
         expect(run.output).not.toContain('Port conflict');
         expect(install.ports.postgres).not.toBe(taken);
       } finally {
@@ -872,21 +897,21 @@ describe.skipIf(!setup.ok)(
           until: async () => (await login(install.ports.postgres, password)) === 'in',
         });
         expect(next.reached, next.output).toBe(true);
+        expectStarted(next);
         expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
         expect(configPassword(install)).toBe(password);
         await withClusterAgain(install, async (port) => {
           expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
         });
 
-        // And how: one launcher went on to the database, the other stopped at
-        // once on the lock, naming the first, before it touched the database.
-        // (The one that went on is cut by the test while it starts, so it is
-        // told by what it reached, not by a ready line it may not print.)
+        // And how: one launcher went on to the database and started it (the
+        // cut waits for its ready line), the other stopped at once on the
+        // lock, naming the first, before it touched the database.
         const losers = runs.filter((r) => r.output.includes('START_LOCK_HELD'));
         const winners = runs.filter((r) => !r.output.includes('START_LOCK_HELD'));
         expect(losers, all).toHaveLength(1);
         expect(winners, all).toHaveLength(1);
-        expect(winners[0]!.output).toContain('Starting embedded Postgres');
+        expectStarted(winners[0]!);
         expect(losers[0]!.exitCode).toBe(1);
         expect(losers[0]!.output).toContain(`pid ${winners[0]!.pid}`);
         expect(losers[0]!.output).not.toContain('Starting embedded Postgres');
@@ -941,6 +966,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.output).toContain(
         `Took over the start lock left by \`nodal-agents fixture\` (pid ${holderPid}`,
       );
@@ -1003,6 +1029,7 @@ describe.skipIf(!setup.ok)(
         },
       });
       expect(first.reached, first.output).toBe(true);
+      expectStarted(first);
       const password = configPassword(install)!;
       const portsBefore = install.ports;
 
@@ -1026,6 +1053,7 @@ describe.skipIf(!setup.ok)(
         until: async () => (await login(install.ports.postgres, password)) === 'in',
       });
       expect(next.reached, next.output).toBe(true);
+      expectStarted(next);
       expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
       expect(configPassword(install)).toBe(password);
     }, 400_000);
