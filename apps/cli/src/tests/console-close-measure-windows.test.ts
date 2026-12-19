@@ -1,19 +1,21 @@
 // console-close-measure-windows.test.ts — MEASUREMENT, branch
 // measure/1263-console-close-2 only, never merged (#1263).
 //
-// How long does Windows leave a foreground `up` once its console is closed,
-// and how long does `up` need after the database's stop returns? The bound
-// `CONSOLE_CLOSE_STOP_BUDGET_MS` (stop-signals.ts) is set from these numbers:
-//   deadline = event + (minimum cut − 2 × the longest "after").
-//
-// Ten trials, each two closes of the real foreground `up` (full stack, built
-// web), on one install:
-//   · hold: `up` (NODAL_MEASURE_HOLD=1) beats every 20 ms from the signal on
-//     and never exits; the last beat is the cut, i.e. when Windows ended it;
-//   · normal: the ordinary shutdown; "after" is from the stop's return to the
-//     exit the wrapper sees, and the stop's own duration is noted too.
-// The marks are written by the instrumentation of up.ts on this branch
-// (NODAL_MEASURE_CONSOLE_CLOSE=<file>).
+// R7: what ends a foreground `up` 10 to 31 ms after its console is closed,
+// and what is left running (run 50451073461 saw the end, not its cause).
+// Two trials, each two closes of the real foreground `up` (full stack, built
+// web), on one install, `hold` (NODAL_MEASURE_HOLD=1: up beats from the
+// signal on and never exits) and `normal`. Each row says:
+//   (a) up's exit code and signal, as the wrapper saw them (its status file is
+//       copied into the artifact);
+//   (b) up's own last words: `exit <code>` from process.on('exit'), and
+//       `uncaught ...` from 'uncaughtExceptionMonitor' (instrumentation of
+//       up.ts on this branch);
+//   (c) how long Windows lets a process that holds the close live: the
+//       wrapper beats every 20 ms from its own event on, and no longer exits
+//       with up; it leaves on its own 15 s after up's exit, and says so;
+//   (e) 15 s after up ended: the database's pid (postmaster.pid) and whether
+//       it runs, and whether the runner and the web recorded by up run.
 //
 // The trials run through `measureTrials`, which never lets one escape: each
 // trial is caught and its row says the error; two failed trials in a row, or
@@ -24,11 +26,18 @@
 // one fails its step, which the workflow lets pass (continue-on-error), and
 // says so in the summary and the step's output.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { describe, expect, it } from 'vitest';
-import { livePostmasterPid, stopCluster } from '../lib/postgres.ts';
+import { isPidRunning, livePostmasterPid, stopCluster } from '../lib/postgres.ts';
 import { ON_WINDOWS, OPENS_WINDOWS_ALLOWED } from './console-probe.ts';
 import {
   cliDir,
@@ -39,7 +48,7 @@ import {
   within,
 } from './foreground-up.ts';
 
-const TRIALS = 10;
+const TRIALS = 2;
 const MODES = ['hold', 'normal'] as const;
 type Mode = (typeof MODES)[number];
 // No trial starts after 45 min; one trial takes at most 12 (start 8, close 2,
@@ -112,31 +121,29 @@ const marksOf = (file: string): Marks =>
           return { at: Number(at), what: what.join(' ') };
         })
     : [];
+const readJson = (file: string): Record<string, unknown> | null => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+};
 const first = (m: Marks, prefix: string): number | undefined =>
   m.find((x) => x.what.startsWith(prefix))?.at;
-const last = (m: Marks, prefix: string): number | undefined =>
-  [...m].reverse().find((x) => x.what.startsWith(prefix))?.at;
 
 function summaryOf(outcome: MeasureOutcome): Record<string, unknown> {
-  const num = (v: unknown): number => (typeof v === 'number' ? v : Number.NaN);
-  const finite = (xs: number[]): number[] => xs.filter(Number.isFinite);
-  const ok = outcome.rows.filter((r) => r.error === undefined);
-  const hold = ok.filter((r) => r.mode === 'hold');
-  const normal = ok.filter((r) => r.mode === 'normal');
-  const cuts = finite(hold.map((r) => num(r['lastBeat']) - num(r['event'])));
-  const afters = finite(normal.map((r) => num(r['exitSeen']) - num(r['stopReturn'])));
+  const pick = (k: string): unknown[] => outcome.rows.map((r) => r[k]);
   return {
     stoppedBy: outcome.stoppedBy,
     rows: outcome.rows.length,
     failedRows: outcome.rows.filter((r) => r.error !== undefined).length,
-    cutsMs: cuts,
-    aftersMs: afters,
-    stopDurationsMs: finite(normal.map((r) => num(r['stopReturn']) - num(r['stopCall']))),
-    eventToStopCallMs: finite(normal.map((r) => num(r['stopCall']) - num(r['event']))),
-    minimumCutMs: cuts.length > 0 ? Math.min(...cuts) : null,
-    longestAfterMs: afters.length > 0 ? Math.max(...afters) : null,
-    boundMs:
-      cuts.length > 0 && afters.length > 0 ? Math.min(...cuts) - 2 * Math.max(...afters) : null,
+    modes: pick('mode'),
+    upExit: pick('upExit'),
+    upLastWords: pick('upLastWords'),
+    upEndedAfterPostMs: pick('upEndedAfterPostMs'),
+    wrapperLivedAfterPostMs: pick('wrapperLivedAfterPostMs'),
+    wrapperLeftByItself: pick('wrapperLeftByItself'),
+    after15s: pick('after15s'),
   };
 }
 
@@ -154,28 +161,50 @@ describe.runIf(OPENS_WINDOWS_ALLOWED && ON_WINDOWS)(
           install.env['NODAL_MEASURE_CONSOLE_CLOSE'] = marks;
           if (mode === 'hold') install.env['NODAL_MEASURE_HOLD'] = '1';
           else delete install.env['NODAL_MEASURE_HOLD'];
+          const wrapperMarks = join(OUT, `trial-${trial}-${mode}.wrapper.marks`);
+          writeFileSync(wrapperMarks, '');
           let fg: Awaited<ReturnType<typeof upInAConsole>> | undefined;
           try {
-            fg = await upInAConsole(install);
+            fg = await upInAConsole(install, 480_000, { marks: wrapperMarks });
+            const recorded = readJson(join(install.home, 'pids', 'processes.json'));
+            const services = {
+              runner: typeof recorded?.['runner'] === 'number' ? recorded['runner'] : null,
+              web: typeof recorded?.['web'] === 'number' ? recorded['web'] : null,
+            };
             const posted = await closeConsoleOf(fg.wrapperPid);
             const ended = await within(120_000, () => !fg!.up.alive());
-            await sleep(1_000);
-            const m = marksOf(marks);
-            const exit = /UP_EXIT_AT (\d+)/.exec(readFileSync(fg.status, 'utf8'))?.[1];
-            const row = {
-              posted,
-              event: first(m, 'event'),
-              stopCall: first(m, 'stop-call'),
-              stopReturn: first(m, 'stop-return'),
-              stopState: m.find((x) => x.what.startsWith('stop-return'))?.what,
-              cause: m.find((x) => x.what.startsWith('shutdown'))?.what,
-              lastBeat: last(m, 'beat'),
-              exitSeen: exit === undefined ? undefined : Number(exit),
-              upEndedWithin120s: ended,
+            const endedAt = Date.now();
+            // (e), and the wrapper's 15 s.
+            await sleep(17_000);
+            const pgPid = livePostmasterPid(install.dataDir);
+            const after15s = {
+              msAfterUpEnded: Date.now() - endedAt,
+              postgresPid: pgPid,
+              postgresRunning: pgPid !== null && isPidRunning(pgPid),
+              runner: services.runner === null ? null : isPidRunning(services.runner),
+              web: services.web === null ? null : isPidRunning(services.web),
             };
-            if (row.event === undefined)
-              throw new Error(`up never saw the close: ${JSON.stringify(row)}`);
-            return row;
+            copyFileSync(fg.status, join(OUT, `trial-${trial}-${mode}.status`));
+            const statusText = readFileSync(fg.status, 'utf8');
+            const m = marksOf(marks);
+            const w = marksOf(wrapperMarks);
+            const exitAt = /UP_EXIT_AT (\d+)/.exec(statusText)?.[1];
+            const wrapperLast = w.length > 0 ? w[w.length - 1]!.at : undefined;
+            return {
+              posted,
+              upEvent: first(m, 'event'),
+              upLastWords: m
+                .filter((x) => /^(exit|uncaught|event|shutdown)/.test(x.what))
+                .map((x) => `${x.at - posted} ${x.what}`),
+              upExit: /UP_EXIT (.*)/.exec(statusText)?.[1] ?? null,
+              upEndedAfterPostMs: exitAt === undefined ? null : Number(exitAt) - posted,
+              upEndedWithin120s: ended,
+              wrapperEventAfterPostMs: (first(w, 'event') ?? Number.NaN) - posted,
+              wrapperLivedAfterPostMs: wrapperLast === undefined ? null : wrapperLast - posted,
+              wrapperLeftByItself: w.some((x) => x.what === 'wrapper-exit'),
+              services,
+              after15s,
+            };
           } finally {
             fg?.up.release();
             // Back to a clean install for the next close: what hold left behind.
@@ -296,29 +325,5 @@ describe('measureTrials: no trial escapes, the summary is always written (no con
     });
     expect((r.error as Error).message).toBe('disk full');
     expect(r.summaries.map((s) => [s.stoppedBy, s.rows.length])).toEqual([['thrown', 1]]);
-  });
-});
-
-// The closer leaves the console it closes before posting, and answers through
-// its pipes. That its answer still arrives once it has no console is shown
-// here, with no window (PowerShell started hidden, as every reading of the CLI
-// is). That it survives the close of the console it left needs a console
-// window, so only the measurement's run shows it.
-describe.runIf(ON_WINDOWS)('the closer answers after leaving its console (no window)', () => {
-  it('FreeConsole, then the answer reaches the caller', async () => {
-    const { runWindowsPowerShell } = await import('../lib/windows-powershell.ts');
-    const r = await runWindowsPowerShell(
-      `$sig = @'
-[DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole();
-'@
-Add-Type -MemberDefinition $sig -Name NodalLeave -Namespace Probe | Out-Null
-$left = [Probe.NodalLeave]::FreeConsole()
-'LEFT ' + $left`,
-      60_000,
-    );
-    expect({ exitCode: r.exitCode, stdout: r.stdout.trim() }).toEqual({
-      exitCode: 0,
-      stdout: 'LEFT True',
-    });
   });
 });

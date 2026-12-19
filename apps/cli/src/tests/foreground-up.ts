@@ -32,16 +32,24 @@ export const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const WRAPPER = `${READ_SPEC}
 const { spawn } = require('node:child_process');
 const { writeFileSync, appendFileSync } = require('node:fs');
-const { status, cliDir, args } = spec;
+const { status, cliDir, args, marks } = spec;
+const mark = (w) => { if (marks) appendFileSync(marks, Date.now() + ' ' + w + '\\n'); };
+let beating = null;
+const beat = () => { if (beating === null) beating = setInterval(() => mark('beat'), 20); };
 const up = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], { cwd: cliDir, stdio: 'inherit' });
 up.on('error', (e) => { appendFileSync(status, 'UP_ERROR ' + e.message + '\\n'); process.exit(0); });
 writeFileSync(status, 'WRAPPER ' + process.pid + ' UP ' + up.pid + '\\n');
 // The console's close reaches this wrapper too: held, it outlives up's exit
 // until Windows ends it, and can say when up exited.
-for (const s of ['SIGHUP', 'SIGINT', 'SIGBREAK']) process.on(s, () => {});
+// MEASUREMENT (R7): with 'marks', it beats from the close on, and stays 15 s
+// after up's exit: its last beat is when Windows ended it, if it did.
+for (const s of ['SIGHUP', 'SIGINT', 'SIGBREAK']) process.on(s, () => { mark('event ' + s); beat(); });
 up.on('exit', (code, signal) => {
   appendFileSync(status, 'UP_EXIT ' + code + ' ' + signal + '\\nUP_EXIT_AT ' + Date.now() + '\\n');
-  process.exit(0);
+  if (!marks) process.exit(0);
+  mark('up-exit ' + code + ' ' + signal);
+  beat();
+  setTimeout(() => { mark('wrapper-exit'); process.exit(0); }, 15000);
 });
 `;
 
@@ -93,14 +101,18 @@ export interface ConsoleUp {
  * `up` in a console of its own, until the launcher log says `started`.
  * Throws with what it said when it exits or does not get there in `budgetMs`.
  */
-export async function upInAConsole(install: Install, budgetMs = 480_000): Promise<ConsoleUp> {
+export async function upInAConsole(
+  install: Install,
+  budgetMs = 480_000,
+  extra: Record<string, string> = {},
+): Promise<ConsoleUp> {
   const dir = mkdtempSync(join(tmpdir(), 'nodal-fg-console-'));
   const status = join(dir, 'status.txt');
   writeFileSync(status, '');
   startInItsOwnConsole(
     'nodal-fg',
     WRAPPER,
-    { status, cliDir, args: ['up', '--skip-renderer-install'] },
+    { status, cliDir, args: ['up', '--skip-renderer-install'], ...extra },
     install.env,
   );
   const deadline = Date.now() + budgetMs;

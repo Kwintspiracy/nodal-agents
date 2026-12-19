@@ -97,6 +97,13 @@ const MEASURE_FILE = process.env['NODAL_MEASURE_CONSOLE_CLOSE'];
 const measureMark = (what: string): void => {
   if (MEASURE_FILE !== undefined) measureAppend(MEASURE_FILE, `${Date.now()} ${what}\n`);
 };
+// R7: how up ended, when its own JavaScript saw it end.
+if (MEASURE_FILE !== undefined) {
+  process.on('exit', (code) => measureMark(`exit ${code}`));
+  process.on('uncaughtExceptionMonitor', (e, origin) =>
+    measureMark(`uncaught ${origin} ${e.name}: ${e.message}`),
+  );
+}
 
 async function killSilent(child: SpawnResult): Promise<void> {
   // Kill the whole process tree — see killProcessTree for the Windows
