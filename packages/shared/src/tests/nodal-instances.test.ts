@@ -26,13 +26,13 @@ import {
   privateFileFault,
   privateFolderFault,
 } from '../private-folder';
-import { PRIVATE_FOLDER_ENTRIES_ADVICE } from '../state-files';
+import { PRIVATE_FOLDER_ENTRIES_ADVICE, secretStateFiles } from '../state-files';
 import {
   interruptPermissionWrite,
   type PermissionWriteInterruption,
 } from './fixtures/interrupted-permission-write';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   _forgetSaidReadersForTests,
   NODAL_HOME_PRIVATE_FOLDERS,
@@ -880,9 +880,11 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
       expect(opened.madePrivate.map((c) => c.path)).toEqual([link]);
       expect(folderSddl(target)).toMatch(PRIVATE_FOLDER_SDDL);
       expect(folderSddl(link)).toBe(linkBefore);
-      // What is written through the junction lands in the private folder.
-      writeFileSync(join(link, 'secrets.key'), 'k');
-      expect(folderSddl(join(target, 'secrets.key'))).toMatch(
+      // What is written through the junction lands in the private folder. An
+      // ordinary file: a secret file written by hand, inheriting, would be
+      // given its own list at the next opening (private-folder.ts, `fileDaclFault`).
+      writeFileSync(join(link, 'notes.txt'), 'n');
+      expect(folderSddl(join(target, 'notes.txt'))).toMatch(
         /D:AI(\(A;ID;FA;;;(SY|BA|S-1-5-21-[0-9-]+|LA)\)){3}$/,
       );
       // Read again by a new process: private, nothing written.
@@ -940,33 +942,67 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
     }
   });
 
+  // The sequence of a first start in a Nodal folder that carries a read entry
+  // set on it, its config there (inheriting that entry), its three folders not
+  // yet created: every call to the tools, in order, with what each was given.
   it.skipIf(process.platform !== 'win32')(
-    'Windows: the Nodal folder, its three folders and its secret files are read in ONE call, and read again in one after they changed',
+    'Windows: opened as the CLI opens it, step by step: the folder and its secret files read in one call, read again once the config got its list; then the three folders created, read in one call, read again once cut',
     () => {
       const home = readableHome();
       writeFileSync(join(home, 'config.json'), '{}');
+      const me = currentSid();
       const exec = vi.mocked(execFileSync);
       exec.mockClear();
       open(home);
-      const powershell = exec.mock.calls.filter(([file]) => /powershell\.exe$/i.test(String(file)));
-      // One reading before (the folder, its three folders, the config), one
-      // after (the three folders created and cut, the config given its list).
-      expect(powershell).toHaveLength(2);
-      const paths = (call: (typeof powershell)[number]): string[] =>
-        String((call[2] as { env?: NodeJS.ProcessEnv }).env?.['NODAL_PRIVATE_PATHS']).split('\n');
-      expect(paths(powershell[0]!)).toEqual(
-        expect.arrayContaining([
-          home,
-          join(home, 'config.json'),
-          ...NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => join(home, name)),
+      const calls = exec.mock.calls.flatMap(([file, args, options]): string[][] => {
+        if (/powershell\.exe$/i.test(String(file))) {
+          const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+          return [['read', ...String(env?.['NODAL_PRIVATE_PATHS']).split('\n')]];
+        }
+        if (/icacls\.exe$/i.test(String(file))) {
+          const a = args as readonly string[];
+          return [['icacls', a[0]!, ...a.slice(1)]];
+        }
+        return [];
+      });
+      // The folder as the tools are given it (resolved once); its secret files
+      // as they are named, present or not.
+      const folder = realpathSync(home);
+      const files = secretStateFiles({ NODALAI_HOME: home }, user).map((f) => resolve(f));
+      const config = resolve(join(home, 'config.json'));
+      const own = NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => realpathSync(join(home, name)));
+      expect(calls).toEqual([
+        // 1. The folder (its read entry left: nothing written to it) and its
+        //    secret files; the three folders are not there yet.
+        ['read', folder, ...files],
+        // 2. The config inherits the read entry: it gets its own list.
+        ['icacls', config, '/grant:r', `*${me}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'],
+        ['icacls', config, '/inheritance:r'],
+        // 3. Read again, the folder with its files.
+        ['read', folder, ...files],
+        // 4. The folder accepted, its three folders created: read in one call.
+        ['read', ...own],
+        // 5. Each inherits the read entry: its three entries set, then cut.
+        ...own.flatMap((f) => [
+          [
+            'icacls',
+            f,
+            '/grant:r',
+            `*${me}:(OI)(CI)F`,
+            '*S-1-5-18:(OI)(CI)F',
+            '*S-1-5-32-544:(OI)(CI)F',
+          ],
+          ['icacls', f, '/inheritance:r'],
         ]),
-      );
-      // Opened again in this process: nothing read.
+        // 6. Read again, the three in one call.
+        ['read', ...own],
+      ]);
+      // Opened again in this process: nothing read, nothing written.
       exec.mockClear();
       open(home);
-      expect(exec.mock.calls.filter(([file]) => /powershell\.exe$/i.test(String(file)))).toEqual(
-        [],
-      );
+      expect(
+        exec.mock.calls.filter(([file]) => /(powershell|icacls)\.exe$/i.test(String(file))),
+      ).toEqual([]);
     },
   );
 
@@ -1067,7 +1103,7 @@ describe('measures printed by the permission jobs (#1217) @cap:installer-et-dema
         createRequire(join(repoRoot, 'apps', 'cli', 'package.json')).resolve('tsx'),
       ).href;
       const home = join(user, 'timed home');
-      const open = (): { ms: number; powershell: number } => {
+      const open = (): { ms: number; powershell: number; icacls: number } => {
         const r = spawnSync(
           process.execPath,
           [
@@ -1083,18 +1119,24 @@ describe('measures printed by the permission jobs (#1217) @cap:installer-et-dema
         return JSON.parse(r.stdout.trim().split(/\r?\n/).pop()!) as {
           ms: number;
           powershell: number;
+          icacls: number;
         };
       };
       const created = open();
       const next = open();
       console.warn(
         `MEASURE #1217 opening of the Nodal folder, its three folders created: ${created.ms} ms, ` +
-          `${created.powershell} PowerShell call(s); the next start: ${next.ms} ms, ` +
-          `${next.powershell} PowerShell call(s)`,
+          `${created.powershell} PowerShell call(s), ${created.icacls} icacls.exe call(s); ` +
+          `the next start: ${next.ms} ms, ${next.powershell} PowerShell call(s), ` +
+          `${next.icacls} icacls.exe call(s)`,
       );
-      // One reading, whatever the number of folders; one more only after a change.
-      expect(created.powershell).toBeLessThanOrEqual(2);
-      expect(next.powershell).toBe(1);
+      // The first opening depends on what the temporary folder hands down (2
+      // readings when nothing has to be written, more after a write): printed
+      // only. The next start, whatever that folder: one reading, nothing written.
+      expect({ powershell: next.powershell, icacls: next.icacls }).toEqual({
+        powershell: 1,
+        icacls: 0,
+      });
     },
     600_000,
   );
