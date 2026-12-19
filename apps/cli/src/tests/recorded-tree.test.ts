@@ -16,8 +16,9 @@
 //
 // Real processes throughout: the whole point is what the OS actually reports.
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mustDie, watchRegistry } from '@nodal-agents/test-kit';
 import {
   processSnapshotWin,
   sweepRecordedChildren,
@@ -38,29 +39,28 @@ const canReadProcessTable = onWindows && processTable.available;
 // cold CI runner. Budgets are sized for the cold runner.
 const WMI_BUDGET_MS = 60_000;
 
-/** Wait until `check()` is true, or give up. */
-async function until(check: () => boolean | Promise<boolean>, budgetMs: number): Promise<boolean> {
-  const deadline = Date.now() + budgetMs;
-  while (Date.now() < deadline) {
-    if (await check()) return true;
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  return false;
-}
+// Each process is held from its spawn (#1319): its death is read on the
+// process held, never on its number, which Windows may hand to another process
+// once it has ended. Held, the number names no one else, so the "still alive"
+// readings by number are exact too.
+const watches = watchRegistry();
+afterEach(() => watches.releaseAll());
 
-/** A process that outlives the test unless killed. Registered for cleanup. */
-function spawnIdle(): ChildProcess {
-  return spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], {
+/** A process that outlives the test unless killed, held from its spawn. */
+async function spawnIdle(): Promise<ChildProcess> {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], {
     stdio: 'ignore',
     windowsHide: true,
   });
+  await watches.hold(child.pid!);
+  return child;
 }
 
 describe('processSnapshotWin', () => {
   it.skipIf(!canReadProcessTable)(
     'reports a creation tick for a process we just started',
     async () => {
-      const child = spawnIdle();
+      const child = await spawnIdle();
       try {
         const snapshot = await processSnapshotWin();
         // Separate the ways this can fail, because they need opposite fixes and
@@ -114,7 +114,7 @@ describe('sweepRecordedChildren', () => {
   it.skipIf(!canReadProcessTable)(
     'kills a recorded process that is still the same process',
     async () => {
-      const child = spawnIdle();
+      const child = await spawnIdle();
       try {
         const snapshot = await processSnapshotWin();
         const rec = snapshot.get(child.pid!);
@@ -122,7 +122,7 @@ describe('sweepRecordedChildren', () => {
 
         const killed = await sweepRecordedChildren(recordOf(snapshot, rec!));
         expect(killed, 'the surviving worker was not swept').toContain(child.pid);
-        expect(await until(() => !isPidAlive(child.pid!), 10_000)).toBe(true);
+        await mustDie(watches.of(child.pid!), 'the recorded worker', 'sweepRecordedChildren');
       } finally {
         child.kill();
       }
@@ -141,7 +141,7 @@ describe('sweepRecordedChildren', () => {
       // Simulated by recording a real, live pid under a creation tick that does
       // not match: same number, different process, which is exactly what
       // recycling looks like from the sweep's side.
-      const bystander = spawnIdle();
+      const bystander = await spawnIdle();
       try {
         const snapshot = await processSnapshotWin();
         const real = snapshot.get(bystander.pid!);
@@ -171,12 +171,12 @@ describe('sweepRecordedChildren', () => {
   it.skipIf(!canReadProcessTable)(
     'skips pids that already died without touching anything else',
     async () => {
-      const child = spawnIdle();
+      const child = await spawnIdle();
       const snapshot = await processSnapshotWin();
       const rec = snapshot.get(child.pid!);
       expect(rec).toBeDefined();
       child.kill();
-      expect(await until(() => !isPidAlive(child.pid!), 10_000)).toBe(true);
+      await mustDie(watches.of(child.pid!), 'the recorded worker', 'its kill');
 
       expect(await sweepRecordedChildren(recordOf(snapshot, rec!))).toEqual([]);
     },
@@ -191,7 +191,7 @@ describe('sweepRecordedChildren', () => {
       // not a property to build a kill on. The BINARY is a second, independent
       // proof: a number recorded as our node.exe that now carries something
       // else was reused, whatever the clock says.
-      const bystander = spawnIdle();
+      const bystander = await spawnIdle();
       try {
         const snapshot = await processSnapshotWin();
         const real = snapshot.get(bystander.pid!);
@@ -222,7 +222,7 @@ describe('sweepRecordedChildren', () => {
       // somebody's data directory, so the case is built from the recorded side,
       // which `confirmRecordedPid` compares against the live table. The rule
       // itself is exercised from both sides in pid-confirm.test.ts.
-      const bystander = spawnIdle();
+      const bystander = await spawnIdle();
       try {
         const snapshot = await processSnapshotWin();
         const real = snapshot.get(bystander.pid!);

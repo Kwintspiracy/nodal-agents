@@ -36,8 +36,9 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { descendantsOf } from '@nodal-agents/shared/process-tree';
+import { mustDie, watchRegistry } from '@nodal-agents/test-kit';
 import { runDown } from '../commands/down.ts';
-import { isPidAlive, readPids, waitForPidDead, type ProcessRecord } from '../lib/processes.ts';
+import { isPidAlive, readPids, type ProcessRecord } from '../lib/processes.ts';
 
 const mockExeca = vi.mocked(execa);
 
@@ -53,19 +54,29 @@ const TICK_PG = '638000000000000004';
 type Answer = ProcessRecord[] | 'timeout';
 
 const standIns = new Map<number, ChildProcess>();
+// Each stand-in is held from its spawn (#1319): what `down` stopped is read on
+// the process held, never on its number, which another process may already
+// carry once it has ended. Held, the number names no one else, so the
+// "still alive" readings by number are exact too.
+const watches = watchRegistry();
 let taskkillArgs: string[][];
 let said: string[];
 let printed: string[];
 let originalPlatform: PropertyDescriptor | undefined;
 
-function spawnIdle(): ChildProcess {
+async function spawnIdle(): Promise<ChildProcess> {
   const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
     stdio: 'ignore',
     windowsHide: true,
   });
   standIns.set(child.pid!, child);
+  await watches.hold(child.pid!);
   return child;
 }
+
+/** The stand-in `down` had to stop is dead, read on the process held. */
+const stoppedByDown = (child: ChildProcess, what: string): Promise<void> =>
+  mustDie(watches.of(child.pid!), what, 'down', 5_000);
 
 /**
  * Drive the process table: the Nth table query (CIM or WMI, one entry each)
@@ -161,6 +172,7 @@ afterEach(() => {
   if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
   for (const child of standIns.values()) child.kill('SIGKILL');
   standIns.clear();
+  watches.releaseAll();
 });
 
 afterAll(() => {
@@ -169,9 +181,9 @@ afterAll(() => {
 
 describe('down reads the process table once @cap:installer-et-demarrer/moteur', () => {
   it('stops runner, web and its worker when the first reading answers and every later one times out', async () => {
-    const runner = spawnIdle();
-    const web = spawnIdle();
-    const worker = spawnIdle();
+    const runner = await spawnIdle();
+    const web = await spawnIdle();
+    const worker = await spawnIdle();
     const runnerRow = row(runner, 4, TICK_RUNNER);
     const webRow = row(web, 4, TICK_WEB);
     recordStart(runnerRow, webRow);
@@ -182,9 +194,9 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
 
     await runDown();
 
-    expect(await waitForPidDead(runner.pid!, 5_000)).toBe(true);
-    expect(await waitForPidDead(web.pid!, 5_000)).toBe(true);
-    expect(await waitForPidDead(worker.pid!, 5_000)).toBe(true);
+    await stoppedByDown(runner, 'the runner');
+    await stoppedByDown(web, 'the web');
+    await stoppedByDown(worker, 'the worker');
     expect(said.join('')).not.toContain('KILL_REFUSED');
     expect(printed.join('\n')).not.toContain('STILL RUNNING');
     // Everything stopped: nothing is kept on record.
@@ -192,8 +204,8 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
   });
 
   it('refuses exactly as before when no reading answers: nothing signalled, record kept', async () => {
-    const runner = spawnIdle();
-    const web = spawnIdle();
+    const runner = await spawnIdle();
+    const web = await spawnIdle();
     recordStart(row(runner, 4, TICK_RUNNER), row(web, 4, TICK_WEB));
     drive(['timeout']);
 
@@ -215,9 +227,9 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
   });
 
   it('still vetoes `/T` over a foreign Postgres in the tree, on the held reading', async () => {
-    const runner = spawnIdle();
-    const web = spawnIdle();
-    const foreignPg = spawnIdle();
+    const runner = await spawnIdle();
+    const web = await spawnIdle();
+    const foreignPg = await spawnIdle();
     const runnerRow = row(runner, 4, TICK_RUNNER);
     const webRow = row(web, 4, TICK_WEB);
     recordStart(runnerRow, webRow);
@@ -234,8 +246,8 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
     );
     expect(taskkillArgs.some((a) => a.includes(String(foreignPg.pid)))).toBe(false);
     expect(isPidAlive(foreignPg.pid!)).toBe(true);
-    expect(await waitForPidDead(runner.pid!, 5_000)).toBe(true);
-    expect(await waitForPidDead(web.pid!, 5_000)).toBe(true);
+    await stoppedByDown(runner, 'the runner');
+    await stoppedByDown(web, 'the web');
     expect(said.join('')).toContain(`KILL_REFUSED code=FOREIGN_POSTGRES pid=${foreignPg.pid}`);
   });
   it('refuses the web when its number went to a stranger after the runner was killed', async () => {
@@ -245,8 +257,8 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
     // reports as another executable of another generation). The look taken
     // after the runner's kill answers, and S must be refused: no signal at all
     // for that number, `/T` or not.
-    const runner = spawnIdle();
-    const stranger = spawnIdle();
+    const runner = await spawnIdle();
+    const stranger = await spawnIdle();
     const runnerRow = row(runner, 4, TICK_RUNNER);
     const webRow = row(stranger, 4, TICK_WEB);
     recordStart(runnerRow, webRow);
@@ -260,15 +272,15 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
     // Said as a refusal, never as a stop that failed.
     expect(printed.join('\n')).toContain(`web (pid ${stranger.pid}) was NOT stopped`);
     expect(printed.join('\n')).not.toContain('STILL RUNNING');
-    expect(await waitForPidDead(runner.pid!, 5_000)).toBe(true);
+    await stoppedByDown(runner, 'the runner');
     expect(readPids()?.web).toBe(stranger.pid);
   });
 
   it('stops the web on the held reading when the look after the runner kill does not answer', async () => {
     // The same start on the slow machine of #1046: the look times out, the
     // reading taken at the start still vouches for the web, and it is stopped.
-    const runner = spawnIdle();
-    const web = spawnIdle();
+    const runner = await spawnIdle();
+    const web = await spawnIdle();
     const runnerRow = row(runner, 4, TICK_RUNNER);
     const webRow = row(web, 4, TICK_WEB);
     recordStart(runnerRow, webRow);
@@ -276,8 +288,8 @@ describe('down reads the process table once @cap:installer-et-demarrer/moteur', 
 
     await runDown();
 
-    expect(await waitForPidDead(runner.pid!, 5_000)).toBe(true);
-    expect(await waitForPidDead(web.pid!, 5_000)).toBe(true);
+    await stoppedByDown(runner, 'the runner');
+    await stoppedByDown(web, 'the web');
     expect(said.join('')).not.toContain('KILL_REFUSED');
     expect(readPids()).toEqual({});
   });
