@@ -197,8 +197,9 @@ function holdsEntry(file: string, record: NodalInstanceRecord): boolean {
  * des secrets non déclarés.
  *
  * PRIVÉ (private-folder.ts), à chaque ouverture, en UNE lecture : le dossier,
- * ses dossiers à liste propre qui existent (`NODAL_HOME_PRIVATE_FOLDERS`,
- * créés d'abord quand `createFolders` le demande), et les fichiers
+ * ses dossiers à liste propre qui existent (`NODAL_HOME_PRIVATE_FOLDERS` ;
+ * ceux qui manquent, créés quand `createFolders` le demande, APRÈS que le
+ * dossier a été lu et accepté, puis lus à leur tour), et les fichiers
  * porteurs de secret déjà là (`secretStateFiles`), qui reçoivent leur propre
  * liste s'ils ne l'ont pas (une installation 0.9.11 : ils héritaient de leur
  * dossier). Ce qui ne peut pas l'être (un dossier ou un fichier d'un autre
@@ -223,10 +224,11 @@ export function openNodalHome(
 /** How an opening of the Nodal folder treats its folders (`NODAL_HOME_PRIVATE_FOLDERS`). */
 export interface OpenNodalHomeOptions {
   /**
-   * Create those that are missing before the reading (the CLI, under its start
-   * lock). Without it, those that exist are read and opened with the folder,
-   * in the same reading, and none is created (the runner, the dashboard, the
-   * CLI before its lock).
+   * Create those that are missing (the CLI, under its start lock), once the
+   * folder has been read and accepted, then read them: nothing is created in a
+   * folder Nodal refuses. With or without it, those that exist are read and
+   * opened with the folder, in the same reading; without it, none is created
+   * (the runner, the dashboard, the CLI before its lock).
    */
   readonly createFolders?: boolean;
 }
@@ -257,14 +259,10 @@ export function makeNodalHomePrivate(
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
   }
   // Its own folders (the database, the logs, the record of processes) carry
-  // their own list: created here when asked, then read with the folder.
-  const created = new Set<string>();
+  // their own list: those that exist are read with the folder. Those that are
+  // missing are created only once the folder has been read and accepted
+  // (`createFolders`): nothing is created in a folder Nodal then refuses.
   const own = NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => p.join(home, name));
-  for (const folder of own) {
-    if (opts.createFolders !== true || existsSync(folder)) continue;
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    created.add(folder);
-  }
   const folders: FolderToOpen[] = [
     { dir, files: byFolder.get(home) ?? [] },
     ...own.filter((folder) => existsSync(folder)).map((folder) => ({ dir: folder })),
@@ -274,24 +272,33 @@ export function makeNodalHomePrivate(
       .filter(([folder]) => folder !== home && existsSync(folder))
       .map(([folder, files]) => ({ dir: folder, files, folder: 'check' as const })),
   ];
-  let opened: ReturnType<typeof makeFoldersPrivate>;
+  const madePrivate: PrivacyChange[] = [];
+  const readableBy: FolderReader[] = [];
   try {
-    opened = makeFoldersPrivate(folders);
+    // Read once per process: known already, this reads nothing.
+    const opened = makeFoldersPrivate(folders);
+    madePrivate.push(...opened.changes);
+    readableBy.push(...opened.readers);
+    const missing = opts.createFolders === true ? own.filter((f) => !existsSync(f)) : [];
+    if (missing.length > 0) {
+      for (const folder of missing) mkdirSync(folder, { recursive: true, mode: 0o700 });
+      // A folder created here had nothing to lose: what it took is not said.
+      const created = makeFoldersPrivate(missing.map((folder) => ({ dir: folder })));
+      readableBy.push(...created.readers);
+    }
   } catch (err) {
     if (err instanceof PrivateFolderError) throw new NodalHomeNotPrivateError(err);
     throw err;
   }
-  // A folder created by this opening had nothing to lose: nothing is said of it.
-  const madePrivate = opened.changes.filter((c) => !created.has(c.path));
   for (const change of madePrivate) console.warn(describePrivacyChange(change));
-  for (const reader of opened.readers) {
+  for (const reader of readableBy) {
     if (own.includes(reader.folder)) {
       sayOnce(`${reader.who}\n${reader.folder}`, () => describeFolderReader(reader));
     } else {
       sayOnce(reader.who, () => describeHomeReader(reader, reader.folder === home));
     }
   }
-  return { dir, madePrivate, readableBy: opened.readers };
+  return { dir, madePrivate, readableBy };
 }
 
 /**

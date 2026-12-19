@@ -15,6 +15,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -39,6 +40,8 @@ import {
   _setSystemToolTimeoutForTests,
   makeFolderPrivate,
   planFoldersPrivacy,
+  windowsReadings,
+  makeFoldersPrivate,
   PrivateFolderError,
   planPrivacy,
   privateFileFault,
@@ -439,6 +442,103 @@ describe('a file that carries a secret is written only into a private folder @ca
   // and a handle opened then keeps reading what is written later (measured on
   // CI Windows, #1217): the new file is held with share mode 0 meanwhile, and
   // empty. The flag is libuv's, not published by Node: this test is its proof.
+  // An opening of several folders writes them one after the other, then reads
+  // them again in one call. Whatever stops it after the first write (a write
+  // that fails, the reading after that fails, or finds a folder still open),
+  // the refusal names every folder written so far, its paths and what they
+  // were. Tools doubled: nothing is set on this machine.
+  describe.skipIf(process.platform !== 'win32')(
+    'Windows: a refusal after the first write names every folder written (tools doubled)',
+    () => {
+      const ME = 'S-1-5-21-1-2-3-1001';
+      const OPEN = `O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`;
+      const SET = `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`;
+
+      /** Open two folders with the tools doubled; the refusal it ends with. */
+      function refusalOpening(how: {
+        icaclsFailsOn?: string;
+        readingAfter: ((paths: string[]) => string[]) | 'fails';
+      }): PrivateFolderError {
+        const a = join(dir, 'a');
+        const b = join(dir, 'b');
+        mkdirSync(a);
+        mkdirSync(b);
+        const exec = vi.mocked(execFileSync);
+        const passThrough = exec.getMockImplementation()!;
+        let readings = 0;
+        exec.mockImplementation(((file: string, args: readonly string[], options?: unknown) => {
+          if (/(^|[\\/])icacls\.exe$/i.test(file)) {
+            if (how.icaclsFailsOn !== undefined && args[0] === realpathSync(how.icaclsFailsOn)) {
+              throw Object.assign(new Error(`Command failed: ${file}`), {
+                status: 5,
+                stderr: 'stopped by the test',
+              });
+            }
+            return '';
+          }
+          const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+          const paths = env?.['NODAL_PRIVATE_PATHS'];
+          if (paths === undefined) return passThrough(file, args, options as never);
+          readings += 1;
+          const asked = paths.split('\n');
+          if (readings === 1) return [`"host\\me","${ME}"`, ...asked.map(() => OPEN)].join('\r\n');
+          if (how.readingAfter === 'fails') {
+            throw Object.assign(new Error(`Command failed: ${file}`), {
+              status: 1,
+              stderr: 'the reader stopped',
+            });
+          }
+          return [`"host\\me","${ME}"`, ...how.readingAfter(asked)].join('\r\n');
+        }) as typeof execFileSync);
+        try {
+          _forgetPrivateFoldersForTests();
+          makeFoldersPrivate([{ dir: a }, { dir: b }]);
+        } catch (e) {
+          return e as PrivateFolderError;
+        } finally {
+          exec.mockImplementation(passThrough);
+        }
+        throw new Error('the opening was not refused');
+      }
+
+      /** Both folders named, with what they were. */
+      function expectBothNamed(err: PrivateFolderError): void {
+        expect(err).toBeInstanceOf(PrivateFolderError);
+        expect(err.phase).toBe('setting');
+        for (const name of ['a', 'b']) {
+          expect(err.reason).toContain(
+            `${join(dir, name)} (they were: D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME}))`,
+          );
+        }
+        expect(err.reason).toContain(
+          'some of them may already be the new ones, and nothing was undone',
+        );
+      }
+
+      it('a write that fails on the second folder: both named, the first one written', () => {
+        const err = refusalOpening({ icaclsFailsOn: join(dir, 'b'), readingAfter: () => [] });
+        expect(err.code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
+        expect(err.folder).toBe(join(dir, 'b'));
+        expectBothNamed(err);
+      });
+
+      it('the reading after the writes fails: both named', () => {
+        const err = refusalOpening({ readingAfter: 'fails' });
+        expect(err.code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
+        expect(err.reason).toContain('the reader stopped');
+        expectBothNamed(err);
+      });
+
+      it('the reading after finds the second folder still open: both named, the fault said', () => {
+        const err = refusalOpening({ readingAfter: () => [SET, OPEN] });
+        expect(err.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+        expect(err.folder).toBe(join(dir, 'b'));
+        expect(err.reason).toContain('read again after Nodal set the permissions');
+        expectBothNamed(err);
+      });
+    },
+  );
+
   it.skipIf(process.platform !== 'win32')(
     'Windows: a new secret file is held with share mode 0, empty, while its own list is set: a second opening fails EBUSY (tools doubled)',
     () => {
@@ -1096,6 +1196,51 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
   // Several folders read together (makeFoldersPrivate): the Nodal folder,
   // its own folders, the folder of a config kept elsewhere. One plan each, in
   // the order given; the first refusal refuses the whole, naming its folder.
+  // The reader answers one line per path asked, after the account's: counted.
+  describe('windowsReadings: one line per path, counted', () => {
+    const A = 'C:\\a';
+    const B = 'C:\\b';
+    const ACCOUNT = `"host\\me","${ME}"`;
+    const LIST = `O:${ME}D:PAI(A;OICI;FA;;;${ME})`;
+    const folders = [
+      { target: A, files: [`${A}\\config.json`], shownAs: A },
+      { target: B, files: [], shownAs: B },
+    ];
+
+    it('as many lines as paths: each list goes to its path, a file not there is absent', () => {
+      expect(
+        windowsReadings(folders, [ACCOUNT, `${LIST}(A;;FR;;;BU)`, '-', LIST]).map((r) => ({
+          folder: r.folder,
+          files: [...r.files],
+        })),
+      ).toEqual([
+        { folder: { sddl: `${LIST}(A;;FR;;;BU)` }, files: [] },
+        { folder: { sddl: LIST }, files: [] },
+      ]);
+    });
+
+    for (const [name, lines, got] of [
+      ['one line too few (the last path)', [ACCOUNT, LIST, LIST], 2],
+      ['one line too many', [ACCOUNT, LIST, '-', LIST, LIST], 4],
+      ['an empty line where a path was answered', [ACCOUNT, LIST, '', LIST], 3],
+    ] as const) {
+      it(`${name}: the reading failed, with both numbers, nothing taken for a list`, () => {
+        let err: unknown = null;
+        try {
+          windowsReadings(folders, lines);
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(PrivateFolderError);
+        expect((err as PrivateFolderError).code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
+        expect((err as PrivateFolderError).folder).toBe(A);
+        expect((err as PrivateFolderError).reason).toContain(
+          `the permissions reader gave ${got} line(s) for 3 path(s)`,
+        );
+      });
+    }
+  });
+
   describe('planFoldersPrivacy: several folders, one reading', () => {
     const GROUP = 'S-1-5-21-1-2-3-1010';
     const SUB = `${D}\\pg-data`;

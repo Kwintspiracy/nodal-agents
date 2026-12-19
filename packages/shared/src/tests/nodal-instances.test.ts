@@ -673,6 +673,48 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
   // set on this machine): the Nodal folder and the folder of a config kept
   // elsewhere both carry a read entry for the same group.
   it.skipIf(process.platform !== 'win32')(
+    'Windows: a Nodal folder refused, opened as the CLI opens it (its folders to create): nothing created in it, nothing written (tools doubled)',
+    () => {
+      const dir = join(user, 'home');
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'config.json'), '{}');
+      const ME = 'S-1-5-21-1-2-3-1001';
+      // An entry set on the folder lets Users modify it.
+      const CHANGEABLE = `O:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;0x1301bf;;;BU)`;
+      const exec = vi.mocked(execFileSync);
+      const passThrough = exec.getMockImplementation()!;
+      const written: string[][] = [];
+      exec.mockImplementation(((file: string, args: readonly string[], options?: unknown) => {
+        if (/(^|[\\/])icacls\.exe$/i.test(file)) {
+          written.push([...args]);
+          return '';
+        }
+        const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+        const paths = env?.['NODAL_PRIVATE_PATHS'];
+        if (paths === undefined) return passThrough(file, args, options as never);
+        const lines = paths
+          .split('\n')
+          .map((p) => (existsSync(p) && statSync(p).isDirectory() ? CHANGEABLE : '-'));
+        return [`"host\\me","${ME}"`, ...lines].join('\r\n');
+      }) as typeof execFileSync);
+      const before = readdirSync(dir).sort();
+      let err: unknown = null;
+      try {
+        _forgetPrivateFoldersForTests();
+        openNodalHome({ NODALAI_HOME: dir }, user, undefined, { createFolders: true });
+      } catch (e) {
+        err = e;
+      } finally {
+        exec.mockImplementation(passThrough);
+      }
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
+      expect(readdirSync(dir).sort()).toEqual(before);
+      expect(written).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
     'Windows: the same account reading the Nodal folder and the folder of its config: said once, naming the Nodal folder (tools doubled)',
     () => {
       const dir = join(user, 'home');

@@ -53,8 +53,9 @@ export function ensureConfigDir(): void {
   // La base, les journaux et l'état des processus portent LEUR PROPRE liste
   // (SECRET-002) : le dossier de Nodal peut porter une entrée de lecture posée
   // pour un autre compte, que Nodal laisse, et un dossier créé dedans en
-  // hériterait. Créés ici s'ils manquent, puis lus et ouverts AVEC le dossier,
-  // dans la même lecture (`createFolders`, nodal-instances.ts).
+  // hériterait. Ceux qui existent sont lus AVEC le dossier, dans la même
+  // lecture ; ceux qui manquent sont créés ici, une fois le dossier lu et
+  // accepté, puis lus (`createFolders`, nodal-instances.ts).
   //
   // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
   // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il

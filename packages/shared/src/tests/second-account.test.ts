@@ -174,7 +174,9 @@ describe.runIf(RUNS_HERE)(
       const before = { home: sddlOf(home), config: sddlOf(config) };
       let err: unknown = null;
       try {
-        openNodalHome({ NODALAI_HOME: home }, userHome());
+        // As the CLI opens it: its own folders to create. None is created in a
+        // folder that is refused.
+        openNodalHome({ NODALAI_HOME: home }, userHome(), undefined, { createFolders: true });
       } catch (e) {
         err = e;
       }

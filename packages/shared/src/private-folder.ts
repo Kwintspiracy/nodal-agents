@@ -78,7 +78,16 @@
 // Une borne par phase (`SYSTEM_TOOL_TIMEOUT_MS`), la lecture, puis l'écriture
 // avec sa relecture ; la dépasser est une erreur à part
 // (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un
-// oui. Une ouverture entière dure donc au plus deux bornes. Un outil qui échoue
+// oui. Une ouverture entière dure donc au plus deux bornes, quel que soit son
+// nombre de dossiers : l'écriture de TOUS les dossiers d'une ouverture et leur
+// relecture partagent la seconde (avant #1217, chaque dossier avait la sienne).
+// Le cas le plus lourd est la base (`pg-data`), deux appels qui passent chacun
+// sur tout ce qu'elle contient : au rythme mesuré (1,4 à 2,2 s pour 20 000
+// fichiers par appel, compte ordinaire, CI Windows), 120 s couvrent environ
+// 550 000 fichiers, les autres dossiers et la relecture comptés à part. Une base
+// plus grande sur une machine aussi lente ferait refuser, avec ce code, le
+// démarrage qui doit la couper ; un appel coupé laisse la liste du dossier
+// telle qu'elle était (mesuré), et le démarrage suivant refait le même travail. Un outil qui échoue
 // est une autre erreur (`PRIVATE_FOLDER_TOOL_FAILED`) : Nodal n'a pas pu lire
 // ou poser les droits, ce qui ne dit rien du dossier.
 
@@ -520,7 +529,7 @@ const account_: { sid?: string } = ((): { sid?: string } => {
 })();
 
 /** A folder to read: as the tools are given it, the files named in it, and how Nodal names it. */
-interface ToRead {
+export interface ToRead {
   readonly target: string;
   readonly files: readonly string[];
   readonly shownAs: string;
@@ -528,14 +537,26 @@ interface ToRead {
 
 /**
  * Turn the reader's lines into one Reading per folder, in the order the paths
- * were given: the account first, then each folder and its files. A folder the
- * reader did not find is a failure of the reading, naming that folder.
+ * were given: the account first, then one line per path, each folder and its
+ * files. The lines are counted: one line too many or too few would give a
+ * path another's list, or make a secret file read as absent, so either is a
+ * failure of the reading, with both numbers; so is an empty line where a path
+ * was answered. A folder the reader did not find is a failure naming it.
  */
-function windowsReadings(folders: readonly ToRead[], lines: readonly string[]): Reading[] {
+export function windowsReadings(folders: readonly ToRead[], lines: readonly string[]): Reading[] {
   const [account, ...rest] = lines;
   const sid = /"(S-1-[0-9-]+)"\s*$/.exec(account ?? '')?.[1];
   if (sid === undefined) {
     throw new Error(`the permissions reader answered: ${lines.join(' | ') || 'nothing'}`);
+  }
+  const asked = folders.reduce((n, f) => n + 1 + f.files.length, 0);
+  if (rest.length !== asked || rest.some((line) => line.trim() === '')) {
+    throw new PrivateFolderError(
+      'PRIVATE_FOLDER_TOOL_FAILED',
+      folders[0]?.shownAs ?? '?',
+      `its permissions could not be read: the permissions reader gave ${rest.length} line(s) ` +
+        `for ${asked} path(s), each one expected not empty: ${lines.join(' | ')}`,
+    );
   }
   account_.sid = sid;
   let at = 0;
@@ -1133,15 +1154,20 @@ export function makeFoldersPrivate(folders: readonly FolderToOpen[]): FolderPriv
     .map((w, i) => ({ ...w, before: before[i]!, plan: planned.plans[i]!.plan }))
     .filter((w) => w.plan.change.length > 0);
   if (changing.length > 0) {
-    // From here on, a refusal may come after some paths were changed: each one
-    // names its folder, says which paths of it were being changed and what
-    // they were, and which folders were set before it.
+    // From here on, a refusal may come after some paths were changed: every
+    // one, whether a write failed, the reading after failed, or it found a
+    // folder still not private, names each folder written so far, with its
+    // paths and what they were (`unfinishedChange`, the one place that says it).
     const deadline = boundFromNow();
-    const done: string[] = [];
-    const unfinished = (w: (typeof changing)[number]): string =>
-      unfinishedChange(w.key, w.before, w.plan.change) +
-      (done.length > 0 ? `; before it, Nodal set the permissions of ${done.join(', ')}` : '');
+    let written = 0;
+    const unfinished = (): string =>
+      unfinishedChange(
+        changing
+          .slice(0, written)
+          .map((w) => ({ dir: w.key, before: w.before, change: w.plan.change })),
+      );
     for (const w of changing) {
+      written += 1;
       try {
         writePlan(w.key, w.target, w.plan, deadline);
       } catch (err) {
@@ -1152,26 +1178,29 @@ export function makeFoldersPrivate(folders: readonly FolderToOpen[]): FolderPriv
           throw new PrivateFolderError(
             err.code,
             w.named,
-            `${err.reason}. ${unfinished(w)}`,
+            `${err.reason}. ${unfinished()}`,
             'setting',
           );
         }
         throw new PrivateFolderError(
           'PRIVATE_FOLDER_TOOL_FAILED',
           w.named,
-          `${w.plan.why}; setting its permissions failed: ${toolOutput(err)}. ${unfinished(w)}`,
+          `${w.plan.why}; setting its permissions failed: ${toolOutput(err)}. ${unfinished()}`,
           'setting',
         );
       }
-      done.push(w.key);
     }
-    done.length = 0;
     let after: Reading[];
     try {
       after = read(changing.map(toRead), deadline);
     } catch (err) {
       if (err instanceof PrivateFolderError) {
-        throw new PrivateFolderError(err.code, err.folder, err.reason, 'setting');
+        throw new PrivateFolderError(
+          err.code,
+          err.folder,
+          `${err.reason}. ${unfinished()}`,
+          'setting',
+        );
       }
       throw err;
     }
@@ -1183,7 +1212,7 @@ export function makeFoldersPrivate(folders: readonly FolderToOpen[]): FolderPriv
         throw new PrivateFolderError(
           'PRIVATE_FOLDER_NOT_PRIVATE',
           w.named,
-          `${fault.reason}, read again after Nodal set the permissions. ${unfinished(w)}`,
+          `${fault.reason}, read again after Nodal set the permissions. ${unfinished()}`,
           'setting',
         );
       }
@@ -1282,11 +1311,19 @@ function accountSid(folder: string, deadline: number): string {
  * whoever turns the code into a message (`NodalHomeNotPrivateError`,
  * state-files.ts), each for its own cause.
  */
-function unfinishedChange(dir: string, before: Reading, change: readonly string[]): string {
-  const list = change.map((path) => {
-    const was = path === dir ? before.folder : before.files.get(path);
-    return `${path} (they were: ${was ? shown(was) : 'not read'})`;
-  });
+function unfinishedChange(
+  folders: readonly {
+    readonly dir: string;
+    readonly before: Reading;
+    readonly change: readonly string[];
+  }[],
+): string {
+  const list = folders.flatMap(({ dir, before, change }) =>
+    change.map((path) => {
+      const was = path === dir ? before.folder : before.files.get(path);
+      return `${path} (they were: ${was ? shown(was) : 'not read'})`;
+    }),
+  );
   return (
     `Nodal was setting the permissions of ${list.join(', ')}; some of them may already be ` +
     'the new ones, and nothing was undone'
