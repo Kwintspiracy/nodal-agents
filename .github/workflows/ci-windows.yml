@@ -2,7 +2,7 @@ name: CI Windows
 
 # MEASUREMENT BRANCH measure/1274-console ONLY (#1274), never merged. Not CI
 # Windows: this file is replaced on this branch by the measure of B's head
-# `95fe4c9ee`, copied from the green measure M5 of measure/1297-pg (run
+# `42bab6a79`, copied from the green measure M5 of measure/1297-pg (run
 # 50498768125) and reduced to what this one measures:
 #
 #   - Windows, five jobs of two rounds (ten in all): the console file
@@ -12,7 +12,8 @@ name: CI Windows
 #     or test it (detach, outliving, spawn-env, update);
 #   - Windows, job 1 only: the MUTATION. `startOutliving` and the pid reading
 #     put back to the form before B (the service itself `detached`, its log on
-#     a descriptor, a shell for a `.cmd`), the console file run once. It is
+#     a descriptor, a shell for a `.cmd` and for `nodal-agents` as `update`
+#     had), the console file run once. It is
 #     expected red: its output says how many consoles and windows the old
 #     form gave. The files are restored afterwards;
 #   - Linux: the same CLI files and the two architecture files.
@@ -220,7 +221,7 @@ jobs:
             };
             edit("apps/cli/src/lib/outliving.ts", [
               ["if (platform === \u0027win32\u0027) {", "if (platform === \u0027the-form-before-b\u0027) {"],
-              ["detached: true,", "detached: true, windowsHide: true, shell: /\\.cmd$/i.test(start.file),"],
+              ["detached: true,", "detached: true, windowsHide: true, shell: /\\.cmd$/i.test(start.file) || start.file === \u0027nodal-agents\u0027,"],
             ]);
             edit("apps/cli/src/lib/processes.ts", [
               ["if (deps.platform !== \u0027win32\u0027) found.set(service, child.pid);", "found.set(service, child.pid);"],
