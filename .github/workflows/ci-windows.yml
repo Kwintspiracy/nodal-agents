@@ -71,7 +71,11 @@ jobs:
           NODALAI_HOME: ${{ runner.temp }}\m844-home
         run: |
           $ErrorActionPreference = 'Continue'
-          try { & .github/measure/m844-reuse.ps1 -Label "j${{ matrix.job }}r1" } catch { "round failed: $($_.Exception.Message)" }
+          try { & .github/measure/m844-reuse.ps1 -Label "j${{ matrix.job }}r1" } catch {
+            $failedAt = $_.InvocationInfo.ScriptLineNumber
+            "round failed at line ${failedAt}: $($_.Exception.Message)"
+            try { "REUSE round=j${{ matrix.job }}r1 failed-outside-the-round=yes error-line=$failedAt" | Add-Content -Path (Join-Path $env:RUNNER_TEMP 'measure-summary.txt') } catch { "summary not written: $($_.Exception.Message)" }
+          }
           exit 0
 
       - name: A dead parent's number taken on purpose, round 2
@@ -83,7 +87,11 @@ jobs:
           NODALAI_HOME: ${{ runner.temp }}\m844-home
         run: |
           $ErrorActionPreference = 'Continue'
-          try { & .github/measure/m844-reuse.ps1 -Label "j${{ matrix.job }}r2" } catch { "round failed: $($_.Exception.Message)" }
+          try { & .github/measure/m844-reuse.ps1 -Label "j${{ matrix.job }}r2" } catch {
+            $failedAt = $_.InvocationInfo.ScriptLineNumber
+            "round failed at line ${failedAt}: $($_.Exception.Message)"
+            try { "REUSE round=j${{ matrix.job }}r2 failed-outside-the-round=yes error-line=$failedAt" | Add-Content -Path (Join-Path $env:RUNNER_TEMP 'measure-summary.txt') } catch { "summary not written: $($_.Exception.Message)" }
+          }
           exit 0
 
       # Only what a round started and left (a round cut by its step bound):
