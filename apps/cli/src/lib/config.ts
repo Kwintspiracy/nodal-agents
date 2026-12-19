@@ -1,10 +1,15 @@
 // config.ts — config schema, read/write helpers, and config directory management
 
 import { join } from 'path';
-import { mkdirSync, existsSync, chmodSync } from 'fs';
+import { existsSync, chmodSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { nodalHome } from '@nodal-agents/shared/nodal-home';
-import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
+import {
+  NODAL_HOME_PRIVATE_FOLDERS,
+  openNodalHome,
+  openNodalHomeFolder,
+  type NodalHomePrivateFolder,
+} from '@nodal-agents/shared/nodal-instances';
 import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
   createNodalConfigFile,
@@ -35,10 +40,13 @@ export type LlmProvider = NonNullable<Config['llm']>['provider'];
 // démarrage (index.ts le dit proprement), jamais à mi-chemin d'un `up`.
 export const CONFIG_DIR = nodalHome();
 export const CONFIG_FILE = nodalConfigPath();
-export const PID_DIR = join(CONFIG_DIR, 'pids');
+// Les dossiers qui portent leur propre liste : leurs noms viennent de la liste
+// que `ensureConfigDir` ouvre (NODAL_HOME_PRIVATE_FOLDERS, nodal-instances.ts).
+const homeFolder = (name: NodalHomePrivateFolder): string => join(CONFIG_DIR, name);
+export const PID_DIR = homeFolder('pids');
 export const PROCESSES_FILE = processesFilePath();
-export const LOG_DIR = join(CONFIG_DIR, 'logs');
-export const PG_DATA_DIR = join(CONFIG_DIR, 'pg-data');
+export const LOG_DIR = homeFolder('logs');
+export const PG_DATA_DIR = homeFolder('pg-data');
 
 export function ensureConfigDir(): void {
   // Le dossier lui-même d'abord, par la porte commune : inscrit au registre des
@@ -49,13 +57,14 @@ export function ensureConfigDir(): void {
   // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
   // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il
   // manque, et refuse un dossier existant qui ne l'est pas (state-files.ts).
-  for (const dir of [CONFIG_DIR, PID_DIR, LOG_DIR, PG_DATA_DIR]) {
-    // Inside the home, which `openNodalHome` made private (SECRET-002: the
-    // database, the logs and the record of the processes live here): a folder
-    // created in it is private too, on Windows by the entry the home hands
-    // down, on POSIX because nobody else can enter the home.
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
+  //
+  // La base, les journaux et l'état des processus portent LEUR PROPRE liste
+  // (SECRET-002), à chaque appel : le dossier de Nodal peut porter une entrée
+  // de lecture posée pour un autre compte, que Nodal laisse, et un dossier créé
+  // dedans en hériterait. Même règle que pour le dossier lui-même
+  // (`openNodalHomeFolder`) : lire d'abord, poser et couper s'il le faut,
+  // refuser une entrée posée qui laisse un autre compte faire plus que lire.
+  for (const { name } of NODAL_HOME_PRIVATE_FOLDERS) openNodalHomeFolder(homeFolder(name));
 }
 
 // ─── Read ─────────────────────────────────────────────────────────────────────

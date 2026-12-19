@@ -53,6 +53,7 @@ vi.mock('@nodal-agents/shared/nodal-instances', async (importOriginal) => ({
   makeNodalHomePrivate: (env: Readonly<Record<string, string | undefined>>) => ({
     dir: env['NODALAI_HOME']!,
     madePrivate: [],
+    readableBy: [],
   }),
 }));
 

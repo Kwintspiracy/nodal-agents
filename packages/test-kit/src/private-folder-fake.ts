@@ -51,14 +51,17 @@ interface PrivateFolderModuleLike {
     folder: string,
     reason: string,
   ) => Error;
-  readonly makeFolderPrivate: (dir: string, files?: readonly string[]) => readonly unknown[];
-  readonly assertPrivateFolder: (dir: string, files?: readonly string[]) => void;
+  readonly makeFolderPrivate: (
+    dir: string,
+    files?: readonly string[],
+  ) => { readonly changes: readonly unknown[]; readonly readers: readonly unknown[] };
+  readonly assertPrivateFolder: (dir: string, files?: readonly string[]) => readonly unknown[];
 }
 
 /**
  * The real module, with its reader replaced: the folder is created as the
- * real one would create it, then found private (nothing changed, nothing
- * said), or refused with `answer.refusal` as the real reader would refuse it.
+ * real one would create it, then found private (nothing changed, no reader
+ * left, nothing said), or refused with `answer.refusal` as the real reader would refuse it.
  */
 export function privateFolderAnswering<M extends PrivateFolderModuleLike>(
   actual: M,
@@ -78,10 +81,11 @@ export function privateFolderAnswering<M extends PrivateFolderModuleLike>(
     makeFolderPrivate: (dir: string) => {
       mkdirSync(dir, { recursive: true });
       refuse(dir);
-      return [];
+      return { changes: [], readers: [] };
     },
     assertPrivateFolder: (dir: string) => {
       refuse(dir);
+      return [];
     },
   };
 }

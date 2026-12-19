@@ -56,7 +56,6 @@ import { homedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
 import {
   PRIVATE_FOLDER_ADVICE,
-  PRIVATE_FOLDER_ENTRIES_ADVICE,
   PrivateFolderError,
   assertPrivateFolder,
   makeFolderPrivate,
@@ -320,6 +319,19 @@ export function secretStateFiles(
   const config = nodalConfigPath(env, userHome, platform);
   return [config, lastGoodCopyPath(config), masterKeyFilePath(env, userHome, platform)];
 }
+
+/**
+ * What to do about entries set on a folder that let other accounts do more
+ * than read it (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`). Someone set them: Nodal
+ * does not undo them, the person does, or chooses another folder. Composed
+ * here, where the variables that move the files are known; private-folder.ts
+ * says the facts only.
+ */
+export const PRIVATE_FOLDER_ENTRIES_ADVICE =
+  'Nodal does not remove entries someone set on a folder. Remove the entries of the accounts ' +
+  "named above in the folder's Properties, Security tab, or use another folder (NODALAI_HOME " +
+  'for the Nodal folder, NODALAI_CONFIG_PATH for a config kept elsewhere). The root of a ' +
+  'drive carries such entries for every account: use a folder inside it.';
 
 /** The refusal of a secret write: its folder is not private, or could not be checked. */
 function notPrivate(target: string, err: PrivateFolderError): StateFileError {

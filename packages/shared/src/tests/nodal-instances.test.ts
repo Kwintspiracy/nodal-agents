@@ -19,11 +19,12 @@ import { execFileSync } from 'node:child_process';
 import {
   _forgetPrivateFoldersForTests,
   _setSystemToolTimeoutForTests,
-  PRIVATE_FOLDER_ENTRIES_ADVICE,
   PRIVATE_FOLDER_ADVICE,
+  makeFolderPrivate,
   privateFileFault,
   privateFolderFault,
 } from '../private-folder';
+import { PRIVATE_FOLDER_ENTRIES_ADVICE } from '../state-files';
 import {
   interruptPermissionWrite,
   type PermissionWriteInterruption,
@@ -31,10 +32,15 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  _forgetSaidReadersForTests,
+  NODAL_HOME_PRIVATE_FOLDERS,
   NodalHomeNotPrivateError,
   NodalInstancesError,
+  describeFolderReader,
+  describeHomeReader,
   nodalInstancesDir,
   openNodalHome,
+  openNodalHomeFolder,
   readNodalInstances,
   registerNodalInstance,
   unregisterNodalInstance,
@@ -203,13 +209,14 @@ describe('the instance registry', () => {
 
 /**
  * Let Users in on the folder `folder` by an entry SET ON IT, handed down to
- * what it holds (Windows), or give it `mode` (POSIX). Used on a folder ABOVE
- * the one Nodal opens, which then inherits the entry, and on a folder Nodal
- * must refuse.
+ * what it holds (Windows): read (`R`) or modify (`M`); or give it `mode`
+ * (POSIX). Used on a folder ABOVE the one Nodal opens, which then inherits
+ * the entry, and on the folder Nodal opens: a read entry set there is left
+ * and said, a modify entry refused.
  */
-function openFolder(folder: string, mode = 0o755): void {
+function openFolder(folder: string, mode = 0o755, rights: 'R' | 'M' = 'R'): void {
   if (process.platform === 'win32') {
-    execFileSync(windowsTool('icacls.exe'), [folder, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
+    execFileSync(windowsTool('icacls.exe'), [folder, '/grant', `*S-1-5-32-545:(OI)(CI)${rights}`], {
       stdio: 'ignore',
       windowsHide: true,
     });
@@ -223,8 +230,8 @@ function openFolder(folder: string, mode = 0o755): void {
  * (POSIX). A file gets an entry of its own. A folder gets it the way a folder
  * Nodal may change gets it: INHERITED, from the folder above (opened here; it
  * must be the test's own), with inheritance turned back on if the folder had
- * been made private. An entry set on the folder itself is refused, never
- * removed (`openFolder` makes that case).
+ * been made private. An entry set on the folder itself is never removed
+ * (`openFolder` makes that case).
  */
 function widen(path: string, mode: number): void {
   if (process.platform !== 'win32') {
@@ -542,22 +549,69 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
     throw new Error('the opening was not refused');
   }
 
+  /** What was said on the console during `run`, one line per call. */
+  function saidDuring(run: () => void): string[] {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      run();
+      return warn.mock.calls.map((c) => String(c[0]));
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
   it.skipIf(process.platform !== 'win32')(
-    'Windows: an entry set on the Nodal folder itself lets Users in: refused, named with what was read, its list left exactly as it was',
+    'Windows: an entry set on the Nodal folder itself lets Users READ: Nodal starts, the entry left exactly as it was, returned and said once per process',
     () => {
+      // Under a private folder, so that the only entry for anyone else is the
+      // one set here (a temporary folder may hand down more).
+      makeFolderPrivate(user);
       const dir = join(user, 'shared home');
       mkdirSync(dir);
       writeFileSync(join(dir, 'kept.txt'), 'x');
       openFolder(dir);
       const before = folderSddl(dir);
+      _forgetPrivateFoldersForTests();
+      _forgetSaidReadersForTests();
+      let opened: ReturnType<typeof openNodalHome> | undefined;
+      const said = saidDuring(() => {
+        opened = openNodalHome({ NODALAI_HOME: dir }, user);
+      });
+      expect(opened!.madePrivate).toEqual([]);
+      expect(opened!.readableBy).toEqual([{ folder: dir, who: 'BU', entry: '(A;OICI;FR;;;BU)' }]);
+      expect(said).toEqual([describeHomeReader(opened!.readableBy[0]!, true)]);
+      expect(said[0]).toContain(
+        `The folder ${dir} can be read by BU: an entry set on the folder itself lets them read it ((A;OICI;FR;;;BU)).`,
+      );
+      expect(folderSddl(dir)).toBe(before);
+      expect(readdirSync(dir)).toEqual(['kept.txt']);
+      // Read again (a reading the process forgot): returned, not said again.
+      _forgetPrivateFoldersForTests();
+      const again = saidDuring(() => {
+        expect(openNodalHome({ NODALAI_HOME: dir }, user).readableBy.map((r) => r.who)).toEqual([
+          'BU',
+        ]);
+      });
+      expect(again).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: an entry set on the Nodal folder itself lets Users MODIFY: refused, named with what was read, its list left exactly as it was',
+    () => {
+      const dir = join(user, 'shared home');
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'kept.txt'), 'x');
+      openFolder(dir, 0o755, 'M');
+      const before = folderSddl(dir);
       const err = openingError({ NODALAI_HOME: dir });
       expect(err.code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
       expect(err.message).toContain(
-        `The folder ${dir} is not private to the account running Nodal: entries set on the folder itself let other accounts in (BU: D:`,
+        `The folder ${dir} is not private to the account running Nodal: entries set on the folder itself let other accounts do more than read it (BU: D:`,
       );
       expect(err.message).toContain('; nothing was changed');
       expect(err.message).toContain(
-        'Nodal did not start: it does not run from a folder other accounts can open.',
+        'Nodal did not start: it does not run from a folder other accounts can change.',
       );
       expect(err.message).toContain(PRIVATE_FOLDER_ENTRIES_ADVICE);
       // A disk is not the cause: the disk advice is not said.
@@ -568,23 +622,113 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
   );
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: the folder of a config kept elsewhere with an entry set on it: refused the same way, read, never changed',
+    'Windows: the folder of a config kept elsewhere: a read entry set on it is left and said (secret files only), a modify entry refused, never changed',
     () => {
+      makeFolderPrivate(user);
       const dir = join(user, 'home');
       const elsewhere = join(user, 'shared config');
       mkdirSync(elsewhere);
       writeFileSync(join(elsewhere, 'config.json'), '{}');
       openFolder(elsewhere);
+      const env = { NODALAI_HOME: dir, NODALAI_CONFIG_PATH: join(elsewhere, 'config.json') };
       const before = folderSddl(elsewhere);
+      _forgetPrivateFoldersForTests();
+      _forgetSaidReadersForTests();
+      let opened: ReturnType<typeof openNodalHome> | undefined;
+      const said = saidDuring(() => {
+        opened = openNodalHome(env, user);
+      });
+      expect(opened!.readableBy).toEqual([
+        { folder: elsewhere, who: 'BU', entry: '(A;OICI;FR;;;BU)' },
+      ]);
+      expect(said.filter((t) => t.includes('can be read by'))).toEqual([
+        describeHomeReader(opened!.readableBy[0]!, false),
+      ]);
+      // Not the Nodal folder: what it holds is not named as closed.
+      expect(said.join('\n')).not.toContain('its database');
+      expect(folderSddl(elsewhere)).toBe(before);
+
+      const changed = join(user, 'changed config');
+      mkdirSync(changed);
+      writeFileSync(join(changed, 'config.json'), '{}');
+      openFolder(changed, 0o755, 'M');
+      const changedBefore = folderSddl(changed);
       const err = openingError({
         NODALAI_HOME: dir,
-        NODALAI_CONFIG_PATH: join(elsewhere, 'config.json'),
+        NODALAI_CONFIG_PATH: join(changed, 'config.json'),
       });
       expect(err.code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
-      expect(err.message).toContain(`The folder ${elsewhere} is not private`);
-      expect(err.message).toContain('entries set on the folder itself let other accounts in (BU');
+      expect(err.message).toContain(`The folder ${changed} is not private`);
+      expect(err.message).toContain(
+        'entries set on the folder itself let other accounts do more than read it (BU',
+      );
       expect(err.message).toContain(PRIVATE_FOLDER_ENTRIES_ADVICE);
-      expect(folderSddl(elsewhere)).toBe(before);
+      expect(folderSddl(changed)).toBe(changedBefore);
+    },
+  );
+
+  // The notice, said by the opening: once per process and per account named,
+  // whichever folder carries the entry. Here the tools are doubled (nothing is
+  // set on this machine): the Nodal folder and the folder of a config kept
+  // elsewhere both carry a read entry for the same group.
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: the same account reading the Nodal folder and the folder of its config: said once, naming the Nodal folder (tools doubled)',
+    () => {
+      const dir = join(user, 'home');
+      const elsewhere = join(user, 'cfg');
+      mkdirSync(dir);
+      mkdirSync(elsewhere);
+      const ME = 'S-1-5-21-1-2-3-1001';
+      const GROUP = 'S-1-5-21-1-2-3-1010';
+      const READ = `O:${ME}D:AI(A;OICI;0x1200a9;;;${GROUP})(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`;
+      const exec = vi.mocked(execFileSync);
+      const passThrough = exec.getMockImplementation()!;
+      const written: string[][] = [];
+      exec.mockImplementation(((file: string, args: readonly string[], options?: unknown) => {
+        if (/(^|[\\/])icacls\.exe$/i.test(file)) {
+          written.push([...args]);
+          return '';
+        }
+        const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+        const paths = env?.['NODAL_PRIVATE_PATHS'];
+        if (paths === undefined) return passThrough(file, args, options as never);
+        const [, ...files] = paths.split('\n');
+        return [`"host\\me","${ME}"`, READ, ...files.map(() => '-')].join('\r\n');
+      }) as typeof execFileSync);
+      let opened: ReturnType<typeof openNodalHome> | undefined;
+      let said: string[];
+      try {
+        _forgetPrivateFoldersForTests();
+        _forgetSaidReadersForTests();
+        said = saidDuring(() => {
+          opened = openNodalHome(
+            { NODALAI_HOME: dir, NODALAI_CONFIG_PATH: join(elsewhere, 'config.json') },
+            user,
+          );
+        });
+      } finally {
+        exec.mockImplementation(passThrough);
+      }
+      expect(written).toEqual([]);
+      expect(opened!.readableBy.map((r) => [r.folder, r.who])).toEqual([
+        [dir, GROUP],
+        [elsewhere, GROUP],
+      ]);
+      expect(said).toEqual([describeHomeReader(opened!.readableBy[0]!, true)]);
+      // What the Nodal folder keeps closed is named from the list its folders
+      // are opened from, never from a list written apart.
+      expect(said[0]).toBe(
+        `The folder ${dir} can be read by ${GROUP}: an entry set on the folder itself lets ` +
+          `them read it ((A;OICI;0x1200a9;;;${GROUP})). Nodal leaves such entries as they are. ` +
+          `Nodal's secret files, ${NODAL_HOME_PRIVATE_FOLDERS.map((f) => f.holds)
+            .slice(0, -1)
+            .join(
+              ', ',
+            )} and ${NODAL_HOME_PRIVATE_FOLDERS[NODAL_HOME_PRIVATE_FOLDERS.length - 1]!.holds} ` +
+          `carry their own permissions and stay closed to ${GROUP}; everything else in the ` +
+          'folder can be read by them. To close the folder, remove that entry in its ' +
+          'Properties, Security tab.',
+      );
     },
   );
 
@@ -695,6 +839,105 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
       // Read again by a new process: private, nothing written.
       _forgetPrivateFoldersForTests();
       expect(openNodalHome({ NODALAI_HOME: link }, user).madePrivate).toEqual([]);
+    },
+  );
+});
+
+// The folders of Nodal inside its folder (the database, the logs, the record
+// of the processes) carry their own list (SECRET-002): created in a Nodal
+// folder that lets another account read it, they would inherit that entry.
+// `openNodalHomeFolder` opens each one by the rule of the Nodal folder itself.
+describe('openNodalHomeFolder: the folders of Nodal inside its folder carry their own list @cap:installer-et-demarrer/moteur', () => {
+  /** A Nodal folder whose own entry lets Users read it (Windows), or 0755 (POSIX). */
+  function readableHome(): string {
+    if (process.platform === 'win32') makeFolderPrivate(user);
+    const home = join(user, 'home');
+    mkdirSync(home);
+    openFolder(home);
+    _forgetPrivateFoldersForTests();
+    return home;
+  }
+  function said(run: () => void): string[] {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      run();
+      return warn.mock.calls.map((c) => String(c[0]));
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it('created in a Nodal folder others can read: private from the start, the read entry not handed down, nothing said', () => {
+    const home = readableHome();
+    for (const { name } of NODAL_HOME_PRIVATE_FOLDERS) {
+      const dir = join(home, name);
+      expect(said(() => openNodalHomeFolder(dir))).toEqual([]);
+      if (process.platform === 'win32') {
+        expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+        expect(folderSddl(dir)).not.toContain(';BU)');
+      } else {
+        expect(statSync(dir).mode & 0o777).toBe(0o700);
+      }
+    }
+  });
+
+  it('already there and readable by others (created before, by a plain mkdir): made private, and the change said with what there was', () => {
+    const home = readableHome();
+    const dir = join(home, 'pg-data');
+    mkdirSync(dir, { mode: 0o755 });
+    if (process.platform !== 'win32') chmodSync(dir, 0o755);
+    const lines = said(() => openNodalHomeFolder(dir));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`Nodal made ${dir} private to the account running it.`);
+    if (process.platform === 'win32') {
+      expect(lines[0]).toContain('(A;OICIID;FR;;;BU)');
+      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+    } else {
+      expect(lines[0]).toContain('mode 755');
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
+    // Opened again in a new process: private, nothing written, nothing said.
+    _forgetPrivateFoldersForTests();
+    expect(said(() => openNodalHomeFolder(dir))).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: an entry set on one of them lets Users modify it: Nodal does not start, the folder named, its list left as it was',
+    () => {
+      const home = readableHome();
+      const dir = join(home, 'logs');
+      mkdirSync(dir);
+      openFolder(dir, 0o755, 'M');
+      const before = folderSddl(dir);
+      let err: unknown = null;
+      try {
+        openNodalHomeFolder(dir);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
+      expect((err as Error).message).toContain(`The folder ${dir} is not private`);
+      expect((err as Error).message).toContain('do more than read it (BU');
+      expect(folderSddl(dir)).toBe(before);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: an entry set on one of them lets Users read it: left, and said for that folder alone, without naming what stays closed',
+    () => {
+      const home = readableHome();
+      const dir = join(home, 'pg-data');
+      mkdirSync(dir);
+      makeFolderPrivate(dir);
+      openFolder(dir);
+      _forgetPrivateFoldersForTests();
+      _forgetSaidReadersForTests();
+      const lines = said(() => openNodalHomeFolder(dir));
+      expect(lines).toEqual([
+        describeFolderReader({ folder: dir, who: 'BU', entry: '(A;OICI;FR;;;BU)' }),
+      ]);
+      expect(lines[0]).not.toContain('stay closed');
     },
   );
 });

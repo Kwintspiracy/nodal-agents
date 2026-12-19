@@ -8,13 +8,16 @@
 //   - POSIX : le dossier appartient à l'utilisateur qui fait tourner Nodal et
 //     n'a aucun droit pour le groupe ni les autres (0700) ; un fichier porteur
 //     de secret lui appartient aussi et n'a aucun droit pour eux (0600).
-//   - Windows : aucune entrée n'AUTORISE un autre compte que le compte de
-//     Nodal, SYSTEM et le groupe Administrateurs (ADMITTED_WINDOWS_PRINCIPALS,
-//     la convention d'OpenSSH pour les clés privées) ; le propriétaire est l'un
-//     des trois ; le dossier transmet au compte le contrôle total, aux fichiers
-//     et aux sous-dossiers. C'est ce qu'un dossier du profil reçoit par
-//     héritage : une installation par défaut est privée sans qu'aucun droit
-//     soit écrit. Une entrée de REFUS n'ouvre rien et ne compte pas.
+//   - Windows : personne d'autre que le compte de Nodal, SYSTEM et le groupe
+//     Administrateurs (ADMITTED_WINDOWS_PRINCIPALS, la convention d'OpenSSH
+//     pour les clés privées) ne peut CHANGER le dossier ; le propriétaire est
+//     l'un des trois ; le dossier transmet au compte le contrôle total, aux
+//     fichiers et aux sous-dossiers ; aucune entrée HÉRITÉE n'ouvre à un autre,
+//     pas même en lecture. Une entrée POSÉE sur le dossier qui laisse un autre
+//     compte LIRE, et rien de plus, est laissée et dite (`FolderReader`) : un
+//     outil tiers en pose ainsi sur les dossiers du profil (mesuré sur une
+//     installation réelle), et ce qui doit rester fermé porte sa propre liste.
+//     Une entrée de REFUS n'ouvre rien et ne compte pas.
 //
 // CE QUE LE CONTRÔLE COUVRE : qui peut lire, changer ou lister CE dossier, et
 // les fichiers porteurs de secret qu'on lui nomme. Ce qu'il ne couvre pas : les
@@ -30,9 +33,10 @@
 // dossier privé en hérite ; un fichier déjà là doit donc être lu lui aussi.
 //
 // ÉCRIRE LES DROITS, seulement quand il le faut, et sans jamais défaire ce que
-// quelqu'un a posé : on lit d'abord (propriétaire et listes), on refuse sans
-// rien y changer un dossier ou un fichier d'un autre compte, et un dossier dont
-// une entrée POSÉE SUR LUI (pas héritée) ouvre à un autre compte. Sinon, sous
+// quelqu'un a posé sur un dossier : on lit d'abord (propriétaire et listes), on
+// refuse sans rien y changer un dossier ou un fichier d'un autre compte, et un
+// dossier dont une entrée POSÉE SUR LUI (pas héritée) laisse un autre compte
+// faire plus que lire (`entryLets`). Sinon, sous
 // Windows, Nodal pose ses trois entrées sur le dossier puis cesse d'hériter
 // (`folderNeed`), et rend chaque fichier secret à ce qu'il hérite ; sous POSIX,
 // un chmod par chemin. La différence est voulue : un fichier secret est une
@@ -99,11 +103,11 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
 /**
  * Why a folder is refused: it is not private (the folder's fault: another
  * owner, another account let in, a disk that keeps no per-user permissions);
- * entries set on the folder itself let other accounts in, which Nodal does not
- * remove (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`: the remedy is the person's, not a
- * move of the folder for a disk's sake); or Nodal could not read or set its
- * permissions (a tool past its bound, a tool that failed), which says nothing
- * of the folder.
+ * entries set on the folder itself let other accounts do more than read it,
+ * which Nodal does not remove (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`: the remedy is
+ * the person's, not a move of the folder for a disk's sake); or Nodal could not
+ * read or set its permissions (a tool past its bound, a tool that failed),
+ * which says nothing of the folder.
  */
 export type PrivateFolderErrorCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
@@ -156,22 +160,31 @@ export const PRIVATE_FOLDER_ADVICE =
   'point NODALAI_HOME at it; under WSL, keep it in the Linux file system (the default, ' +
   '~/.nodalai).';
 
-/**
- * What to do about entries set on a folder that let other accounts in
- * (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`). Someone set them: Nodal does not undo
- * them, the person does, or chooses another folder.
- */
-export const PRIVATE_FOLDER_ENTRIES_ADVICE =
-  "Nodal does not remove entries someone set on a folder. Remove them yourself from the folder's " +
-  'Security properties, or use another folder (NODALAI_HOME for the Nodal folder, ' +
-  'NODALAI_CONFIG_PATH for a config kept elsewhere). The root of a drive holds such entries ' +
-  'for every account: use a folder inside it.';
-
 /** A permission Nodal changed, and what it was before: said once, by whoever opened the folder. */
 export interface PrivacyChange {
   readonly path: string;
   readonly before: string;
   readonly after: string;
+}
+
+/**
+ * An entry set on a folder that lets another account READ it, and nothing
+ * more (`entryLets`): Nodal leaves it, and returns it, for whoever opened the
+ * folder to say. Facts only: what to tell the person is the caller's.
+ */
+export interface FolderReader {
+  /** The folder, as Nodal names it. */
+  readonly folder: string;
+  /** Who, as the entry names them: a SID, or an alias of SDDL (BU, AU, WD…). */
+  readonly who: string;
+  /** The entry, as read: `(A;OICI;0x1200a9;;;S-1-…)`. */
+  readonly entry: string;
+}
+
+/** What opening a folder found: what Nodal changed, and the readers it left. */
+export interface FolderPrivacy {
+  readonly changes: readonly PrivacyChange[];
+  readonly readers: readonly FolderReader[];
 }
 
 /** The change in one line, for a log or a terminal. */
@@ -308,35 +321,105 @@ function daclEntries(sddl: string): string[][] | null {
   return [...(dacl[2] ?? '').matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] ?? '').split(';'));
 }
 
-/** The principals an entry of `entries` ALLOWS that are not admitted. */
-function othersLetIn(entries: readonly string[][], sid: string): string[] {
-  const others = entries
-    .filter(([type, , , , , who]) => /^(A|OA|XA|ZA)$/.test(type ?? '') && !admitted(who ?? '', sid))
-    .map((e) => e[5] ?? '?');
-  return [...new Set(others)];
+/**
+ * Ce qu'un droit « lire » peut contenir, et rien d'autre : lire les données,
+ * les attributs étendus, les attributs, exécuter (traverser), lire la liste
+ * des droits, synchroniser. C'est `0x1200a9`, « Lecture et exécution » dans
+ * l'onglet Sécurité de Windows.
+ */
+export const READ_AND_EXECUTE_MASK = 0x1200a9;
+
+// Les droits d'une entrée SDDL écrits en lettres, pour un fichier ou un
+// dossier : génériques, standard, ceux du fichier, et ceux que Windows écrit
+// avec les lettres de l'annuaire (mêmes bits bas). Une lettre absente d'ici
+// n'est pas comprise : l'entrée compte alors comme « changer » (échec fermé).
+const SDDL_RIGHTS: Readonly<Record<string, number>> = {
+  GA: 0x10000000,
+  GX: 0x20000000,
+  GW: 0x40000000,
+  GR: 0x80000000,
+  RC: 0x20000,
+  SD: 0x10000,
+  WD: 0x40000,
+  WO: 0x80000,
+  FA: 0x1f01ff,
+  FR: 0x120089,
+  FW: 0x120116,
+  FX: 0x1200a0,
+  CC: 0x1,
+  DC: 0x2,
+  LC: 0x4,
+  SW: 0x8,
+  RP: 0x10,
+  WP: 0x20,
+  DT: 0x40,
+  LO: 0x80,
+  CR: 0x100,
+};
+
+// Ce que valent les droits génériques sur un fichier ou un dossier.
+const GENERIC_FILE_MAPPING: readonly (readonly [number, number])[] = [
+  [0x80000000, 0x120089],
+  [0x40000000, 0x120116],
+  [0x20000000, 0x1200a0],
+  [0x10000000, 0x1f01ff],
+];
+
+/**
+ * The access mask the rights field of an SDDL entry grants on a file or a
+ * folder, generic rights mapped to the file rights they stand for; null
+ * when the field is not understood (an unknown letter pair, an empty field).
+ */
+export function fileRightsMask(rights: string): number | null {
+  let mask: number;
+  if (/^0x[0-9a-f]+$/i.test(rights)) {
+    mask = Number.parseInt(rights.slice(2), 16);
+  } else {
+    if (rights.length === 0 || rights.length % 2 !== 0) return null;
+    mask = 0;
+    for (const pair of rights.match(/../g) ?? []) {
+      const bits = SDDL_RIGHTS[pair];
+      if (bits === undefined) return null;
+      mask = (mask | bits) >>> 0;
+    }
+  }
+  for (const [generic, file] of GENERIC_FILE_MAPPING) {
+    if ((mask & generic) >>> 0 !== 0) mask = ((mask & ~generic) | file) >>> 0;
+  }
+  return mask >>> 0;
 }
 
 /**
- * What is wrong with the ACCESS LIST in `sddl` for a private folder of the
- * account `sid`, or null: no entry allows anyone but the admitted principals,
- * and the account has full control handed down to files and subfolders, so
- * what Nodal creates inside inherits these entries rather than a default list.
- * Set on the folder or inherited from its parent: the list as it applies now
- * is what counts.
+ * What one entry of an access list lets its principal do: `nothing` (a deny
+ * entry, or an allow entry that grants no right), `read` (only bits of
+ * READ_AND_EXECUTE_MASK), or `change` (anything else). An entry the reader
+ * does not understand, its type or its rights, is `change`: the check fails
+ * closed.
  */
-function folderDaclFault(sddl: string, sid: string): string | null {
-  const entries = daclEntries(sddl);
-  if (entries === null) {
-    return `it has no access list, so every account may open it (${sddl}): the disk does not keep per-user permissions`;
-  }
-  const others = othersLetIn(entries, sid);
-  if (others.length > 0) {
-    return `its access list lets other accounts in (${others.join(', ')}: ${daclText(sddl)})`;
-  }
-  if (!handsDownFullControl(entries, sid)) {
-    return `its access list does not hand the account full control down to what it holds (${daclText(sddl)})`;
-  }
-  return null;
+export function entryLets(type: string, rights: string): 'nothing' | 'read' | 'change' {
+  if (/^(D|OD|XD)$/.test(type)) return 'nothing';
+  if (type !== 'A') return 'change';
+  const mask = fileRightsMask(rights);
+  if (mask === null) return 'change';
+  if (mask === 0) return 'nothing';
+  return (mask & ~READ_AND_EXECUTE_MASK) >>> 0 === 0 ? 'read' : 'change';
+}
+
+/** The entries of `entries` that ALLOW someone not admitted, whatever they allow. */
+function othersEntries(entries: readonly string[][], sid: string): string[][] {
+  return entries.filter(
+    ([type, , , , , who]) => /^(A|OA|XA|ZA)$/.test(type ?? '') && !admitted(who ?? '', sid),
+  );
+}
+
+/** Who `entries` name, each once, in their order. */
+function whoOf(entries: readonly string[][]): string[] {
+  return [...new Set(entries.map((e) => e[5] ?? '?'))];
+}
+
+/** The principals an entry of `entries` ALLOWS that are not admitted. */
+function othersLetIn(entries: readonly string[][], sid: string): string[] {
+  return whoOf(othersEntries(entries, sid));
 }
 
 /** What is wrong with the access list of a FILE: no entry allows anyone but the admitted. */
@@ -352,10 +435,16 @@ function fileDaclFault(sddl: string, sid: string): string | null {
 
 /**
  * What is wrong with `sddl` (owner and access list, as Windows writes them) for
- * a private folder of the account `sid`, or null when nothing is.
+ * a private folder of the account `sid`, or null when nothing is: the rule of
+ * `folderNeed`, read without writing. An entry set on the folder that lets
+ * another account read it, and nothing more, is not a fault.
  */
 export function privateFolderFault(sddl: string, sid: string): string | null {
-  return ownerFault(sddl, sid) ?? folderDaclFault(sddl, sid);
+  const owner = ownerFault(sddl, sid);
+  if (owner !== null) return owner;
+  const need = folderNeed('', sddl, sid);
+  if (need === null) return null;
+  return 'refuse' in need ? need.refuse : need.change;
 }
 
 /** The same for a file that carries a secret: owner, and nobody else let in. */
@@ -487,12 +576,18 @@ function boundFromNow(): number {
 
 /**
  * What one path needs: nothing, a refusal before anything is written (not
- * Nodal's to change), or a change, with the icacls.exe calls that make it on
- * Windows, in order (none on POSIX, where a change is one `chmod`).
+ * Nodal's to change), or what it finds: why its permissions are written (null
+ * when they are not), with the icacls.exe calls that write them on Windows, in
+ * order (none on POSIX, where a change is one `chmod`), and the entries set on
+ * a folder that let another account read it, left as they are.
  */
 type Need =
   | { readonly refuse: string; readonly code: PrivateFolderRefusalCode }
-  | { readonly change: string; readonly icacls: readonly (readonly string[])[] }
+  | {
+      readonly change: string | null;
+      readonly icacls: readonly (readonly string[])[];
+      readonly readers: readonly { readonly who: string; readonly entry: string }[];
+    }
   | null;
 
 /** Whether an entry's flags (`OICIID`…) say it was inherited from the folder above. */
@@ -515,22 +610,29 @@ function handsDownFullControl(entries: readonly string[][], sid: string): boolea
 }
 
 /**
- * What Nodal does to a FOLDER's list on Windows, from the list as read: Nodal
- * makes its folder private by setting its three entries on it and by no
- * longer inheriting. It never removes an entry set on the folder itself: one
- * that lets another account in was set by someone, on purpose or by Windows
- * (a drive's root, a folder shared with a second account, a folder restored
- * with its permissions), and it is refused, nothing written, named with what
- * was read, like a folder another account owns.
+ * What Nodal does to a FOLDER's list on Windows, from the list as read. The
+ * rule: nobody but the account, SYSTEM and Administrators may CHANGE the
+ * folder, and nothing it inherits lets anyone else in. Nodal makes it so by
+ * setting its three entries on it and by no longer inheriting. It never
+ * removes an entry set on the folder itself: that entry was set by someone, on
+ * purpose or by a program (a drive's root, a folder shared with a second
+ * account, a third-party tool that lets its own group read the profile's
+ * folders: measured on a real installation).
  *
  *   - CUT (`/inheritance:r`): an entry INHERITED from the folder above lets
- *     another account in. The folder keeps only the entries set on it.
+ *     another account in, reading included. The folder keeps only the entries
+ *     set on it.
  *   - SET (`/grant:r`, the account, SYSTEM and Administrators, full control
  *     handed down to files and subfolders): before a cut, so that the three
  *     are there once the inherited ones are gone; or when the account does not
  *     have its full control handed down.
- *   - REFUSE: an entry SET ON THE FOLDER lets another account in; or the
- *     folder has no list at all, which no write of entries makes private.
+ *   - REFUSE: an entry SET ON THE FOLDER lets another account do more than
+ *     read (`entryLets`: unknown rights, types and generic rights other than
+ *     read and execute count as more); or the folder has no list at all, which
+ *     no write of entries makes private.
+ *   - LEAVE, AND SAY: an entry set on the folder that lets another account
+ *     read, and nothing more. It is returned (`readers`); whoever opened the
+ *     folder says it. What must stay closed carries its own list.
  *
  * Left as they are: deny entries, CREATOR OWNER and OWNER RIGHTS, and the
  * account's other entries (`/grant:r` keeps an entry of the account whose
@@ -548,27 +650,34 @@ function folderNeed(target: string, sddl: string, sid: string): Need {
       code: 'PRIVATE_FOLDER_NOT_PRIVATE',
     };
   }
-  const setOnIt = othersLetIn(
-    entries.filter(([, flags]) => !isInherited(flags)),
-    sid,
-  );
-  if (setOnIt.length > 0) {
+  const lets = (e: readonly string[]): 'nothing' | 'read' | 'change' =>
+    entryLets(e[0] ?? '', e[2] ?? '');
+  const others = othersEntries(entries, sid).filter((e) => lets(e) !== 'nothing');
+  const setOnIt = others.filter(([, flags]) => !isInherited(flags));
+  const changers = setOnIt.filter((e) => lets(e) === 'change');
+  if (changers.length > 0) {
     return {
-      refuse: `entries set on the folder itself let other accounts in (${setOnIt.join(', ')}: ${daclText(sddl)})`,
+      refuse: `entries set on the folder itself let other accounts do more than read it (${whoOf(changers).join(', ')}: ${daclText(sddl)})`,
       code: 'PRIVATE_FOLDER_EXPLICIT_ENTRIES',
     };
   }
-  const cut =
-    othersLetIn(
-      entries.filter(([, flags]) => isInherited(flags)),
-      sid,
-    ).length > 0;
-  if (!cut && handsDownFullControl(entries, sid)) return null;
+  const readers = setOnIt.map((e) => ({ who: e[5] ?? '?', entry: `(${e.join(';')})` }));
+  const inherited = whoOf(others.filter(([, flags]) => isInherited(flags)));
+  const cut = inherited.length > 0;
+  if (!cut && handsDownFullControl(entries, sid)) {
+    return readers.length > 0 ? { change: null, icacls: [], readers } : null;
+  }
   const icacls: string[][] = [
     [target, '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'],
   ];
   if (cut) icacls.push([target, '/inheritance:r']);
-  return { change: folderDaclFault(sddl, sid) ?? 'its access list is not private', icacls };
+  return {
+    change: cut
+      ? `entries it inherits from the folder above let other accounts in (${inherited.join(', ')}: ${daclText(sddl)})`
+      : `its access list does not hand the account full control down to what it holds (${daclText(sddl)})`,
+    icacls,
+    readers,
+  };
 }
 
 function needOf(target: string, seen: Seen, me: string | number, isFolder: boolean): Need {
@@ -582,7 +691,7 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
     // which removes an entry set on it. The folder is a place the person may
     // have chosen or shared: there, Nodal undoes nothing.
     const access = fileDaclFault(seen.sddl, sid);
-    return access === null ? null : { change: access, icacls: [[target, '/reset']] };
+    return access === null ? null : { change: access, icacls: [[target, '/reset']], readers: [] };
   }
   if (seen.uid !== me) {
     return {
@@ -591,7 +700,11 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
     };
   }
   if ((seen.mode & 0o077) !== 0) {
-    return { change: `its mode ${seen.mode.toString(8)} lets other users in`, icacls: [] };
+    return {
+      change: `its mode ${seen.mode.toString(8)} lets other users in`,
+      icacls: [],
+      readers: [],
+    };
   }
   return null;
 }
@@ -615,13 +728,16 @@ export type PrivacyPlan =
       readonly why: string;
       /** Windows: the icacls.exe calls, in the order they run. Empty on POSIX. */
       readonly icacls: readonly (readonly string[])[];
+      /** Entries set on the folder that let another account read it: left, to be said. */
+      readonly readers: readonly FolderReader[];
     };
 
 /**
  * Plan what to do for `reading`, the reading of `dir` and its secret files:
  * the first thing that is not Nodal's to change refuses the whole, before
  * anything is written; otherwise the paths whose permissions must be written,
- * why, and the calls that write them. Pure: read in, plan out.
+ * why, the calls that write them, and the readers left. Pure: read in, plan
+ * out.
  *
  * `target` is the folder as it was read and as the tools are given it: `dir`
  * resolved once (a junction or a link followed). `dir` names it in what is
@@ -635,23 +751,24 @@ export function planPrivacy(dir: string, reading: Reading, target: string = dir)
   const change: string[] = [];
   const why: string[] = [];
   const icacls: (readonly string[])[] = [];
+  const readers: FolderReader[] = [];
   for (const [path, toolPath, seen, isFolder] of paths) {
     const need = needOf(toolPath, seen, reading.me, isFolder);
     if (need === null) continue;
     if ('refuse' in need) return { refuse: within(dir, path, need.refuse), code: need.code };
+    readers.push(...need.readers.map((r) => ({ folder: path, ...r })));
+    if (need.change === null) continue;
     change.push(path);
     why.push(within(dir, path, need.change));
     icacls.push(...need.icacls);
   }
-  return { change, why: why.join('; '), icacls };
+  return { change, why: why.join('; '), icacls, readers };
 }
 
-/** What `assertPrivateFolder` refuses in `reading`, with its code, or null. */
+/** What `plan` refuses, with its code, or null: a refusal, or something left to change. */
 function faultOf(
-  dir: string,
-  reading: Reading,
+  plan: PrivacyPlan,
 ): { readonly code: PrivateFolderRefusalCode; readonly reason: string } | null {
-  const plan = planPrivacy(dir, reading);
   if ('refuse' in plan) return { code: plan.code, reason: plan.refuse };
   return plan.change.length > 0 ? { code: 'PRIVATE_FOLDER_NOT_PRIVATE', reason: plan.why } : null;
 }
@@ -758,15 +875,22 @@ function rememberPrivate(dir: string, files: readonly string[]): void {
  * Throw `PrivateFolderError` unless `dir`, and those of `files` that are
  * there, are private to the account running Nodal, owners included. Changes
  * nothing. The check a secret is written behind (state-files.ts), and the one
- * for a folder Nodal does not own (NODALAI_CONFIG_PATH).
+ * for a folder Nodal does not own (NODALAI_CONFIG_PATH). Returns the entries
+ * set on the folder that let another account read it (`FolderReader`), for
+ * the caller to say; none when this process already read the folder.
  */
-export function assertPrivateFolder(dir: string, files: readonly string[] = []): void {
+export function assertPrivateFolder(
+  dir: string,
+  files: readonly string[] = [],
+): readonly FolderReader[] {
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
-  if (alreadyPrivate(key, named)) return;
-  const fault = faultOf(key, read(resolvedOnce(key), named, boundFromNow(), key));
+  if (alreadyPrivate(key, named)) return [];
+  const plan = planPrivacy(key, read(resolvedOnce(key), named, boundFromNow(), key));
+  const fault = faultOf(plan);
   if (fault !== null) throw new PrivateFolderError(fault.code, dir, fault.reason);
   rememberPrivate(key, named);
+  return 'readers' in plan ? plan.readers : [];
 }
 
 /**
@@ -793,23 +917,26 @@ function resolvedOnce(dir: string): string {
 /**
  * Create `dir` if needed and make it, and those of `files` that are there,
  * private to the account running Nodal. Returns what was changed, with what
- * there was: empty when everything already was (the common case, read only).
+ * there was (none when everything already was: the common case, read only),
+ * and the entries set on the folder that let another account read it, left
+ * as they are, for the caller to say (`FolderReader`). Both are empty when this
+ * process already read the folder: said once per process.
  *
  * Reads first, owners and lists. Something that belongs to another account,
- * and a folder whose own entries let another account in, are refused, and
- * NOTHING is changed: Nodal does not take a folder away from an account that
- * may need it (a service, a container user), nor undo what someone set
- * (`folderNeed`). Otherwise the permissions are written (`writeAndRead`) and
- * read again: private, or a refusal with what was read. Throws
- * `PrivateFolderError` when it cannot be made private (another owner, entries
- * set on the folder, a disk that keeps no per-user permissions, a tool past
- * its bound).
+ * and a folder whose own entries let another account do more than read it,
+ * are refused, and NOTHING is changed: Nodal does not take a folder away from
+ * an account that may need it (a service, a container user), nor undo what
+ * someone set (`folderNeed`). Otherwise the permissions are written
+ * (`writeAndRead`) and read again: private, or a refusal with what was read.
+ * Throws `PrivateFolderError` when it cannot be made private (another owner,
+ * entries set on the folder, a disk that keeps no per-user permissions, a
+ * tool past its bound).
  */
-export function makeFolderPrivate(dir: string, files: readonly string[] = []): PrivacyChange[] {
+export function makeFolderPrivate(dir: string, files: readonly string[] = []): FolderPrivacy {
   const key = resolve(dir);
   const named = files.map((f) => resolve(f));
   mkdirSync(key, { recursive: true, mode: 0o700 });
-  if (alreadyPrivate(key, named)) return [];
+  if (alreadyPrivate(key, named)) return { changes: [], readers: [] };
   const target = resolvedOnce(key);
   const before = read(target, named, boundFromNow(), key);
   const plan = planPrivacy(key, before, target);
@@ -818,7 +945,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
   }
   if (plan.change.length === 0) {
     rememberPrivate(key, named);
-    return [];
+    return { changes: [], readers: plan.readers };
   }
   // From here on, a refusal may come after some paths were changed: each one
   // says which paths were being changed, and what they were.
@@ -840,7 +967,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
       'setting',
     );
   }
-  const fault = faultOf(key, after);
+  const fault = faultOf(planPrivacy(key, after, target));
   if (fault !== null) {
     throw new PrivateFolderError(
       'PRIVATE_FOLDER_NOT_PRIVATE',
@@ -855,7 +982,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
   rememberPrivate(key, named);
-  return changes;
+  return { changes, readers: plan.readers };
 }
 
 /**

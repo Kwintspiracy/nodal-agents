@@ -27,6 +27,7 @@ import {
   masterKeyFilePath,
   nodalConfigPath,
   processesFilePath,
+  PRIVATE_FOLDER_ENTRIES_ADVICE,
   readStateFile,
   replaceStateFile,
   type StateFileSpec,
@@ -40,7 +41,7 @@ import {
   privateFileFault,
   privateFolderFault,
   PRIVATE_FOLDER_ADVICE,
-  PRIVATE_FOLDER_ENTRIES_ADVICE,
+  type FolderReader,
   type Reading,
 } from '../private-folder';
 import { interruptPermissionWrite } from './fixtures/interrupted-permission-write';
@@ -379,11 +380,12 @@ function elevated(): boolean {
 }
 
 /** Make `folder` readable by others, the way a disk that keeps no per-user permissions leaves it. */
-function openToOthers(folder: string): void {
+function openToOthers(folder: string, rights: 'R' | 'M' = 'R'): void {
   if (process.platform === 'win32') {
     // What a folder of the temporary directory hands down: its own entries,
-    // and the profile's (SYSTEM, Administrators). Granting Users makes it plain.
-    execFileSync(windowsTool('icacls.exe'), [folder, '/grant', '*S-1-5-32-545:(OI)(CI)R'], {
+    // and the profile's (SYSTEM, Administrators). Granting Users makes it
+    // plain: read (`R`), or modify (`M`), set on the folder and handed down.
+    execFileSync(windowsTool('icacls.exe'), [folder, '/grant', `*S-1-5-32-545:(OI)(CI)${rights}`], {
       stdio: 'ignore',
       windowsHide: true,
     });
@@ -397,18 +399,18 @@ describe('a file that carries a secret is written only into a private folder @ca
     _forgetPrivateFoldersForTests();
   });
 
-  it('a folder others can open is refused: nothing written, the old file kept, the folder and the way out named', () => {
+  it('a folder others can change is refused: nothing written, the old file kept, the folder and the way out named', () => {
     const file = join(dir, 'config.json');
     writeFileSync(file, '{"n":1}');
-    openToOthers(dir);
+    openToOthers(dir, 'M');
     const err = catchError(() => replaceStateFile(file, '{"n":2}', SECRET));
     expect(err.code).toBe('STATE_FILE_NOT_PRIVATE');
     expect(err.message).toContain(
       `Refused to write ${file}: it carries a secret, and its folder ${dir} is not private`,
     );
     expect(err.message).toContain('Nothing secret was written');
-    // Windows: Users let in by an entry set on the folder, which Nodal does
-    // not remove; POSIX: a mode, which a disk that keeps permissions fixes.
+    // Windows: Users let modify by an entry set on the folder, which Nodal
+    // does not remove; POSIX: a mode, which a disk that keeps permissions fixes.
     expect(err.message).toContain(
       process.platform === 'win32' ? PRIVATE_FOLDER_ENTRIES_ADVICE : PRIVATE_FOLDER_ADVICE,
     );
@@ -485,7 +487,7 @@ describe('a file that carries a secret is written only into a private folder @ca
         protectedList: false,
         entries: ['A;OICIID;FA;;;<me>', 'A;OICIID;FA;;;BA', 'A;OICIID;FA;;;SY'],
       });
-      expect(makeFolderPrivate(inside)).toEqual([]);
+      expect(makeFolderPrivate(inside)).toEqual({ changes: [], readers: [] });
       replaceStateFile(join(inside, 'config.json'), '{"n":1}', SECRET);
       // Still inherited: nothing was set on the folder.
       expect(sddlOf(inside)).toBe(inherited);
@@ -613,6 +615,11 @@ describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarr
     // CREATOR OWNER and OWNER RIGHTS stand for whoever creates or owns: only an
     // account already let in can create there, and the owner is checked.
     expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICIIO;GA;;;CO)(A;;RC;;;OW)`, ME)).toBeNull();
+    // An entry set on it that lets another account read, and nothing more: no
+    // fault (planPrivacy returns it, to be said).
+    for (const who of ['BU', 'AU', 'WD', OTHER]) {
+      expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICI;0x1200a9;;;${who})`, ME)).toBeNull();
+    }
   });
   it('a file that carries a secret: its owner, and nobody else let in, whatever it inherits', () => {
     expect(
@@ -633,10 +640,14 @@ describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarr
     expect(privateFolderFault('O:LAD:PAI(A;OICI;FA;;;LA)', 'S-1-5-21-1-2-3-1001')).toContain(
       'its owner is LA',
     );
-    // Users, Authenticated Users, Everyone, another account: let in.
+    // Users, Authenticated Users, Everyone, another account: let do more than
+    // read by an entry set on the folder, or let in at all by an inherited one.
     for (const who of ['BU', 'AU', 'WD', OTHER]) {
-      expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICI;FR;;;${who})`, ME)).toContain(
-        `lets other accounts in (${who}`,
+      expect(privateFolderFault(`O:${ME}D:PAI${THREE}(A;OICI;0x1301bf;;;${who})`, ME)).toContain(
+        `let other accounts do more than read it (${who}`,
+      );
+      expect(privateFolderFault(`O:${ME}D:AI${THREE}(A;OICIID;FR;;;${who})`, ME)).toContain(
+        `entries it inherits from the folder above let other accounts in (${who}`,
       );
     }
     // What a folder at the root of another disk often inherits.
@@ -645,7 +656,7 @@ describe('privateFolderFault: what Windows writes, read @cap:installer-et-demarr
         `O:${ME}D:AI(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;AU)(A;OICIID;FA;;;${ME})`,
         ME,
       ),
-    ).toContain('lets other accounts in (AU');
+    ).toContain('let other accounts in (AU');
     // The account's entry not handed down, or not full control: files created
     // inside would not inherit it.
     expect(privateFolderFault(`O:${ME}D:PAI(A;;FA;;;${ME})(A;OICI;FA;;;SY)`, ME)).toContain(
@@ -724,111 +735,166 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
       change: ['/n', '/n/secrets.key'],
       why: 'its mode 755 lets other users in; /n/secrets.key: its mode 644 lets other users in',
       icacls: [],
+      readers: [],
     });
   });
 
   // Windows. Each row: the folder's list as read, and what Nodal does: the
-  // icacls.exe calls in their order, or the refusal, nothing written. Rows
-  // marked "read" are lists read on CI Windows (#1217's measures), the
-  // account's SID replaced by the test's; the others are built.
+  // icacls.exe calls in their order and the readers it leaves (who, as the
+  // entry names them), or the refusal, nothing written. Rows marked "read" are
+  // lists read on CI Windows (#1217's measures), the account's SID replaced by
+  // the test's; "measured shape" is the shape read on a real installation, its
+  // group's SID replaced by a made-up one; the others are built.
   const D = 'C:\\n';
-  const rows: [string, string, readonly (readonly string[])[] | { code: string; says: string }][] =
+  const GROUP = 'S-1-5-21-1-2-3-1010';
+  type Done = { readonly calls: readonly (readonly string[])[]; readonly readers?: string[] };
+  type Refused = { readonly code: string; readonly says: string };
+  const rows: [string, string, Done | Refused][] = [
     [
-      [
-        'private by inheritance (a folder of the profile, list read): nothing written',
-        `O:${ME}G:${ME}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
-        [],
-      ],
-      [
-        'set private by Nodal: nothing written',
-        `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`,
-        [],
-      ],
-      [
-        'private, with a deny, CREATOR OWNER and OWNER RIGHTS set on it: nothing written',
-        `O:${ME}D:PAI(D;OICI;FA;;;BU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;OICIIO;GA;;;CO)(A;;RC;;;OW)`,
-        [],
-      ],
-      [
-        'open by inheritance from a folder of the runner (list read): set, then cut',
-        `O:BAD:AI(A;OICIID;0x1301bf;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
-        [SET(D), CUT(D)],
-      ],
-      [
-        'open by inheritance, the account already handed full control on it: set all the same, then cut',
-        `O:${ME}D:AI(A;OICI;FA;;;${ME})(A;OICIID;FR;;;BU)(A;OICIID;FA;;;SY)`,
-        [SET(D), CUT(D)],
-      ],
-      [
-        'a deny, CREATOR OWNER, OWNER RIGHTS and the account’s narrower entry set on it, Users inherited: set, cut, and nothing of them removed',
-        `O:${ME}D:AI(D;OICI;FR;;;BG)(A;OICIIO;FA;;;CO)(A;;RC;;;OW)(A;;FR;;;${ME})(A;OICIID;FR;;;BU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
-        [SET(D), CUT(D)],
-      ],
-      [
-        'protected, nobody else let in, the account without its entry: set only, nothing cut',
-        `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`,
-        [SET(D)],
-      ],
-      [
-        'the account’s entry not handed down to files: set only',
-        `O:${ME}D:PAI(A;;FA;;;${ME})(A;OICI;FA;;;SY)`,
-        [SET(D)],
-      ],
-      [
-        'every kind of entry set on it, Users and Authenticated Users among them (list read): refused',
-        `O:${ME}D:AI(D;OICI;FR;;;BG)(A;OICIIO;FA;;;CO)(A;OICI;FR;;;AU)(A;;FR;;;BU)(A;;FR;;;${ME})(A;OICIID;0x1301bf;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
-        {
-          code: EXPLICIT,
-          says: 'entries set on the folder itself let other accounts in (AU, BU: D:AI(',
-        },
-      ],
-      [
-        'one entry set on it for another account, handed down to nothing: refused',
-        `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;RC;;;${OTHER})`,
-        { code: EXPLICIT, says: `let other accounts in (${OTHER}: D:PAI(` },
-      ],
-      [
-        'the profile folder of a new standard account (list read): an entry Windows set for a capability, refused',
-        `O:${ME}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;0x100020;;;S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575)`,
-        { code: EXPLICIT, says: 'let other accounts in (S-1-15-3-65536-599108337-' },
-      ],
-      [
-        'the root of a data drive (read): its owner refuses it first',
-        'O:NSG:NSD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
-        { code: NOT_PRIVATE, says: 'its owner is NS, another account' },
-      ],
-      [
-        'the same root owned by Administrators (built): its entries refuse it',
-        'O:BAG:SYD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
-        {
-          code: EXPLICIT,
-          says: 'entries set on the folder itself let other accounts in (WD, BU: D:(',
-        },
-      ],
-      [
-        'the root of the system drive (read): its owner refuses it',
-        'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:AI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176)',
-        { code: NOT_PRIVATE, says: 'its owner is S-1-5-80-956008885-' },
-      ],
-      [
-        'no access list at all: refused, as a disk that keeps no per-user permissions',
-        `O:${ME}D:NO_ACCESS_CONTROL`,
-        { code: NOT_PRIVATE, says: 'it has no access list, so every account may open it' },
-      ],
-    ];
+      'private by inheritance (a folder of the profile, list read): nothing written',
+      `O:${ME}G:${ME}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
+      { calls: [] },
+    ],
+    [
+      'set private by Nodal: nothing written',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})`,
+      { calls: [] },
+    ],
+    [
+      'private, with a deny, CREATOR OWNER and OWNER RIGHTS set on it: nothing written',
+      `O:${ME}D:PAI(D;OICI;FA;;;BU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;OICIIO;GA;;;CO)(A;;RC;;;OW)`,
+      { calls: [] },
+    ],
+    [
+      'a profile folder where a third-party tool set a read entry for its own group (measured shape): nothing written, the group left and returned',
+      `O:${ME}G:${ME}D:AI(A;OICI;0x1200a9;;;${GROUP})(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
+      { calls: [], readers: [GROUP] },
+    ],
+    [
+      'read entries set on it in every form of read (FR, GR, GX, RC, traverse, inherit-only): nothing written, each left and returned',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;OICI;FR;;;BU)(A;OICIIO;GR;;;AU)(A;;GX;;;WD)(A;;RC;;;${OTHER})(A;;0x100020;;;${GROUP})`,
+      { calls: [], readers: ['BU', 'AU', 'WD', OTHER, GROUP] },
+    ],
+    [
+      'an entry set on it that allows nothing (0x0): nothing written, nothing returned',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;0x0;;;BU)`,
+      { calls: [] },
+    ],
+    [
+      'open by inheritance from a folder of the runner (list read): set, then cut',
+      `O:BAD:AI(A;OICIID;0x1301bf;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
+      { calls: [SET(D), CUT(D)] },
+    ],
+    [
+      'readable only by inheritance: cut all the same, reading included',
+      `O:${ME}D:AI(A;OICIID;0x1200a9;;;BU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
+      { calls: [SET(D), CUT(D)] },
+    ],
+    [
+      'open by inheritance, the account already handed full control on it: set all the same, then cut',
+      `O:${ME}D:AI(A;OICI;FA;;;${ME})(A;OICIID;FR;;;BU)(A;OICIID;FA;;;SY)`,
+      { calls: [SET(D), CUT(D)] },
+    ],
+    [
+      'a deny, CREATOR OWNER, OWNER RIGHTS and the account’s narrower entry set on it, Users inherited: set, cut, and nothing of them removed',
+      `O:${ME}D:AI(D;OICI;FR;;;BG)(A;OICIIO;FA;;;CO)(A;;RC;;;OW)(A;;FR;;;${ME})(A;OICIID;FR;;;BU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
+      { calls: [SET(D), CUT(D)] },
+    ],
+    [
+      'every kind of entry set on it, Users and Authenticated Users reading among them, more inherited (list read): set, cut, the two readers left and returned',
+      `O:${ME}D:AI(D;OICI;FR;;;BG)(A;OICIIO;FA;;;CO)(A;OICI;FR;;;AU)(A;;FR;;;BU)(A;;FR;;;${ME})(A;OICIID;0x1301bf;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)`,
+      { calls: [SET(D), CUT(D)], readers: ['AU', 'BU'] },
+    ],
+    [
+      'protected, nobody else let in, the account without its entry: set only, nothing cut',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`,
+      { calls: [SET(D)] },
+    ],
+    [
+      'the account’s entry not handed down to files: set only',
+      `O:${ME}D:PAI(A;;FA;;;${ME})(A;OICI;FA;;;SY)`,
+      { calls: [SET(D)] },
+    ],
+    [
+      'the profile folder of a new standard account (list read): the entry Windows set for a capability lets it traverse, left and returned',
+      `O:${ME}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;0x100020;;;S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575)`,
+      {
+        calls: [],
+        readers: [
+          'S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575',
+        ],
+      },
+    ],
+    [
+      'an entry set on it lets a group modify (the measured install, had the tool asked for more): refused',
+      `O:${ME}G:${ME}D:AI(A;OICI;0x1301bf;;;${GROUP})(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${ME})`,
+      { code: EXPLICIT, says: `let other accounts do more than read it (${GROUP}: D:AI(` },
+    ],
+    [
+      'entries set on it that do more than read, each alone: full control, generic all or write, write-DAC, take ownership, read plus write-DAC, an unknown right: refused',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;;FA;;;S-1-5-21-1-2-3-2001)(A;;GA;;;S-1-5-21-1-2-3-2002)(A;;GW;;;S-1-5-21-1-2-3-2003)(A;;WD;;;S-1-5-21-1-2-3-2004)(A;;WO;;;S-1-5-21-1-2-3-2005)(A;;0x1240089;;;S-1-5-21-1-2-3-2006)(A;;ZZ;;;S-1-5-21-1-2-3-2007)`,
+      {
+        code: EXPLICIT,
+        says: 'do more than read it (S-1-5-21-1-2-3-2001, S-1-5-21-1-2-3-2002, S-1-5-21-1-2-3-2003, S-1-5-21-1-2-3-2004, S-1-5-21-1-2-3-2005, S-1-5-21-1-2-3-2006, S-1-5-21-1-2-3-2007: D:PAI(',
+      },
+    ],
+    [
+      'an object entry set on it, read rights only: refused, its type not known to read',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(OA;;FR;;;BU)`,
+      { code: EXPLICIT, says: 'do more than read it (BU: D:PAI(' },
+    ],
+    [
+      'a reader and a modifier set on it: refused, only the modifier named',
+      `O:${ME}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${ME})(A;OICI;FR;;;AU)(A;OICI;0x1301bf;;;BU)`,
+      { code: EXPLICIT, says: 'do more than read it (BU: D:PAI(' },
+    ],
+    [
+      'the root of a data drive (read): its owner refuses it first',
+      'O:NSG:NSD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
+      { code: NOT_PRIVATE, says: 'its owner is NS, another account' },
+    ],
+    [
+      'the same root owned by Administrators (CONSTRUCTED from the one read): Users may create in it, refused',
+      'O:BAG:SYD:(A;;0x1200a9;;;WD)(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;LC;;;BU)(A;CIIO;DC;;;BU)(A;OICI;0x1200a9;;;BU)',
+      {
+        code: EXPLICIT,
+        says: 'entries set on the folder itself let other accounts do more than read it (BU: D:(',
+      },
+    ],
+    [
+      'the root of the system drive (read): its owner refuses it',
+      'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:AI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176)',
+      { code: NOT_PRIVATE, says: 'its owner is S-1-5-80-956008885-' },
+    ],
+    [
+      'no access list at all: refused, as a disk that keeps no per-user permissions',
+      `O:${ME}D:NO_ACCESS_CONTROL`,
+      { code: NOT_PRIVATE, says: 'it has no access list, so every account may open it' },
+    ],
+  ];
   for (const [name, sddl, expected] of rows) {
     it(`Windows: ${name}`, () => {
       const plan = planPrivacy(D, folder(sddl));
-      if (Array.isArray(expected)) {
-        expect(plan).toMatchObject({ icacls: expected });
-        expect(plan).toMatchObject({ change: expected.length > 0 ? [D] : [] });
+      if ('calls' in expected) {
+        expect(plan).toMatchObject({ icacls: expected.calls });
+        expect(plan).toMatchObject({ change: expected.calls.length > 0 ? [D] : [] });
+        const readers = (plan as { readers: readonly FolderReader[] }).readers;
+        expect(readers.map((r) => r.who)).toEqual(expected.readers ?? []);
+        // Each reader: the folder as named, and its entry as read, whole.
+        for (const r of readers) {
+          expect(r.folder).toBe(D);
+          expect(sddl).toContain(r.entry);
+          expect(r.entry).toMatch(new RegExp(`^\\(A;[A-Z]*;[A-Za-z0-9]+;;;${r.who}\\)$`));
+        }
         // Nodal never removes an entry: no call but these two.
         for (const call of (plan as { icacls: readonly (readonly string[])[] }).icacls) {
           expect(['/grant:r', '/inheritance:r']).toContain(call[1]);
         }
       } else {
-        const { code, says } = expected as { code: string; says: string };
-        expect(plan).toEqual({ refuse: expect.stringContaining(says), code });
+        expect(plan).toEqual({
+          refuse: expect.stringContaining(expected.says),
+          code: expected.code,
+        });
       }
     });
   }
@@ -847,6 +913,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
         `; ${D}\\secrets.key: its access list lets other accounts in (BU`,
       ),
       icacls: [SET(D), CUT(D), [`${D}\\secrets.key`, '/reset']],
+      readers: [],
     });
   });
 
@@ -854,7 +921,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     expect(
       planPrivacy(
         D,
-        folder(`O:${ME}D:AI(A;OICI;FR;;;BU)(A;OICIID;FA;;;${ME})`, [
+        folder(`O:${ME}D:AI(A;OICI;0x1301bf;;;BU)(A;OICIID;FA;;;${ME})`, [
           [`${D}\\secrets.key`, `O:${ME}D:AI(A;;FR;;;BU)(A;ID;FA;;;${ME})`],
         ]),
       ),
@@ -872,8 +939,9 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     );
     expect(plan).toEqual({
       change: ['C:\\link'],
-      why: expect.stringContaining('lets other accounts in (BU'),
+      why: expect.stringContaining('let other accounts in (BU'),
       icacls: [SET('C:\\real'), CUT('C:\\real')],
+      readers: [],
     });
   });
 });
