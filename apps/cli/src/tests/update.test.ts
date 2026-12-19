@@ -114,7 +114,7 @@ describe('runUpdate — version-equal path', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('runUpdate — update path', () => {
-  it('calls down → npm install -g nodal-agents@latest → detached up, in that order', async () => {
+  it('calls down → npm install -g nodal-agents@latest → up --detach, in that order', async () => {
     mockGetInstalled.mockReturnValue('0.2.0');
     mockGetLatest.mockResolvedValue('0.3.0');
 
@@ -162,6 +162,47 @@ describe('runUpdate — update path', () => {
     );
     expect(installCall).toBeDefined();
     expect(installCall![1]).toEqual(['install', '-g', 'nodal-agents@latest']);
+    expect(sequence.indexOf('up')).toBeGreaterThan(installIdx);
+
+    // The restart is `up --detach`, run to its end in the user's terminal:
+    // never a detached foreground `up` (#1274).
+    const upCall = mockExeca.mock.calls.find((c) => c[0] === 'nodal-agents');
+    expect(upCall?.[1]).toEqual(['up', '--detach']);
+    expect(upCall?.[2]).toMatchObject({ stdio: 'inherit', reject: false });
+    expect(upCall?.[2]).not.toHaveProperty('detached');
+  });
+
+  it('a restart that fails is said and exits non-zero, never announced as started', async () => {
+    mockGetInstalled.mockReturnValue('0.2.0');
+    mockGetLatest.mockResolvedValue('0.3.0');
+    mockExeca.mockImplementation(
+      (cmd: string) =>
+        (cmd === 'nodal-agents'
+          ? Promise.resolve({
+              failed: true,
+              exitCode: 1,
+              shortMessage: 'Command failed with exit code 1',
+            })
+          : Promise.resolve({ stdout: '', stderr: '', exitCode: 0 })) as unknown as ReturnType<
+          typeof execa
+        >,
+    );
+    const { lines, restore } = captureConsole();
+    const exitCodes: number[] = [];
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      exitCodes.push(typeof code === 'number' ? code : 0);
+      throw new Error(`process.exit(${code})`);
+    });
+    try {
+      await expect(runUpdate({})).rejects.toThrow(/process\.exit\(1\)/);
+    } finally {
+      exitSpy.mockRestore();
+      restore();
+    }
+    expect(exitCodes).toEqual([1]);
+    const output = lines.join('\n');
+    expect(output).toContain('The updated services did not start: Command failed with exit code 1');
+    expect(output).not.toContain('Updated to 0.3.0');
   });
 });
 

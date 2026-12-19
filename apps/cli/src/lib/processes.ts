@@ -5,7 +5,7 @@ import {
   loopbackTwinExitReason,
   type LoopbackTwinExitReason,
 } from '@nodal-agents/shared/loopback-twin';
-import { createWriteStream, openSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import { createWriteStream, writeFileSync, readFileSync, existsSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'node:url';
 import { processNotGone } from '@nodal-agents/shared/process-state';
@@ -13,6 +13,7 @@ import { PID_DIR, LOG_DIR, CONFIG_DIR } from './config.ts';
 import { rotateLogIfNeeded } from './log-rotation.ts';
 import { installProof } from './install-proof.ts';
 import { childProcessEnv, type ChildEnv } from './env.ts';
+import { startOutliving } from './outliving.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
 import {
   confirmRecordedPid,
@@ -884,48 +885,17 @@ function resolveAppDir(appName: string): string {
  * pipes, forwarded into ~/.nodalai/logs/<svc>.log by the CLI itself. The CLI
  * stays in the foreground and tears the children down on Ctrl+C.
  *
- * DETACHED (`up --detach`): the child must OUTLIVE the CLI, which changes both
- * halves. Piping is no longer usable — the read end of a pipe belongs to the
- * CLI, and once it exits the child's first write past the buffer takes EPIPE
- * and the service dies minutes later for no visible reason. So the log file is
- * opened here and handed to the child as its own fd. And `detached:true` +
- * `unref()` gives the child its own process group (its own console on Windows,
- * hidden), so closing the terminal no longer reaches it.
+ * DETACHED (`up --detach`): the child must OUTLIVE the CLI. It is started by
+ * `startOutliving` (outliving.ts), which writes the log through a descriptor
+ * the child owns and gives it no console window on Windows.
  */
 export interface SpawnServiceOptions {
   /** Survive the CLI process — see the interface doc for what that changes. */
   detach?: boolean;
 }
 
-/**
- * stdio + process-group wiring for one service, per the mode above.
- *
- * Detached opens the log file HERE and hands the raw descriptor to the child,
- * so the write path involves nobody else once the CLI is gone. Two tempting
- * alternatives both fail, and the second failed under test before this landed:
- *
- *   - `stdout: 'pipe'` + `child.stdout.pipe(file)` — the read end belongs to
- *     the CLI; when it exits the child takes EPIPE on its next flush and dies.
- *   - execa's `stdout: {file, append}` — reads like exactly what we want, but
- *     it is mediated by a stream in the PARENT. `up --detach` then never
- *     returned to the prompt at all: the launcher stayed alive holding that
- *     stream open for as long as the service ran.
- *
- * 'a' matters too — `logs` and every previous run share this file, so a
- * truncating open would erase the history at each start.
- *
- * The cast is on `stdio` alone: execa's types only admit the string forms, but
- * the value is forwarded verbatim to child_process.spawn, which has taken raw
- * descriptors since forever.
- */
-export function spawnWiring(logFile: string, detach: boolean): Partial<Options> {
-  if (!detach) return { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', detached: false };
-  const fd = openSync(logFile, 'a');
-  return {
-    stdio: ['ignore', fd, fd] as unknown as Options['stdio'],
-    detached: true,
-  };
-}
+/** The stdio of an attached service: pipes, forwarded to its log by the CLI. */
+const ATTACHED_STDIO: Partial<Options> = { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' };
 
 /**
  * Spawn the runner as a child process.
@@ -963,29 +933,27 @@ export function spawnRunner(env: ChildEnv, opts: SpawnServiceOptions = {}): Resu
       `env keys: ${Object.keys(env).join(',')}\n\n`,
   );
 
-  const wiring = spawnWiring(logFile, opts.detach === true);
+  // The child's WHOLE environment, removals applied (#454): with execa's
+  // default `extendEnv`, the launcher's variables would be merged back
+  // underneath and a removed key would reappear.
+  const childEnv = childProcessEnv(process.env, env);
+  if (opts.detach) {
+    outStream.end();
+    return startOutliving({ file: bin, args, cwd, env: childEnv, logFile });
+  }
   const child = execa(bin, args, {
     cwd,
-    // The child's WHOLE environment, removals applied (#454): with execa's
-    // default `extendEnv`, the launcher's variables would be merged back
-    // underneath and a removed key would reappear.
-    env: childProcessEnv(process.env, env),
+    env: childEnv,
     extendEnv: false,
-    ...wiring,
+    ...ATTACHED_STDIO,
     windowsHide: true,
     reject: false,
     // Only need a shell wrapper to invoke the .CMD tsx launcher on Windows.
     // process.execPath is the literal node binary, no shell needed.
     shell: !BUNDLED_ROOT && process.platform === 'win32',
   });
-
-  if (opts.detach) {
-    child.unref();
-  } else {
-    child.stdout?.pipe(outStream);
-    child.stderr?.pipe(outStream);
-  }
-
+  child.stdout?.pipe(outStream);
+  child.stderr?.pipe(outStream);
   return child;
 }
 
@@ -1058,27 +1026,23 @@ export function spawnWeb(env: ChildEnv, opts: SpawnWebOptions = {}): ResultPromi
       `env keys: ${Object.keys(env).join(',')}\n\n`,
   );
 
-  const wiring = spawnWiring(logFile, opts.detach === true);
+  // The child's WHOLE environment, removals applied (#454), as for the runner.
+  const childEnv = childProcessEnv(process.env, env);
+  if (opts.detach) {
+    outStream.end();
+    return startOutliving({ file: bin, args, cwd, env: childEnv, logFile });
+  }
   const child = execa(bin, args, {
     cwd,
-    // The child's WHOLE environment, removals applied (#454): with execa's
-    // default `extendEnv`, the launcher's variables would be merged back
-    // underneath and a removed key would reappear.
-    env: childProcessEnv(process.env, env),
+    env: childEnv,
     extendEnv: false,
-    ...wiring,
+    ...ATTACHED_STDIO,
     windowsHide: true,
     reject: false,
     shell: !BUNDLED_ROOT && process.platform === 'win32',
   });
-
-  if (opts.detach) {
-    child.unref();
-  } else {
-    child.stdout?.pipe(outStream);
-    child.stderr?.pipe(outStream);
-  }
-
+  child.stdout?.pipe(outStream);
+  child.stderr?.pipe(outStream);
   return child;
 }
 
@@ -1134,6 +1098,102 @@ export function exitedDuringStart(
       starting = false;
     },
   };
+}
+
+/** How long `up --detach` looks for the services cmd.exe started, all readings included. */
+export const OUTLIVING_PID_BUDGET_MS = 30_000;
+
+/** One service started by `startOutliving`, as `up` holds it. */
+export interface OutlivingLaunch {
+  service: 'runner' | 'web';
+  child: { readonly pid?: number | undefined; readonly exitCode: number | null };
+}
+
+export interface OutlivingPidDeps {
+  platform: NodeJS.Platform;
+  /** One reading of the whole process table, bounded by `timeoutMs`. */
+  read: (timeoutMs: number) => Promise<Map<number, ProcessRecord>>;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+const CONSOLE_HOST_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
+
+/**
+ * The pid of each service `startOutliving` started, the one `up` records and
+ * `down` stops.
+ *
+ * Off Windows it is the pid of the process started. On Windows that process is
+ * cmd.exe, which ends with the launcher: the service is cmd's one child that is
+ * not its console host. Each reading of the process table looks for ALL the
+ * services at once, and readings are repeated, a short pause apart, until each
+ * has been found or `budgetMs` is spent (cmd may not have started its child
+ * yet at the first one).
+ *
+ * Throws, and never returns cmd's own pid in place of a service's: a
+ * `ServiceExitedError` when cmd has ended (the service ended with it), and
+ * `OUTLIVING_SERVICE_NOT_FOUND` when the budget is spent or cmd has more than
+ * one such child. The caller stops what it started.
+ */
+export async function outlivingServicePids(
+  launches: readonly OutlivingLaunch[],
+  deps: OutlivingPidDeps = {
+    platform: process.platform,
+    read: (timeoutMs) => processSnapshotWin(timeoutMs),
+    now: Date.now,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  },
+  budgetMs: number = OUTLIVING_PID_BUDGET_MS,
+): Promise<Map<'runner' | 'web', number>> {
+  const found = new Map<'runner' | 'web', number>();
+  for (const { service, child } of launches) {
+    if (child.pid === undefined) {
+      throw new Error(`OUTLIVING_SERVICE_NOT_FOUND: the ${service} was not started (no pid).`);
+    }
+    if (deps.platform !== 'win32') found.set(service, child.pid);
+  }
+  if (deps.platform !== 'win32') return found;
+
+  const deadline = deps.now() + budgetMs;
+  let last = 'no reading was made';
+  for (;;) {
+    for (const { service, child } of launches) {
+      if (child.exitCode !== null) throw new ServiceExitedError(service, child.exitCode);
+    }
+    const remaining = deadline - deps.now();
+    if (remaining <= 0) break;
+    const table = await deps.read(remaining);
+    const missing: string[] = [];
+    for (const { service, child } of launches) {
+      if (found.has(service)) continue;
+      const children = [...table.values()].filter(
+        (r) =>
+          r.ppid === child.pid &&
+          r.pid !== child.pid &&
+          !CONSOLE_HOST_NAMES.has((r.name ?? '').toLowerCase()),
+      );
+      if (children.length > 1) {
+        throw new Error(
+          `OUTLIVING_SERVICE_NOT_FOUND: cmd.exe (pid ${child.pid}) that started the ${service} has ` +
+            `${children.length} children (${children.map((c) => `${c.name ?? '?'} ${c.pid}`).join(', ')}); ` +
+            'none is recorded in its place.',
+        );
+      }
+      if (children.length === 1) found.set(service, children[0]!.pid);
+      else missing.push(`${service} (cmd.exe pid ${child.pid})`);
+    }
+    if (missing.length === 0) return found;
+    last =
+      table.size === 0
+        ? `the process table could not be read (${lastSnapshotFailure ?? 'no reason given'})`
+        : `not yet started by: ${missing.join(', ')}`;
+    if (deadline - deps.now() <= 0) break;
+    await deps.sleep(Math.min(250, Math.max(0, deadline - deps.now())));
+  }
+  throw new Error(
+    `OUTLIVING_SERVICE_NOT_FOUND: the services were not found under the cmd.exe that started ` +
+      `them within ${budgetMs} ms; last reading: ${last}.`,
+  );
 }
 
 /**

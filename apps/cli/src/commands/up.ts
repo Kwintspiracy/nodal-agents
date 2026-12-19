@@ -67,6 +67,7 @@ import { logLauncherEvent, LAUNCHER_LOG } from '../lib/launcher-log.ts';
 import {
   spawnRunner,
   spawnWeb,
+  outlivingServicePids,
   clearPids,
   readPids,
   recordServiceTree,
@@ -1055,8 +1056,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const runnerSpinner = ora('Starting runner…').start();
   const runnerProcess = spawnRunner(runnerEnv, { detach: opts.detach });
   running.runner = runnerProcess;
-  const runnerPid = runnerProcess.pid ?? 0;
-  runnerSpinner.succeed(chalk.green(`Runner started (pid ${runnerPid})`));
+  runnerSpinner.succeed(chalk.green('Runner started'));
 
   // ── 6. Spawn web ──────────────────────────────────────────────────────────
 
@@ -1065,8 +1065,31 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const webSpinner = ora(webSpinnerLabel).start();
   const webProcess = spawnWeb(webEnv, { dev: opts.dev, detach: opts.detach });
   running.web = webProcess;
-  const webPid = webProcess.pid ?? 0;
-  webSpinner.succeed(chalk.green(`Web started (pid ${webPid})`));
+  webSpinner.succeed(chalk.green('Web started'));
+
+  // The pids recorded for `down`: the services themselves. Detached on
+  // Windows, the processes spawned are the cmd.exe that start them
+  // (`startOutliving`), read in the process table, both in each reading.
+  let runnerPid: number;
+  let webPid: number;
+  if (opts.detach) {
+    try {
+      const pids = await outlivingServicePids([
+        { service: 'runner', child: runnerProcess },
+        { service: 'web', child: webProcess },
+      ]);
+      runnerPid = pids.get('runner') ?? 0;
+      webPid = pids.get('web') ?? 0;
+    } catch (err) {
+      console.error(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
+      await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
+      return stopDatabaseAndThrow(err);
+    }
+  } else {
+    runnerPid = runnerProcess.pid ?? 0;
+    webPid = webProcess.pid ?? 0;
+  }
+  console.log(chalk.gray(`  runner pid ${runnerPid}, web pid ${webPid}`));
 
   // Said once per pid, however many times the record is refreshed. Off Windows
   // there is no process table, so there is nothing to identify with and nothing
@@ -1332,7 +1355,8 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // the launcher can still tell them anything (issue #111, point 3).
     console.log(chalk.gray(`  ${LAUNCHER_LOG}   what the launcher saw`));
     console.log('');
-    // The runner and the web were spawned detached and unref'd; Postgres was
+    // The runner and the web were started by `startOutliving` and unref'd (on
+    // Windows the cmd.exe that started them ends with this process); Postgres was
     // started by pg_ctl and is no child of this launcher. `nodal-agents down`
     // stops it by its data directory (#835). Nothing else holds the loop except
     // the fire-and-forget version check above, whose 3s timer would otherwise
