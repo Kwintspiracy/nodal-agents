@@ -326,7 +326,8 @@ jobs:
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
           # The Linux runner starts a real embedded cluster: here a failed
           # start is an error, never a skip (apps/cli/src/tests/cluster-probe.ts).
-          # CI Windows does not set it (#1260).
+          # CI Windows sets it too since #1263 (pg_ctl starts the database
+          # there, under the runner's administrator account).
           NODAL_REAL_POSTGRES: '1'
         run: ${{ matrix.run }}
 
