@@ -17,6 +17,7 @@ import {
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
+  PROCESSES_FILE,
 } from '../lib/config.ts';
 import {
   startEmbeddedPostgres,
@@ -908,6 +909,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
         stopDatabase: () => pg.stop(),
         clearRecord: clearPids,
         logEvent: (detail) => logLauncherEvent('record-not-cleared', detail),
+        recordPath: PROCESSES_FILE,
       }),
     );
   };

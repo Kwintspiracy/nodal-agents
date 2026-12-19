@@ -36,7 +36,8 @@
 // pas retirée puis remise, puis chaque fichier secret rendu à ce qu'il hérite ;
 // POSIX : un chmod par chemin). Ce qui a changé est rendu, avec ce qu'il y
 // avait ; un refus venu après le début de l'écriture dit ce qui était en train
-// de changer.
+// de changer, et un refus venu après une écriture réussie dit ce qui a changé
+// (`withChanges`) : tout droit changé est dit, sur tout chemin.
 //
 // LES OUTILS, sous Windows : le compte par whoami.exe, les listes par Get-Acl
 // (Windows PowerShell 5.1), l'écriture par icacls.exe, tous par leur chemin
@@ -54,9 +55,10 @@
 // runner, le tableau de bord).
 //
 // Une borne par phase (`SYSTEM_TOOL_TIMEOUT_MS`), la lecture, puis l'écriture
-// avec sa relecture ; la dépasser est une erreur à part
+// avec sa relecture, puis (Windows, seulement s'il y en a un à juger) la passe
+// sur les dossiers de travail laissés ; la dépasser est une erreur à part
 // (`PRIVATE_FOLDER_TOOL_TIMEOUT`), jamais une absence de réponse prise pour un
-// oui. Une ouverture entière dure donc au plus deux bornes. Un outil qui échoue
+// oui. Une ouverture entière dure donc au plus trois bornes. Un outil qui échoue
 // est une autre erreur (`PRIVATE_FOLDER_TOOL_FAILED`) : Nodal n'a pas pu lire
 // ou poser les droits, ce qui ne dit rien du dossier.
 
@@ -132,7 +134,7 @@ export class PrivateFolderError extends Error {
       code === 'PRIVATE_FOLDER_NOT_PRIVATE'
         ? `The folder ${folder} is not private to the account running Nodal: ${reason}.`
         : code === 'PRIVATE_FOLDER_WORK_FOLDER_REFUSED'
-          ? `Nodal did not set the permissions of the folder ${folder}: ${reason}.`
+          ? `The folder ${folder} holds a working folder Nodal cannot use: ${reason}.`
           : phase === 'setting'
             ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
             : `Could not check that the folder ${folder} is private to the account running Nodal: ${reason}.`,
@@ -163,9 +165,7 @@ export interface PrivacyChange {
 
 /** The change in one line, for a log or a terminal. */
 export function describePrivacyChange(change: PrivacyChange): string {
-  if (change.after === 'removed') {
-    return `Nodal removed ${change.path}, ${change.before} while setting the folder's permissions.`;
-  }
+  if (change.after === 'removed') return `Nodal removed ${change.path}: ${change.before}.`;
   return (
     `Nodal made ${change.path} private to the account running it. ` +
     `Its permissions were: ${change.before}. They are now: ${change.after}.`
@@ -604,8 +604,9 @@ export const WORK_FOLDER_PREFIX = '.nodal-acl-';
  * in it, it is checked to be a real folder, owned by the account, private and
  * empty (`workFolderFault`). Then the list file is created exclusively in it.
  * It is removed on every path; a removal that fails after a successful write
- * is a refusal, said with its path, and one left by a start cut short is said
- * and removed by the next (`clearLeftoverWorkFolders`).
+ * is a refusal, said with its path, and one left by a start cut short is
+ * judged by a later one, once no start in progress can still be using it
+ * (`clearLeftoverWorkFolders`).
  */
 function setFolderList(dir: string, me: string, deadline: number): void {
   const icacls = systemToolPath('icacls.exe');
@@ -659,7 +660,7 @@ function setFolderList(dir: string, me: string, deadline: number): void {
       'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
       dir,
       `the working folder ${work}, which Nodal created in it to set its permissions, ${changed}: ` +
-        'another account can write in this folder and changed it before Nodal made it private. ' +
+        'something other than this start changed it while Nodal was setting the permissions. ' +
         'Nothing was written in it; ' +
         (removal === null
           ? 'it was removed'
@@ -682,7 +683,8 @@ function setFolderList(dir: string, me: string, deadline: number): void {
  * What is wrong with a working folder, or null: it must be a real folder (not
  * a link, not a junction), owned by the account, private, and, before
  * anything is written in it, empty. One function for the working folder of
- * this start and for one an earlier start left.
+ * this start and for one an earlier start left. A reading that fails or runs
+ * past its bound is thrown with the working folder named.
  */
 function workFolderFault(
   work: string,
@@ -693,7 +695,19 @@ function workFolderFault(
   if (st === undefined) return 'is no longer there';
   if (st.isSymbolicLink() || !st.isDirectory())
     return 'is not a real folder (a link or a junction)';
-  const fault = faultOf(work, read(work, [], deadline));
+  let reading: Reading;
+  try {
+    reading = read(work, [], deadline);
+  } catch (err) {
+    if (!(err instanceof PrivateFolderError)) throw err;
+    throw new PrivateFolderError(
+      err.code,
+      work,
+      `reading the working folder ${work}: ${err.reason}`,
+      err.phase,
+    );
+  }
+  const fault = faultOf(work, reading);
   if (fault !== null) return `is not private to the account running Nodal (${fault})`;
   if (empty) {
     const inside = readdirSync(work);
@@ -703,33 +717,85 @@ function workFolderFault(
 }
 
 /**
- * The working folders an earlier start left in `dir` (cut short between their
- * creation and their removal): each one that is a real folder, the account's
- * and private is removed, and said; any other refuses the opening, named, and
- * nothing is changed in it. No start goes past one in silence.
+ * The working folders a start that did not finish left in `dir`.
+ *
+ * Only on Windows, the one system where Nodal creates them (`setFolderList`):
+ * elsewhere a folder of that name is not Nodal's, and nothing is said of it.
+ *
+ * Only those no start in progress can still be using: every use of a working
+ * folder, from its creation to its removal, is inside the bound of one write
+ * (`SYSTEM_TOOL_TIMEOUT_MS`), and the folder's modification time is the last
+ * entry added to it or removed from it. One younger than that bound may belong
+ * to a start running now (two starts can open the folder at once: the check
+ * comes before the start lock), and may not even be private yet: it is left
+ * as it is, not judged, and the next start past that bound judges it.
+ *
+ * Each one judged that is a real folder, the account's and private is removed
+ * and said; any other refuses the opening, named, and nothing is changed in
+ * it. The whole pass has one bound of its own (`SYSTEM_TOOL_TIMEOUT_MS`).
  */
 function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
-  const left = readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX));
+  if (!HOST_IS_WINDOWS) return [];
+  const deadline = boundFromNow();
   const removed: PrivacyChange[] = [];
-  for (const name of left) {
+  const failed = (doing: string, err: unknown): PrivateFolderError =>
+    new PrivateFolderError('PRIVATE_FOLDER_TOOL_FAILED', dir, `${doing}: ${toolOutput(err)}`);
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX));
+  } catch (err) {
+    throw failed('listing it for the working folders a start that did not finish left', err);
+  }
+  for (const name of names) {
     const work = join(dir, name);
-    const fault = workFolderFault(work, boundFromNow(), { empty: false });
+    let fault: string | null;
+    try {
+      const st = lstatSync(work, { throwIfNoEntry: false });
+      if (st === undefined || Date.now() - st.mtimeMs < toolTimeoutMs) continue;
+      fault = workFolderFault(work, deadline, { empty: false });
+    } catch (err) {
+      if (err instanceof PrivateFolderError) {
+        throw new PrivateFolderError(err.code, dir, err.reason, err.phase);
+      }
+      throw failed(`reading ${work}`, err);
+    }
     if (fault !== null) {
       throw new PrivateFolderError(
         'PRIVATE_FOLDER_WORK_FOLDER_REFUSED',
         dir,
-        `${work}, a working folder an earlier start of Nodal left in it, ${fault}. ` +
-          'Nothing was changed in it: remove it, then start again',
+        `${work}, named as Nodal names its working folders and older than any start in ` +
+          `progress could still be using, ${fault}. Nothing was changed in it: remove it, ` +
+          'then start again',
       );
     }
-    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    removed.push({
-      path: work,
-      before: 'a working folder an earlier start left',
-      after: 'removed',
-    });
+    try {
+      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (err) {
+      throw failed(`removing ${work}, a working folder a start that did not finish left`, err);
+    }
+    removed.push({ path: work, before: LEFTOVER, after: 'removed' });
   }
   return removed;
+}
+
+/** What a removed working folder was, as `describePrivacyChange` says it. */
+const LEFTOVER =
+  'a working folder a start of Nodal that did not finish left there (owned by this account, ' +
+  'private, and older than any start in progress could still be using)';
+
+/**
+ * A refusal that comes after Nodal changed permissions carries what it
+ * changed: every change is said, on every path, a refusal included.
+ */
+function withChanges(err: unknown, changes: readonly PrivacyChange[]): unknown {
+  if (!(err instanceof PrivateFolderError) || changes.length === 0) return err;
+  const said = changes.map((c) => describePrivacyChange(c).replace(/\.$/, '')).join('. ');
+  return new PrivateFolderError(
+    err.code,
+    err.folder,
+    `${err.reason}. Before that: ${said}`,
+    err.phase,
+  );
 }
 
 /**
@@ -871,7 +937,12 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     const now = path === key ? after.folder : after.files.get(path);
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
-  const removed = clearLeftoverWorkFolders(key);
+  let removed: PrivacyChange[];
+  try {
+    removed = clearLeftoverWorkFolders(key);
+  } catch (err) {
+    throw withChanges(err, changes);
+  }
   rememberPrivate(key, named);
   return [...changes, ...removed];
 }
