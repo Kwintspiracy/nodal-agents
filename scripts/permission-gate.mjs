@@ -20,12 +20,18 @@
 //
 // Usage (from the checkout's root):
 //   node scripts/permission-gate.mjs run <reports dir> [vitest arguments...]
-//     runs vitest on each package's files, one JSON report per package; its
-//     exit code says only whether vitest could be started: the reports are
-//     the verdict;
+//     runs vitest on each package's files, one JSON report per package, each
+//     run through scripts/run-recording-exit.mjs, which writes how it ended
+//     next to its report (`<package>.exit`); its own exit code says only
+//     whether vitest could be started: the reports and the exits are the
+//     verdict. A run started under another account gives no exit code
+//     (Start-Process -Credential, measured on CI Windows, run 50441519109),
+//     so the exit is read from the file wherever the gate runs;
 //   node scripts/permission-gate.mjs check <reports dir>
-//     judges each report with scripts/expect-tests-ran.mjs: red when a report
-//     is missing, when a named file passed no test, or when a test failed.
+//     judges each report with scripts/expect-tests-ran.mjs --exit-code-file:
+//     red when a report is missing, when a named file passed no test, when a
+//     test failed, or when the run did not exit 0 (an error raised outside
+//     every test leaves a report where every case passed).
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -88,6 +94,11 @@ export function reportOf(reports, dir) {
   return join(reports, `${dir.replace(/[\\/]/g, '-')}.json`);
 }
 
+/** Where the run of a package writes how it ended, in `reports` (run-recording-exit.mjs). */
+export function exitOf(reports, dir) {
+  return join(reports, `${dir.replace(/[\\/]/g, '-')}.exit`);
+}
+
 function vitestOf(dir) {
   const own = join(ROOT, dir, 'node_modules', 'vitest', 'vitest.mjs');
   return existsSync(own) ? own : join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
@@ -101,6 +112,9 @@ function run(reports, extra) {
     const r = spawnSync(
       process.execPath,
       [
+        join(ROOT, 'scripts', 'run-recording-exit.mjs'),
+        exitOf(reports, dir),
+        process.execPath,
         vitestOf(dir),
         'run',
         ...files,
@@ -124,7 +138,13 @@ function check(reports) {
   for (const { dir, files } of PERMISSION_GATE) {
     const r = spawnSync(
       process.execPath,
-      [join(ROOT, 'scripts', 'expect-tests-ran.mjs'), reportOf(reports, dir), ...files],
+      [
+        join(ROOT, 'scripts', 'expect-tests-ran.mjs'),
+        '--exit-code-file',
+        exitOf(reports, dir),
+        reportOf(reports, dir),
+        ...files,
+      ],
       { stdio: 'inherit', windowsHide: true },
     );
     if (r.status !== 0) {
