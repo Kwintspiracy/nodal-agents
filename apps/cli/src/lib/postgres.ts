@@ -26,6 +26,8 @@ import {
   clusterBinaries,
   initCluster,
   launchEnv,
+  refuseBinaryFolder,
+  refuseRoot,
   runPgCtlStop,
   runsAsRoot,
   startCluster,
@@ -1192,11 +1194,13 @@ export async function startEmbeddedPostgres(
   // without writing into the user's own `~/.nodalai/logs/`.
   logDirectory: string = postgresLogDirFor(dataDir),
 ): Promise<PostgresHandle> {
+  refuseRoot();
   const bins = await clusterBinaries();
   const env = launchEnv(dataDir);
   // A cluster already exists when the data directory has its PG_VERSION: this
   // version creates the data directory whole, by rename (createCluster).
   const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
+  await refuseBinaryFolder(bins.bin, env, alreadyInitialised ? 'start' : 'create');
 
   let started = false;
   try {

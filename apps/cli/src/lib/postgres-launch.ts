@@ -1,5 +1,6 @@
 // postgres-launch.ts — the ONE way Nodal launches Postgres's own programs:
-// `initdb`, `pg_ctl start` and `pg_ctl stop` (#1263).
+// `initdb`, `pg_ctl start`, `pg_ctl stop`, and, on Windows, the question put
+// to the system shell before either of the first two (#1263).
 //
 // The embedded-postgres package used to start the cluster itself: it spawned
 // `postgres -D …` as a CHILD of the launcher, with no `windowsHide`, and its
@@ -47,7 +48,28 @@
 // `pgwin32_popen`, port.h l.361-368, which wraps the command in one more pair
 // of quotes, system.c l.86-108, and hands it to the CRT's `_popen`, which runs
 // `<COMSPEC> /c <command>`, COMSPEC read from the environment, `cmd.exe` when
-// unset: UCRT popen.cpp l.156-166, 268-298).
+// unset: UCRT popen.cpp l.156-166, 268-298). Hence the question below.
+//
+// ## The folder of the binaries, refused before any launch
+//
+// The rule: before launching a Postgres program that hands the folder of its
+// binaries to the system shell, Nodal refuses a folder that shell would
+// rewrite, naming it. Two systems, two ways to KNOW:
+//   · Windows: whether `cmd` rewrites a name depends on the environment and on
+//     the machine's settings (a defined `%NAME%`, `%CD%`, `!NAME!` when delayed
+//     expansion is on in the registry). It cannot be known without asking, so
+//     the shell is ASKED, with the same program, the same option and the same
+//     environment as the launch (`askTheShell`), at the creation AND at every
+//     start. Measured over 84 folders x settings (run 50409792417): rewritten
+//     and failing 28/28, unchanged and working 50, unchanged and failing 6 (all
+//     outside the ANSI code page, #1231), rewritten and working 0.
+//   · POSIX: the rule is fixed and reads without running anything. initdb
+//     finds the server with `popen("\"<path>\" -V")` (exec.c l.330, 360), i.e.
+//     `/bin/sh -c`, and with `"<path>" --boot …` (initdb.c l.1612, 3113). Inside
+//     double quotes the shell gives a meaning to `$`, the backquote, and the
+//     backslash before `$`, backquote, `"`, backslash or a newline; a `"` ends
+//     the quotes (POSIX.1-2024, XCU 2.2.3 "Double-Quotes"). Only at the
+//     creation: at a start, a3 hands nothing of the folder to a shell.
 
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import {
@@ -73,6 +95,14 @@ export const READ_BOUND_BYTES = 16 * 1024;
  * and the collector's file, run 50399271054) is about 1.2 KB.
  */
 export const START_FAILURE_TEXT_MAX_BYTES = 4096;
+
+/**
+ * How long the system shell has to answer the question about the folder.
+ * Not measured as a limit: it answered in 57 to 78 ms on every case of run
+ * 50409792417. A shell that does not answer in 15 s is said, and stops the
+ * start.
+ */
+export const SHELL_QUESTION_TIMEOUT_MS = 15_000;
 
 /**
  * pg_ctl's own wait for the server to be ready (`-t`). The budget the old
@@ -277,13 +307,138 @@ export async function launch(spec: LaunchSpec, spawner: Spawner = spawn): Promis
   });
 }
 
-// ── Root ─────────────────────────────────────────────────────────────────────
+// ── The folder of the binaries ───────────────────────────────────────────────
 
 /** True when this process runs as root (POSIX). Postgres refuses to. */
 export function runsAsRoot(): boolean {
   return (
     process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0
   );
+}
+
+/**
+ * Refuse root before anything is created (#1277). Postgres's programs refuse
+ * root themselves; the package used to create a system account for the server
+ * instead (`createPostgresUser`), which Nodal no longer does.
+ */
+export function refuseRoot(isRoot: () => boolean = runsAsRoot): void {
+  if (!isRoot()) return;
+  throw new Error(
+    'EMBEDDED_POSTGRES_ROOT_REFUSED: nodal-agents was started as root, and its database cannot ' +
+      'run as root: Postgres refuses to. Nothing was created. Run nodal-agents from an ordinary ' +
+      'account.',
+  );
+}
+
+/**
+ * Does a POSIX shell rewrite this name inside double quotes? `$`, the
+ * backquote and `"` always; a backslash when it stands before a backslash or a
+ * newline (before `$`, backquote or `"` the name is caught by those). POSIX.1-2024,
+ * XCU 2.2.3 "Double-Quotes". `a\b` is a name it leaves alone, and that folder
+ * creates and starts a database (run 50409792417).
+ */
+export function rewrittenInsideDoubleQuotes(name: string): boolean {
+  return /[$`"]/.test(name) || /\\[\\\n]/.test(name);
+}
+
+/** The value of COMSPEC in an environment, whatever its case, or `cmd.exe`. */
+function comspecOf(env: NodeJS.ProcessEnv): string {
+  return Object.entries(env).find(([k]) => k.toUpperCase() === 'COMSPEC')?.[1] ?? 'cmd.exe';
+}
+
+/** The folder of the binaries as the postmaster spells it: forward slashes. */
+export function canonicalBinPath(bin: string): string {
+  return `${bin.replace(/\\/g, '/').replace(/\/+$/, '')}/postgres.exe`;
+}
+
+/**
+ * The line put to the shell: the one `pgwin32_popen` builds around the
+ * postmaster's `"<path>" -V` (an outer pair of quotes around the command), the
+ * program being this very node, which prints the argument it receives.
+ */
+export function shellQuestionLine(nodePath: string, bin: string): string {
+  return `""${nodePath}" -p process.argv[1] "${canonicalBinPath(bin)}""`;
+}
+
+export interface ShellQuestionDeps {
+  spawner?: Spawner;
+  nodePath?: string;
+}
+
+/**
+ * Ask the system shell how it reads the folder of the binaries, the way
+ * Postgres hands it over: `<COMSPEC> /c <line>`, the same program and the
+ * single option of the CRT's `_popen`, with `env` exactly. Throws when the
+ * shell rewrites the folder, and when it cannot be asked (no fallback).
+ */
+export async function refuseFolderTheShellRewrites(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
+  const comspec = comspecOf(env);
+  const nodePath = deps.nodePath ?? process.execPath;
+  const asked = canonicalBinPath(bin);
+  const r = await launch(
+    {
+      file: comspec,
+      args: ['/c', shellQuestionLine(nodePath, bin)],
+      cwd: bin,
+      env,
+      output: { kind: 'pipes' },
+      boundMs: SHELL_QUESTION_TIMEOUT_MS,
+      verbatimArguments: true,
+    },
+    deps.spawner,
+  );
+  const cannotAsk = (why: string): Error =>
+    new Error(
+      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${comspec}) how it reads ` +
+        `the folder ${bin}: ${why}`,
+    );
+  if (r.startError !== null) throw cannotAsk(`it could not be started (${r.startError.message})`);
+  if (r.boundReached) {
+    throw cannotAsk(`no answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s`);
+  }
+  if (r.exitCode !== 0) {
+    throw cannotAsk(
+      `the program it was given to run, ${nodePath}, could not be reached through it ` +
+        `(exit ${String(r.exitCode)}): ${r.text.trim()}`,
+    );
+  }
+  const returned = r.stdout.replace(/\r?\n$/, '');
+  if (returned !== asked) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+        "would rewrite that folder's name; Postgres hands it to that shell at every start. " +
+        'Install nodal-agents in a folder whose name the shell leaves as it is.',
+    );
+  }
+}
+
+/**
+ * The refusal of the folder of the binaries, at the creation and at a start.
+ * Windows asks the shell at both; POSIX applies the double-quotes rule at the
+ * creation only (see the header).
+ */
+export async function refuseBinaryFolder(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  moment: 'create' | 'start',
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
+  if (process.platform === 'win32') {
+    await refuseFolderTheShellRewrites(bin, env, deps);
+    return;
+  }
+  if (moment === 'create' && rewrittenInsideDoubleQuotes(bin)) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}; the folder's name is ` +
+        'never handed to a shell: a name the shell would rewrite inside double quotes is refused ' +
+        'when the database is created. Nothing was created. Install nodal-agents in a folder ' +
+        'whose name the shell leaves as it is.',
+    );
+  }
 }
 
 // ── initdb ───────────────────────────────────────────────────────────────────

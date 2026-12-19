@@ -1,0 +1,162 @@
+// root-refusal-linux.test.ts — the database never runs as root, and nothing
+// Nodal does as root signals another account's database (#1277).
+//
+// Postgres refuses root: initdb, pg_ctl and the server each stop on it. The
+// embedded-postgres package used to work around that by creating a system
+// account for the server; Nodal no longer does (#1263). So:
+//   · `up` run as root is refused before any database is created, with the
+//     cause and what to do, in Nodal's words, not initdb's;
+//   · `down` run as root on a stack an ordinary account started signals
+//     nothing (`PG_CTL_SKIPPED_ROOT`), says so, exits non-zero, and the
+//     database is still running.
+//
+// REAL, as root, in a container (`node:24-bookworm`, uid 0): the real CLI,
+// the real Postgres, an ordinary account created for the second case. It runs
+// only where the job declares it (`NODAL_ROOT_PROBE=1`, the `root-refusal` job
+// of `ci.yml`).
+
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execa } from 'execa';
+import { afterAll, describe, expect, it } from 'vitest';
+import { findFreePort } from '../lib/ports.ts';
+import { isPidRunning, livePostmasterPid } from '../lib/postgres.ts';
+
+const PROBE = process.env['NODAL_ROOT_PROBE'] === '1';
+const AS_ROOT =
+  process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0;
+const cliDir = fileURLToPath(new URL('../..', import.meta.url));
+const fixture = fileURLToPath(new URL('./fixtures/detached-launcher.fixture.ts', import.meta.url));
+const USER = 'nodalprobe';
+
+const homes: string[] = [];
+afterAll(async () => {
+  for (const home of homes) {
+    const dataDir = join(home, 'pg-data');
+    if (livePostmasterPid(dataDir) !== null) {
+      // Stopped by the account that started it: root cannot.
+      await execa(
+        'runuser',
+        [
+          '-u',
+          USER,
+          '--',
+          process.execPath,
+          '--import',
+          'tsx',
+          '--input-type=module',
+          '-e',
+          `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); console.log(JSON.stringify(await stopCluster(${JSON.stringify(dataDir)}, 60000)));`,
+        ],
+        { cwd: cliDir, reject: false },
+      );
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 120_000);
+
+/** The CLI, as root, on the install in `home`. */
+async function cli(
+  home: string,
+  ...args: string[]
+): Promise<{ exitCode: number | undefined; stdout: string; stderr: string }> {
+  const r = await execa(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], {
+    cwd: cliDir,
+    env: { NODALAI_HOME: home, NODALAI_NO_BROWSER: '1' },
+    extendEnv: true,
+    reject: false,
+    timeout: 240_000,
+  });
+  const plain = (s: unknown): string => String(s ?? '').replace(/\x1b\[[0-9;]*m/g, '');
+  return { exitCode: r.exitCode, stdout: plain(r.stdout), stderr: plain(r.stderr) };
+}
+
+describe.runIf(PROBE && !AS_ROOT)('root probe declared without root', () => {
+  it('fails: NODAL_ROOT_PROBE runs as root', () => {
+    throw new Error('NODAL_ROOT_PROBE=1, and this process is not root');
+  });
+});
+
+describe.runIf(PROBE && AS_ROOT)(
+  'the database and root (#1277) @cap:installer-et-demarrer/moteur',
+  () => {
+    it("`up` as root is refused before any database is created, in Nodal's words", async () => {
+      const home = mkdtempSync(join(tmpdir(), 'nodal-root-up-'));
+      homes.push(home);
+
+      const r = await cli(home, 'up', '--skip-renderer-install');
+
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr).toContain(
+        'EMBEDDED_POSTGRES_ROOT_REFUSED: nodal-agents was started as root, and its database cannot ' +
+          'run as root: Postgres refuses to. Nothing was created. Run nodal-agents from an ordinary ' +
+          'account.',
+      );
+      expect(`${r.stdout}\n${r.stderr}`).not.toMatch(/initdb|cannot be run as root/);
+      expect(readdirSync(home).filter((e) => e.startsWith('pg-data'))).toEqual([]);
+      expect(existsSync(join(home, 'pg-data'))).toBe(false);
+    }, 300_000);
+
+    it('`down` as root on a stack an ordinary account started: nothing signalled, said, non-zero, the database still running', async () => {
+      execFileSync('useradd', ['--create-home', USER], { stdio: 'ignore' });
+      const home = mkdtempSync(join(tmpdir(), 'nodal-root-down-'));
+      homes.push(home);
+      chmodSync(home, 0o777);
+      execFileSync('chown', [`${USER}:${USER}`, home]);
+      const dataDir = join(home, 'pg-data');
+      const port = await findFreePort('postgres', 26400);
+
+      // The ordinary account starts its database, the way `up` does, and its
+      // launcher leaves it running (`up --detach`).
+      const launcher = spawn(
+        'runuser',
+        [
+          '-u',
+          USER,
+          '--',
+          process.execPath,
+          '--import',
+          'tsx',
+          fixture,
+          dataDir,
+          String(port),
+          'exits',
+        ],
+        {
+          cwd: cliDir,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: { ...process.env, NODALAI_HOME: home },
+        },
+      );
+      let said = '';
+      launcher.stdout.on('data', (b: Buffer) => (said += b.toString()));
+      launcher.stderr.on('data', (b: Buffer) => (said += b.toString()));
+      const exited = new Promise<number | null>((resolve) => launcher.once('exit', resolve));
+      const deadline = Date.now() + 240_000;
+      while (!/READY pid=\d+/.test(said) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const pid = Number(/READY pid=(\d+)/.exec(said)?.[1]);
+      expect(Number.isInteger(pid), said).toBe(true);
+      launcher.stdin.end('GO\n');
+      expect(await exited).toBe(0);
+
+      const r = await cli(home, 'down');
+
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr).toContain('PG_CTL_SKIPPED_ROOT');
+      expect(r.stdout).toContain(
+        `postgres (pid ${pid}) was NOT stopped — pg_ctl refuses to run as root.`,
+      );
+      expect(r.stdout).toContain(
+        `postgres (pid ${pid}): pg_ctl refuses to run as root; not signalled`,
+      );
+      expect(r.stderr).not.toContain('PG_CTL_STOP_FAILED');
+      expect(isPidRunning(pid)).toBe(true);
+      expect(livePostmasterPid(dataDir)).toBe(pid);
+    }, 300_000);
+  },
+);

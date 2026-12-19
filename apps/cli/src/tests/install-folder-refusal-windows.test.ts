@@ -1,0 +1,206 @@
+// install-folder-refusal-windows.test.ts — a database is never created or
+// started from a folder whose name the system shell would rewrite (#1279).
+//
+// On Windows the folder of Postgres's binaries reaches `cmd` at every start,
+// whatever Nodal does: pg_ctl runs the server through `cmd /C`, and the
+// postmaster itself runs `"<its own path>" -V` through `popen`, i.e. `cmd /c`
+// (`postgres-launch.ts`). A name `cmd` rewrites (`%NAME%` when NAME is
+// defined, `%CD%`, `!NAME!` with delayed expansion on) breaks the start in
+// ways Postgres reports far from the cause. Nodal asks the shell, with the
+// launch's own environment, before the creation AND before every start, and
+// refuses such a folder, naming it.
+//
+// REAL: Postgres's binaries are copied into folders with such names, and the
+// real start (`startEmbeddedPostgres`) is run from them, with the real `cmd`
+// and the real `node`. Only where the binaries are is replaced (the module
+// that reads the package's `binary.js`).
+//
+// It changes this account's `cmd` settings (delayed expansion) for one case and
+// puts them back; it runs only where the job declares it
+// (`NODAL_INSTALL_FOLDER_PROBE=1`, the `windows-install-folder-refusals` job of
+// `ci-windows.yml`), never on a developer machine.
+
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+
+const where = vi.hoisted(() => ({ native: null as string | null }));
+
+vi.mock('../lib/embedded-postgres-module.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/embedded-postgres-module.ts')>();
+  return {
+    ...actual,
+    importEmbeddedPostgresBinaries: async () => {
+      if (where.native === null) return actual.importEmbeddedPostgresBinaries();
+      const bin = `${where.native}\\bin`;
+      return {
+        initdb: `${bin}\\initdb.exe`,
+        pg_ctl: `${bin}\\pg_ctl.exe`,
+        postgres: `${bin}\\postgres.exe`,
+      };
+    },
+  };
+});
+
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { execa } from 'execa';
+import { importEmbeddedPostgresBinaries } from '../lib/embedded-postgres-module.ts';
+import { findFreePort } from '../lib/ports.ts';
+import { livePostmasterPid, startEmbeddedPostgres, stopCluster } from '../lib/postgres.ts';
+
+const PROBE = process.env['NODAL_INSTALL_FOLDER_PROBE'] === '1';
+const ON_WINDOWS = process.platform === 'win32';
+const PASSWORD = 'install-folder-refusal-0123456789';
+const VAR = 'NODAL_FOLDER_PROBE_VAR';
+const CMD_KEY = 'HKCU\\Software\\Microsoft\\Command Processor';
+
+const root = PROBE && ON_WINDOWS ? mkdtempSync(join(tmpdir(), 'nodal-folder-')) : '';
+let n = 0;
+
+/** A copy of Postgres's `native` folder under `<root>\<n>\<name>\native`. */
+async function installIn(name: string): Promise<{ native: string; bin: string; home: string }> {
+  where.native = null;
+  const real = (await importEmbeddedPostgresBinaries())?.pg_ctl;
+  if (typeof real !== 'string') throw new Error('the package gave no pg_ctl');
+  const home = join(root, String(n++));
+  const native = join(home, name, 'native');
+  mkdirSync(dirname(native), { recursive: true });
+  cpSync(dirname(dirname(real)), native, { recursive: true });
+  where.native = native;
+  return { native, bin: join(native, 'bin'), home };
+}
+
+const started: string[] = [];
+
+afterEach(async () => {
+  where.native = null;
+  delete process.env[VAR];
+  for (const dataDir of started.splice(0)) {
+    if (livePostmasterPid(dataDir) !== null) await stopCluster(dataDir, 60_000);
+  }
+});
+
+afterAll(() => {
+  if (root !== '') rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+/** What is next to the data directory: nothing a refused creation could have left. */
+const besideData = (home: string): string[] =>
+  existsSync(home) ? readdirSync(home).filter((e) => e.startsWith('pg-data')) : [];
+
+async function startFrom(home: string): Promise<{ dataDir: string; result: Promise<unknown> }> {
+  const dataDir = join(home, 'pg-data');
+  started.push(dataDir);
+  const port = await findFreePort('postgres', 26300);
+  return {
+    dataDir,
+    result: startEmbeddedPostgres(dataDir, port, PASSWORD, join(home, 'logs')),
+  };
+}
+
+const refusal = (bin: string): string =>
+  `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+  "would rewrite that folder's name; Postgres hands it to that shell at every start. " +
+  'Install nodal-agents in a folder whose name the shell leaves as it is.';
+
+describe.runIf(PROBE && !ON_WINDOWS)('install folder probe declared off Windows', () => {
+  it('fails: NODAL_INSTALL_FOLDER_PROBE is a Windows measurement', () => {
+    throw new Error('NODAL_INSTALL_FOLDER_PROBE=1 on a system that is not Windows');
+  });
+});
+
+describe.runIf(PROBE && ON_WINDOWS)(
+  'a folder the system shell would rewrite is refused before anything is created or started (#1279) @cap:installer-et-demarrer/moteur',
+  () => {
+    it('`%NAME%` with NAME defined: refused at the creation, named, nothing created', async () => {
+      const { bin, home } = await installIn(`a%${VAR}%b`);
+      process.env[VAR] = 'x';
+      const { dataDir, result } = await startFrom(home);
+      await expect(result).rejects.toThrow(refusal(bin));
+      expect(existsSync(dataDir)).toBe(false);
+      expect(besideData(home)).toEqual([]);
+    }, 300_000);
+
+    it('`%NAME%` with NAME undefined: created and started; NAME defined later: refused at the next start', async () => {
+      const { bin, home } = await installIn(`a%${VAR}%b`);
+      const first = await startFrom(home);
+      const handle = (await first.result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
+      expect((await handle.stop()).state).toBe('stopped');
+
+      process.env[VAR] = 'x';
+      const again = await startFrom(home);
+      await expect(again.result).rejects.toThrow(refusal(bin));
+      expect(livePostmasterPid(again.dataDir)).toBeNull();
+    }, 300_000);
+
+    it('`%CD%`, which cmd always defines: refused at the creation', async () => {
+      const { bin, home } = await installIn('a%CD%b');
+      const { dataDir, result } = await startFrom(home);
+      await expect(result).rejects.toThrow(refusal(bin));
+      expect(existsSync(dataDir)).toBe(false);
+    }, 300_000);
+
+    it("`!NAME!` with delayed expansion on in this account's cmd settings: refused", async () => {
+      const before = await execa('reg', ['query', CMD_KEY, '/v', 'DelayedExpansion'], {
+        reject: false,
+      });
+      await execa('reg', [
+        'add',
+        CMD_KEY,
+        '/v',
+        'DelayedExpansion',
+        '/t',
+        'REG_DWORD',
+        '/d',
+        '1',
+        '/f',
+      ]);
+      try {
+        const { bin, home } = await installIn(`a!${VAR}!b`);
+        process.env[VAR] = 'x';
+        const { dataDir, result } = await startFrom(home);
+        await expect(result).rejects.toThrow(refusal(bin));
+        expect(existsSync(dataDir)).toBe(false);
+      } finally {
+        const was = /DelayedExpansion\s+REG_DWORD\s+(0x[0-9a-f]+)/i.exec(before.stdout)?.[1];
+        await (was === undefined
+          ? execa('reg', ['delete', CMD_KEY, '/v', 'DelayedExpansion', '/f'], { reject: false })
+          : execa('reg', [
+              'add',
+              CMD_KEY,
+              '/v',
+              'DelayedExpansion',
+              '/t',
+              'REG_DWORD',
+              '/d',
+              String(Number(was)),
+              '/f',
+            ]));
+      }
+    }, 300_000);
+
+    for (const name of ['a b', 'a&b', "a'b", 'a(b)', 'a;b,c', 'a^b']) {
+      it(`a name the shell leaves as it is (${name}): created, started, stopped`, async () => {
+        const { home } = await installIn(name);
+        const { result } = await startFrom(home);
+        const handle = (await result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
+        expect((await handle.stop()).state).toBe('stopped');
+      }, 300_000);
+    }
+
+    it('a shell that cannot be reached stops the start, said: no folder is assumed fine', async () => {
+      const { bin, home } = await installIn('plain');
+      const comspec = process.env['ComSpec'];
+      process.env['ComSpec'] = join(root, 'no-such-shell.exe');
+      try {
+        const { dataDir, result } = await startFrom(home);
+        await expect(result).rejects.toThrow(
+          `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${join(root, 'no-such-shell.exe')}) how it reads the folder ${bin}: it could not be started`,
+        );
+        expect(existsSync(dataDir)).toBe(false);
+      } finally {
+        process.env['ComSpec'] = comspec;
+      }
+    }, 300_000);
+  },
+);

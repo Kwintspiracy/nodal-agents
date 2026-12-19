@@ -24,12 +24,19 @@ import { join } from 'node:path';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import {
   boundFailureText,
+  canonicalBinPath,
   ClusterStartError,
   initCluster,
   launch,
   launchOptions,
   READ_BOUND_BYTES,
+  refuseBinaryFolder,
+  refuseFolderTheShellRewrites,
+  refuseRoot,
+  rewrittenInsideDoubleQuotes,
   runPgCtlStop,
+  SHELL_QUESTION_TIMEOUT_MS,
+  shellQuestionLine,
   START_FAILURE_TEXT_MAX_BYTES,
   START_LOG_NAME,
   startCluster,
@@ -135,13 +142,17 @@ function expectContained(call: Call, system: 'win32' | 'posix'): void {
 }
 
 describe('every launch of a Postgres program @cap:installer-et-demarrer/moteur', () => {
-  it('initdb, pg_ctl start and pg_ctl stop: hidden, not detached, no inherited output, on both systems', async () => {
+  it('initdb, pg_ctl start, pg_ctl stop and the shell question: hidden, not detached, no inherited output, on both systems', async () => {
     for (const system of ['win32', 'linux'] as const) {
       asPlatform(system);
       const logDir = join(root, `logs-${system}`);
       mkdirSync(logDir, { recursive: true });
-      const fake = fakeSpawner(exits(0));
-      const env = { PGDATA: join(root, 'data') };
+      const fake = fakeSpawner((child, call) => {
+        // The shell question answers with the folder as asked.
+        if (call.args[0] === '/c') exits(0, `${canonicalBinPath(bins.bin)}\r\n`)(child, call);
+        else exits(0)(child, call);
+      });
+      const env = { PGDATA: join(root, 'data'), COMSPEC: 'C:\\Windows\\system32\\cmd.exe' };
       await initCluster({
         bins,
         dataDir: join(root, 'staging'),
@@ -159,7 +170,13 @@ describe('every launch of a Postgres program @cap:installer-et-demarrer/moteur',
         spawner: fake.spawner,
       });
       await runPgCtlStop(bins, env, 61, 60_000, fake.spawner);
-      expect(fake.calls).toHaveLength(3);
+      if (system === 'win32') {
+        await refuseFolderTheShellRewrites(bins.bin, env, {
+          spawner: fake.spawner,
+          nodePath: 'node',
+        });
+      }
+      expect(fake.calls).toHaveLength(system === 'win32' ? 4 : 3);
       for (const call of fake.calls) expectContained(call, system === 'win32' ? 'win32' : 'posix');
     }
   });
@@ -417,5 +434,127 @@ describe('pg_ctl stop @cap:installer-et-demarrer/moteur', () => {
     await runPgCtlStop(bins, { PGDATA: '/d' }, 61, 60_000, fake.spawner);
     expect(fake.calls[0]!.args).toEqual(['stop', '-m', 'fast', '-w', '-t', '61']);
     expect((fake.calls[0]!.options.env as NodeJS.ProcessEnv)['PGDATA']).toBe('/d');
+  });
+});
+
+describe('the folder of the binaries, refused before any launch @cap:installer-et-demarrer/moteur', () => {
+  it('POSIX: the names a shell rewrites inside double quotes (XCU 2.2.3), and only those', () => {
+    for (const name of [
+      '/opt/$HOME',
+      '/opt/a`b',
+      '/opt/a"b',
+      '/opt/a\\\\b',
+      '/opt/a\\\nb',
+      '/opt/a\\$b',
+    ]) {
+      expect(rewrittenInsideDoubleQuotes(name)).toBe(true);
+    }
+    for (const name of [
+      '/opt/a\\b',
+      "/opt/O'Brien",
+      '/opt/a b',
+      '/opt/%PATH%',
+      '/opt/a!b',
+      '/opt/é',
+    ]) {
+      expect(rewrittenInsideDoubleQuotes(name)).toBe(false);
+    }
+  });
+
+  it('POSIX: refused at the creation, with the public sentence; never at a start', async () => {
+    asPlatform('linux');
+    await expect(refuseBinaryFolder('/opt/$x/bin', {}, 'create')).rejects.toThrow(
+      "the folder's name is never handed to a shell: a name the shell would rewrite inside double quotes is refused when the database is created",
+    );
+    await expect(refuseBinaryFolder('/opt/$x/bin', {}, 'start')).resolves.toBeUndefined();
+    await expect(refuseBinaryFolder('/opt/a\\b/bin', {}, 'create')).resolves.toBeUndefined();
+  });
+
+  it('Windows: the shell is asked with COMSPEC from the launch env, `/c`, the popen line, verbatim, that env exactly', async () => {
+    asPlatform('win32');
+    const env = { ComSpec: 'D:\\shells\\cmd.exe', PGDATA: 'x', FOO: '1' };
+    const bin = 'C:\\Users\\a%FOO%b\\bin';
+    const fake = fakeSpawner(exits(0, 'C:/Users/a1b/bin/postgres.exe\r\n'));
+    const failure = await refuseBinaryFolder(bin, env, 'start', {
+      spawner: fake.spawner,
+      nodePath: 'C:\\node\\node.exe',
+    }).catch((e: unknown) => e);
+    const call = fake.calls[0]!;
+    expect(call.file).toBe('D:\\shells\\cmd.exe');
+    expect(call.args).toEqual(['/c', shellQuestionLine('C:\\node\\node.exe', bin)]);
+    expect(call.args[1]).toBe(
+      '""C:\\node\\node.exe" -p process.argv[1] "C:/Users/a%FOO%b/bin/postgres.exe""',
+    );
+    expect(call.options.windowsVerbatimArguments).toBe(true);
+    expect(call.options.env).toBe(env);
+    expect((failure as Error).message).toBe(
+      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+        "would rewrite that folder's name; Postgres hands it to that shell at every start. " +
+        'Install nodal-agents in a folder whose name the shell leaves as it is.',
+    );
+  });
+
+  it('Windows: a folder the shell leaves intact passes, at the creation and at a start', async () => {
+    asPlatform('win32');
+    const bin = 'C:\\Program Files\\nodal\\bin';
+    for (const moment of ['create', 'start'] as const) {
+      const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\r\n`));
+      await expect(
+        refuseBinaryFolder(bin, {}, moment, { spawner: fake.spawner, nodePath: 'node' }),
+      ).resolves.toBeUndefined();
+      expect(fake.calls[0]!.file).toBe('cmd.exe');
+    }
+  });
+
+  it('Windows: a shell that cannot be asked stops the start, said, never assumed fine', async () => {
+    asPlatform('win32');
+    const env = { COMSPEC: 'C:\\cmd.exe' };
+    const notReached = fakeSpawner(exits(1, '', "'node' is not recognized\r\n"));
+    await expect(
+      refuseFolderTheShellRewrites('C:\\b', env, {
+        spawner: notReached.spawner,
+        nodePath: 'C:\\n%X%\\node.exe',
+      }),
+    ).rejects.toThrow(
+      /^EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell \(C:\\cmd\.exe\) how it reads the folder C:\\b: the program it was given to run, C:\\n%X%\\node\.exe, could not be reached through it \(exit 1\)/,
+    );
+    await expect(
+      refuseFolderTheShellRewrites('C:\\b', env, {
+        spawner: () => {
+          throw new Error('spawn C:\\cmd.exe ENOENT');
+        },
+      }),
+    ).rejects.toThrow(
+      /could not ask the system shell \(C:\\cmd\.exe\).*could not be started \(spawn C:\\cmd\.exe ENOENT\)/,
+    );
+  });
+
+  it(`Windows: a shell that does not answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s is said`, async () => {
+    asPlatform('win32');
+    vi.useFakeTimers();
+    const silent = fakeSpawner((child) => {
+      child.onKill = () => {
+        /* does not even report its end */
+      };
+    });
+    const asked = refuseFolderTheShellRewrites(
+      'C:\\b',
+      { COMSPEC: 'cmd.exe' },
+      { spawner: silent.spawner },
+    ).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(SHELL_QUESTION_TIMEOUT_MS + 6_000);
+    expect(((await asked) as Error).message).toBe(
+      'EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (cmd.exe) how it reads the folder C:\\b: no answer within 15 s',
+    );
+    expect(silent.children[0]!.killedByHandle).toBe(true);
+  });
+});
+
+describe('root, refused before anything is created @cap:installer-et-demarrer/moteur', () => {
+  it('names the cause and says to use an ordinary account', () => {
+    expect(() => refuseRoot(() => true)).toThrow(
+      /^EMBEDDED_POSTGRES_ROOT_REFUSED: .*cannot run as root: Postgres refuses to\. Nothing was created\. Run nodal-agents from an ordinary account\.$/,
+    );
+    expect(() => refuseRoot(() => false)).not.toThrow();
   });
 });
