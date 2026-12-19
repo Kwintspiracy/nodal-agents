@@ -116,9 +116,9 @@ jobs:
         job: [1, 2, 3, 4, 5]
     name: windows (rounds of job ${{ matrix.job }})
     # Install 10 + CLI deps 15 + console host 1 + console rounds 30 + CLI
-    # files 10 + (job 1: web 25 + up 12 + tree 3 + down 6 + after 2 +
-    # mutation 15) + left 2 + summary 2 + setup, rounded up.
-    timeout-minutes: 140
+    # files 10 + (job 1: web 25 + held log 8 + up 12 + tree 3 + down 6 +
+    # after 3 + mutation 15) + left 2 + summary 2 + setup, rounded up.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
@@ -213,6 +213,34 @@ jobs:
         timeout-minutes: 25
         run: pnpm turbo run build --filter=@nodal-agents/web
 
+      # A web log that cannot be opened (a folder in its place): the web's
+      # spawn throws after the runner was started. Expected: `up` exits 1 with
+      # SERVICE_LOG_UNAVAILABLE, the runner and the database it started are
+      # stopped, and none of the install's three ports is listened on.
+      - name: A real up --detach whose web log cannot be opened (job 1 only)
+        id: held-log
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set +e +o pipefail
+          clean() { sed -E 's/\x1b\[[0-9;]*m//g'; }
+          home="$RUNNER_TEMP/nodal-upd-held"
+          out="$RUNNER_TEMP/file-held-log.txt"
+          node .github/measure/b-install.mjs "$home" 2>&1 | clean | tee "$out"
+          mkdir -p "$home/logs/web.log"
+          cd apps/cli
+          NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts up --detach --skip-renderer-install 2>&1 | clean >> "$out"
+          code=${PIPESTATUS[0]}
+          cd ../..
+          pwsh -NoProfile -File .github/measure/b-ports.ps1 -NodalHome "$home" -Label HELD-LOG 2>&1 | clean | tee -a "$out"
+          named=$(grep -c 'SERVICE_LOG_UNAVAILABLE' "$out")
+          stopped=$(grep -c 'was stopped' "$out")
+          echo "held-log up-detach exit=$code (expected 1) service-log-unavailable=$named database-stopped=$stopped $(grep -E '^HELD-LOG PORTS' "$out")" | tee -a "$RUNNER_TEMP/measure-summary.txt"
+          echo "held-log" >> "$RUNNER_TEMP/whole.txt"
+          exit 0
+
       - name: A real up --detach in a temporary home (job 1 only)
         id: up-detach
         if: matrix.job == 1
@@ -272,7 +300,7 @@ jobs:
         id: after-down
         if: matrix.job == 1
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -299,6 +327,10 @@ jobs:
               if ($cl.Length -gt 180) { $cl = $cl.Substring(0, 180) }
               "  LEFT $($p.ProcessId) parent=$($p.ParentProcessId) $($p.Name) $cl"
             }
+            # The install's three ports: an orphan runner or web does not name
+            # the home in its command line, but it holds its port.
+            & ./.github/measure/b-ports.ps1 -NodalHome $home_ -Label AFTER-DOWN 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\file-after-down-ports.txt"
+            Select-String -Path "$env:RUNNER_TEMP\file-after-down-ports.txt" -Pattern '^AFTER-DOWN PORTS' | ForEach-Object { $_.Line } | Add-Content -Path "$env:RUNNER_TEMP\measure-summary.txt"
           } catch { "NOT READ: $($_.Exception.Message)" }
           exit 0
 
@@ -355,7 +387,17 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: |
-          $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*nodal-console-probe-*' -or $_.CommandLine -like '*nodal-upd-home*' -or $_.Name -in @('postgres.exe', 'pg_ctl.exe') }
+          # And whatever listens on a port of the two measure homes.
+          $owners = @()
+          foreach ($h in @("$env:RUNNER_TEMP\nodal-upd-home", "$env:RUNNER_TEMP\nodal-upd-held")) {
+            try {
+              $ports = (Get-Content -Raw (Join-Path $h 'config.json') | ConvertFrom-Json).ports
+              foreach ($port in @($ports.postgres, $ports.runner, $ports.web)) {
+                $owners += @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.OwningProcess })
+              }
+            } catch { }
+          }
+          $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*nodal-console-probe-*' -or $_.CommandLine -like '*nodal-upd-*' -or $_.Name -in @('postgres.exe', 'pg_ctl.exe') -or ($owners -contains [int]$_.ProcessId) }
           if (-not $left) { 'nothing left' } else {
             foreach ($p in $left) {
               $line = "$($p.ProcessId) $($p.Name) $($p.CommandLine)"
@@ -372,7 +414,7 @@ jobs:
         shell: bash
         run: |
           set +e +o pipefail
-          echo "install=${{ steps.install.outcome }} deps=${{ steps.deps.outcome }} conhost=${{ steps.conhost.outcome }} console=${{ steps.console.outcome }} files=${{ steps.files.outcome }} web-build=${{ steps.web-build.outcome }} up-detach=${{ steps.up-detach.outcome }} up-tree=${{ steps.up-tree.outcome }} down=${{ steps.down.outcome }} after-down=${{ steps.after-down.outcome }} mutation=${{ steps.mutation.outcome }} left=${{ steps.left.outcome }}"
+          echo "install=${{ steps.install.outcome }} deps=${{ steps.deps.outcome }} conhost=${{ steps.conhost.outcome }} console=${{ steps.console.outcome }} files=${{ steps.files.outcome }} web-build=${{ steps.web-build.outcome }} held-log=${{ steps.held-log.outcome }} up-detach=${{ steps.up-detach.outcome }} up-tree=${{ steps.up-tree.outcome }} down=${{ steps.down.outcome }} after-down=${{ steps.after-down.outcome }} mutation=${{ steps.mutation.outcome }} left=${{ steps.left.outcome }}"
           sum="$RUNNER_TEMP/measure-summary.txt"
           if [ ! -f "$sum" ]; then echo 'no summary file'; exit 0; fi
           cat "$sum"
