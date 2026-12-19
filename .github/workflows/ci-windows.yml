@@ -11,6 +11,27 @@ permissions:
   contents: read
 
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: The folder tests, on Linux
+        timeout-minutes: 5
+        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts
+
   full-language:
     runs-on: windows-2025-vs2026
     timeout-minutes: 30

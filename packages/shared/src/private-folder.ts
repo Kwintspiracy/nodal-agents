@@ -735,7 +735,6 @@ function workFolderFault(
  * it. The whole pass has one bound of its own (`SYSTEM_TOOL_TIMEOUT_MS`).
  */
 function clearLeftoverWorkFolders(dir: string): PrivacyChange[] {
-  if (!HOST_IS_WINDOWS) return [];
   const deadline = boundFromNow();
   const removed: PrivacyChange[] = [];
   const failed = (doing: string, err: unknown): PrivateFolderError =>
