@@ -134,6 +134,13 @@ function tail(file: string, bytes = 3000): string {
 /**
  * Close the console of `pid` the way a person closes the terminal window:
  * WM_CLOSE to its window. Returns the instant the message was posted.
+ *
+ * The closer attaches to that console only to learn its window, and LEAVES it
+ * (`FreeConsole`) before posting: Windows sends the close to every process
+ * attached to the console, and a closer still attached died of it with
+ * STATUS_CONTROL_C_EXIT (0xC000013A) before it could say the message had gone
+ * (run 50450355526). It answers through its pipes, which do not depend on a
+ * console.
  */
 export async function closeConsoleOf(pid: number): Promise<number> {
   const script = `
@@ -150,6 +157,7 @@ if (-not [Probe.NodalClose]::AttachConsole(${pid})) { 'ATTACH_FAILED ' + [Runtim
 [Probe.NodalClose]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null
 $h = [Probe.NodalClose]::GetConsoleWindow()
 if ($h -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 4 }
+if (-not [Probe.NodalClose]::FreeConsole()) { 'DETACH_FAILED ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error(); exit 5 }
 'POSTED ' + [Probe.NodalClose]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) + ' ' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 `;
   const r = await runWindowsPowerShell(script, 60_000);
