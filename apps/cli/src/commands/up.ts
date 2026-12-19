@@ -82,7 +82,7 @@ import {
   recordedRoot,
   processSnapshotWin,
   ProcessReading,
-  walkDescendants,
+  pidsOwnedByRecord,
   isPidAlive,
   waitForPidDead,
   exitedDuringStart,
@@ -208,6 +208,37 @@ export interface RunUpOptions {
 }
 
 export async function runUp(opts: RunUpOptions = {}): Promise<void> {
+  await withStartedDatabase(opts, (started) => startHoldingTheLock(opts, started));
+}
+
+/** What `up`'s database stage hands to what comes after it, the services. */
+export interface StartedDatabase {
+  config: Config;
+  databaseUrl: string;
+  pg: PostgresHandle;
+  probes: ReturnType<typeof installProbes>;
+  webUrl: string;
+  runnerUrl: string;
+  /** The services, filled in by whoever starts them: `shutdown` stops what it finds there. */
+  running: { runner: SpawnResult | null; web: SpawnResult | null };
+  /** `up`'s one teardown, also run by the stop signals listened to since the stage. */
+  shutdown: (cause?: string, stopDeadline?: number) => Promise<void>;
+  startLock: StartLock;
+}
+
+/**
+ * `up`'s database stage, then `then`: everything `up` does before its
+ * services (binaries, the start lock, config.json and the database password,
+ * the port pre-flight, the cluster, migrations, journal, master key, seed),
+ * with `then` run while the start lock is held, and the lock released however
+ * `then` ends. `up` passes its services; a test passes a step that holds and
+ * stops the database by its handle (#1311,
+ * tests/fixtures/database-stage.fixture.ts).
+ */
+export async function withStartedDatabase<T>(
+  opts: RunUpOptions,
+  then: (database: StartedDatabase) => Promise<T>,
+): Promise<T> {
   // ── 0. Are the database binaries actually there? (issue #247) ─────────────
   //
   // Demandé AVANT tout le reste, config comprise : sans binaires il n'y a rien
@@ -279,13 +310,13 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
     );
   }
   try {
-    await startHoldingTheLock(opts, startLock);
+    return await then(await startDatabase(opts, startLock));
   } finally {
     startLock.release();
   }
 }
 
-async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Promise<void> {
+async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<StartedDatabase> {
   // ── 1.1 Open this instance's home ─────────────────────────────────────────
   // Every boot, not only the first: an existing config writes nothing, and the
   // home must still be declared in the per-user registry before Postgres or
@@ -408,7 +439,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const pgTable = await postgresProcessesForDataDir();
   const ownedPgPids = new Set<number>(pgTable.owned);
 
-  const leftovers = await sweepRecordedChildren(known?.children ?? [], ownedPgPids);
+  const leftovers = await sweepRecordedChildren(known, ownedPgPids);
   if (leftovers.length > 0) {
     console.log(
       chalk.gray(`  Cleaned up ${leftovers.length} process(es) left by the previous session`),
@@ -420,11 +451,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // nothing and a survivor holding :3000 would be misjudged a stranger — which
   // would make `up` refuse to start rather than recover, a worse outcome than
   // the orphan it replaced.
-  const ourPids = new Set<number>(
-    [known?.runner, known?.web].filter((p): p is number => typeof p === 'number' && p > 0),
-  );
-  for (const child of known?.children ?? []) ourPids.add(child.pid);
-
+  //
   // ONE snapshot, walked once per root — not one snapshot per root.
   //
   // This used to be `Promise.all(roots.map(descendantPidsWin))`, which spawns a
@@ -435,10 +462,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // returned an empty table, so the guard disabled itself while looking like a
   // machine with nothing to clean. Reading the table once is both faster and
   // more correct: every root is then judged against the same instant.
-  const snapshot = await processSnapshotWin();
-  for (const root of [...ourPids]) {
-    for (const rec of walkDescendants(snapshot, root)) ourPids.add(rec.pid);
-  }
+  const ourPids = pidsOwnedByRecord(known, await processSnapshotWin());
 
   // A pid is attributed to a port only where a listener probe MEASURED it.
   // Until 2026-09-14 the data-dir probe stapled `config.ports.postgres` to
@@ -919,7 +943,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
         start: pgStart,
         deadline: stopDeadline,
         stopServices: async () => {
-          const recorded = readPids()?.children ?? [];
+          const recorded = readPids();
           await Promise.allSettled(
             [running.runner, running.web]
               .filter((c): c is SpawnResult => c !== null)
@@ -1102,6 +1126,12 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       return stopDatabaseAndThrow(err);
     }
   }
+  return { config, databaseUrl, pg, probes, webUrl, runnerUrl, running, shutdown, startLock };
+}
+
+async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase): Promise<void> {
+  const { config, databaseUrl, pg, probes, webUrl, runnerUrl, running, shutdown, startLock } =
+    started;
 
   // ── 5. Spawn runner ───────────────────────────────────────────────────────
 

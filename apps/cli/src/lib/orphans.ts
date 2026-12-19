@@ -24,6 +24,8 @@
 // Pure functions over plain rows on purpose: the probe they serve cannot be run
 // in a test without killing somebody's Postgres.
 
+import { descendantsOf } from '@nodal-agents/shared/process-tree';
+
 /** One `postgres.exe` as the process table reports it. */
 export interface PostgresProcessRow {
   pid: number;
@@ -90,18 +92,6 @@ export function parseProcessRows(stdout: string): PostgresProcessRow[] {
     });
   }
   return rows;
-}
-
-/**
- * Is `parent` a plausible parent of `child` — did it start no LATER than it?
- * Equal instants pass: a postmaster and the worker it forks can land in the
- * same millisecond. A missing date on either side is a NO, not a maybe.
- */
-function isPlausibleParent(parent: PostgresProcessRow, child: PostgresProcessRow): boolean {
-  // Without both dates there is nothing to check, and an unchecked link is how
-  // a recycled ppid adopts a stranger. No dates, no descent.
-  if (parent.startedAt === undefined || child.startedAt === undefined) return false;
-  return parent.startedAt <= child.startedAt;
 }
 
 /**
@@ -293,34 +283,21 @@ export function ownedPostgresPids(input: OwnershipInput): PostgresOwnership {
 
   owned.push(claim.pid);
 
+  // A worker is ours when it descends from the confirmed postmaster by the one
+  // parentage rule (`@nodal-agents/shared/process-tree`, #844): it names the
+  // postmaster's pid AND was created no earlier than it, at every link. A
+  // parent that started AFTER its child is a RECYCLED pid, not a parent, and a
+  // link with no dates cannot be checked at all, so it is not a link. Equal
+  // instants pass: a postmaster and the worker it forks can land in the same
+  // millisecond.
+  const descendants = new Set(descendantsOf(byPid, claim.pid).map((row) => row.pid));
   for (const row of input.rows) {
     if (row.pid === claim.pid) continue;
-    if (descendsFrom(row, claim.pid, byPid)) owned.push(row.pid);
+    if (descendants.has(row.pid)) owned.push(row.pid);
     else skipped.push({ pid: row.pid, reason: `ancestry=${row.ppid} does not reach ${claim.pid}` });
   }
 
   return { owned, skipped };
-}
-
-/** Does `row` descend from `ancestorPid`, walking up inside the table? */
-function descendsFrom(
-  row: PostgresProcessRow,
-  ancestorPid: number,
-  byPid: ReadonlyMap<number, PostgresProcessRow>,
-): boolean {
-  const seen = new Set<number>([row.pid]);
-  let child: PostgresProcessRow = row;
-  let cursor = byPid.get(row.ppid);
-  while (cursor && !seen.has(cursor.pid)) {
-    // A parent that started AFTER its child is a RECYCLED pid, not a parent —
-    // and a link with no dates cannot be checked at all, so it is not a link.
-    if (!isPlausibleParent(cursor, child)) return false;
-    if (cursor.pid === ancestorPid) return true;
-    seen.add(cursor.pid);
-    child = cursor;
-    cursor = byPid.get(cursor.ppid);
-  }
-  return false;
 }
 
 /**

@@ -1,13 +1,28 @@
 // postgres-password.pg.test.ts — the embedded database gets the install's
 // password before it is created, and `up` stops when it cannot set it.
 //
-// Every case runs the REAL `nodal-agents up` (`src/index.ts up`, through tsx)
-// in a child process, against a REAL embedded cluster, in a temporary
-// NODALAI_HOME with a temporary user profile (the per-user instance registry
-// lives under it). Ports are given by the system, never the local install's.
-// What is asserted is read from the outside: config.json on disk, a
-// login attempt on the cluster's port, the postmaster's own lockfile, whether
-// the runner and web ports are listening, the launcher's exit code.
+// Every case runs `up` in a child process, against a REAL embedded cluster, in
+// a temporary NODALAI_HOME with a temporary user profile (the per-user
+// instance registry lives under it). Ports are given by the system, never the
+// local install's. What is asserted is read from the outside: config.json on
+// disk, a login attempt on the cluster's port, the postmaster's own lockfile,
+// the launcher's output and exit code.
+//
+// Two launchers (#1311):
+//   - `runStage`: `up`'s database stage (start lock, config.json, the cluster
+//     and its password, migrations, journal, master key, seed) through the
+//     very function `up` calls, `withStartedDatabase`, in
+//     fixtures/database-stage.fixture.ts. It then holds until the test closes
+//     its standard input, and stops the database by the stage's own handle
+//     (database-stage-gate.ts). It never reaches the runner or the web, by
+//     construction. Used by every case that must see the stage run whole and
+//     then end: until #1311 those ran the real `up` and stopped the cluster
+//     under it, hoping the stop came before `up` started its services, which
+//     was decided by which side was faster;
+//   - `runUp`: the REAL `nodal-agents up` (`src/index.ts up`, through tsx),
+//     for the cases where `up` ends by itself before the services: a lock
+//     held by another, a password that cannot be set, a `down` during its
+//     database step.
 //
 // The states a start can find, given the write order of `up` (password written
 // to config.json first, then the cluster created or its role moved):
@@ -59,11 +74,14 @@ import {
 } from '../lib/postgres.ts';
 import { isPortBindable } from '../lib/ports.ts';
 import { stopTestCluster } from './cluster-probe.ts';
-import { cutDue } from './launcher-race-cut.ts';
+import { HELD_LINE, RELEASED_LINE, STOPPED_LINE, releaseDue } from './database-stage-gate.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const lockFixture = fileURLToPath(
   new URL('./fixtures/hold-start-lock.fixture.ts', import.meta.url),
+);
+const stageFixture = fileURLToPath(
+  new URL('./fixtures/database-stage.fixture.ts', import.meta.url),
 );
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-password-'));
 const pgCtl = await resolvePgCtl();
@@ -359,7 +377,7 @@ async function makeShippedCluster(install: Install, prepare?: string): Promise<v
 }
 
 interface UpRun {
-  /** The launcher's pid: the `nodal-agents up` process itself. */
+  /** The launcher's pid: the process that holds the start lock (the stage, or `up`). */
   pid: number;
   exitCode: number | null;
   output: string;
@@ -367,17 +385,16 @@ interface UpRun {
   reached: boolean;
   /**
    * True when THIS launcher said its database is ready (`Postgres ready on
-   * port`): its start, password check included, is over. The cut waits for
-   * it once `until` holds (`runUpsOnce`).
+   * port`): its start, password check included, is over.
    */
   ready: boolean;
-  /**
-   * True when a launcher went as far as starting the runner or the web: its
-   * own report, `Starting runner…` / `Starting web…`, printed as it spawns
-   * them. Read from the run, not from a port another process may hold.
-   */
-  servicesStarted: boolean;
+  /** A database-stage launcher said its whole stage is over and it holds (`HELD_LINE`). */
+  held: boolean;
+  /** A database-stage launcher stopped its database by the stage's own handle (`STOPPED_LINE`). */
+  stopped: boolean;
 }
+
+type LauncherKind = 'stage' | 'up';
 
 /** The environment of a CLI run on this install: its folder, its own user profile. */
 function installEnv(install: Install): NodeJS.ProcessEnv {
@@ -394,18 +411,35 @@ interface Launched {
   output: () => string;
   exitCode: () => number | null | undefined;
   exited: Promise<void>;
+  /**
+   * A database-stage launcher: close its standard input, the gate it waits
+   * on, once. Records how much it had said by then (`releasedAt`).
+   */
+  release: () => void;
+  /** The length of the output when the test released it, null before. */
+  releasedAt: () => number | null;
 }
 
-function launch(install: Install): Launched {
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'up'], {
+function launch(install: Install, kind: LauncherKind): Launched {
+  const args =
+    kind === 'stage'
+      ? ['--import', 'tsx', stageFixture]
+      : ['--import', 'tsx', 'src/index.ts', 'up'];
+  const child = spawn(process.execPath, args, {
     cwd: cliDir,
     env: installEnv(install),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [kind === 'stage' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
   let output = '';
   child.stdout?.on('data', (b: Buffer) => (output += b.toString()));
   child.stderr?.on('data', (b: Buffer) => (output += b.toString()));
+  // A launcher that already exited cannot take the close of its input: said
+  // in its output, where a failed case prints it, and nothing else.
+  child.stdin?.on(
+    'error',
+    (err) => (output += `\n[test] closing its standard input: ${err.message}\n`),
+  );
   let exitCode: number | null | undefined;
   const exited = new Promise<void>((resolve) =>
     child.once('exit', (code) => {
@@ -413,20 +447,46 @@ function launch(install: Install): Launched {
       resolve();
     }),
   );
-  const launched = { child, output: () => output, exitCode: () => exitCode, exited };
+  let releasedAt: number | null = null;
+  const launched: Launched = {
+    child,
+    output: () => output,
+    exitCode: () => exitCode,
+    exited,
+    release: () => {
+      if (releasedAt !== null || child.stdin === null) return;
+      releasedAt = output.length;
+      child.stdin.end();
+    },
+    releasedAt: () => releasedAt,
+  };
   launchedThisCase.push({ home: install.home, pid: child.pid ?? 0, launched });
   return launched;
 }
 
+interface RunOpts {
+  watch?: () => Promise<void>;
+  until?: (outputs: readonly string[]) => Promise<boolean>;
+  timeoutMs?: number;
+}
+
 /**
- * Run `nodal-agents up` on this install, `count` launchers started at the same
- * moment. `watch` is called every 25 ms while they run. When `until` holds —
- * or two seconds after a launcher said "Postgres ready", whichever comes first
- * — and every launcher has said its database is ready or has ended
- * (`cutDue`), the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
- * fails at its next database step, the migrations, and never reaches the
- * runner or the web. A launcher still alive a minute later is killed through
- * the handle this test holds, never by its number (#841).
+ * Run `count` launchers of `kind` on this install, started at the same moment.
+ * `watch` is called every 25 ms while they run, and `until`, the case's own
+ * condition, until it holds.
+ *
+ * Database-stage launchers (`runStage`) are released — their standard input
+ * closed — once the case's condition holds (or it has none) and every one of
+ * them has said it holds or has ended (`releaseDue`): the race between them
+ * is decided, and the stage's database is still up while the case looks.
+ * Each then stops its database by its own handle and exits 0. One that does
+ * not exit within two minutes of its release fails the case, saying so: a
+ * bound on a stage that hangs, since a release can come before the stage is
+ * over (an error thrown by `watch`), never what decides a case.
+ *
+ * A real `up` (`runUp`) is waited for until it ends by itself. One still alive
+ * a minute after the cluster is stopped is killed through the handle this test
+ * holds, never by its number (#841).
  *
  * The teardown runs whatever happens in between (an assertion inside `watch`
  * included): a postmaster is never left running over a folder `afterAll` is
@@ -435,14 +495,11 @@ function launch(install: Install): Launched {
 async function runUps(
   install: Install,
   count: number,
-  opts: {
-    watch?: () => Promise<void>;
-    until?: (outputs: readonly string[]) => Promise<boolean>;
-    timeoutMs?: number;
-  } = {},
+  kind: LauncherKind,
+  opts: RunOpts = {},
 ): Promise<UpRun[]> {
   for (let attempt = 1; ; attempt++) {
-    const runs = await runUpsOnce(install, count, opts);
+    const runs = await runUpsOnce(install, count, kind, opts);
     const taken = await takenPort(install, runs);
     if (taken === null || attempt >= 3) return runs;
     await moveOffTakenPort(install, taken, `\`up\` (attempt ${attempt + 1} of 3)`);
@@ -502,11 +559,8 @@ async function moveOffTakenPort(install: Install, name: keyof Ports, what: strin
 async function runUpsOnce(
   install: Install,
   count: number,
-  opts: {
-    watch?: () => Promise<void>;
-    until?: (outputs: readonly string[]) => Promise<boolean>;
-    timeoutMs?: number;
-  },
+  kind: LauncherKind,
+  opts: RunOpts,
 ): Promise<UpRun[]> {
   const entry = registerTestCluster({
     dataDir: install.dataDir,
@@ -515,41 +569,40 @@ async function runUpsOnce(
   });
   try {
     return await withPostgresClusterStart('cli/postgres-password:up', async () => {
-      const launched = Array.from({ length: count }, () => launch(install));
+      const launched = Array.from({ length: count }, () => launch(install, kind));
       let reached = false;
       try {
-        let readyAt: number | null = null;
+        // A bound on a case that goes wrong, never what decides one: a
+        // stage that holds is released on the case's condition below.
         const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
         while (launched.some((l) => l.exitCode() === undefined) && Date.now() < deadline) {
           await opts.watch?.();
-          // The cut comes once the race is decided and no `up` is in the
-          // middle of its start: every launcher said its database is ready
-          // (its own password check is over) or has ended (`cutDue`). The
-          // case's condition is the TEST's login; holding it does not mean
-          // `up` has finished its own: a cluster stopped during `up`'s
-          // authentication ends that session without a word, and `up`
-          // reports a failed start the case did not cause.
           if (!reached && opts.until && (await opts.until(launched.map((l) => l.output()))))
             reached = true;
-          const seen = launched.map((l) => ({
-            ready: l.output().includes('Postgres ready on port'),
-            ended: l.exitCode() !== undefined,
-          }));
-          if (readyAt === null && seen.some((l) => l.ready)) readyAt = Date.now();
-          if (cutDue({ reached, readySince: readyAt, now: Date.now(), launchers: seen })) break;
+          if (
+            kind === 'stage' &&
+            releaseDue({
+              conditionHeld: reached || opts.until === undefined,
+              launchers: launched.map((l) => ({
+                held: l.output().includes(HELD_LINE),
+                ended: l.exitCode() !== undefined,
+              })),
+            })
+          )
+            break;
           await new Promise((r) => setTimeout(r, 25));
         }
       } finally {
-        await teardown(install, launched);
+        await teardown(install, launched, kind);
       }
-      const servicesStarted = launched.some((l) => /Starting (runner|web)/.test(l.output()));
       return launched.map((l) => ({
         pid: l.child.pid ?? 0,
         exitCode: l.exitCode() ?? null,
         output: l.output(),
         reached,
         ready: l.output().includes('Postgres ready on port'),
-        servicesStarted,
+        held: l.output().includes(HELD_LINE),
+        stopped: l.output().includes(STOPPED_LINE),
       }));
     });
   } finally {
@@ -558,36 +611,54 @@ async function runUpsOnce(
 }
 
 /**
- * A start that had to succeed did: `up` said its database is ready and never
- * that it failed to start it. `reached` alone is the TEST's condition (its
- * own login), which holds as soon as the role has moved, even when `up`
- * fails after that.
+ * A database stage that had to succeed did, whole: its database is ready and
+ * never said to have failed, the stage went on to its end and held, then
+ * stopped its database by its own handle, and the launcher exited 0.
+ * `reached` alone is the TEST's condition (its own login), which holds as
+ * soon as the role has moved, even when the stage fails after that.
  */
 function expectStarted(run: UpRun): void {
   expect(
-    { ready: run.ready, failed: run.output.includes('Failed to start Postgres') },
+    {
+      ready: run.ready,
+      failed: run.output.includes('Failed to start Postgres'),
+      held: run.held,
+      stopped: run.stopped,
+      exitCode: run.exitCode,
+    },
     run.output,
-  ).toEqual({ ready: true, failed: false });
+  ).toEqual({ ready: true, failed: false, held: true, stopped: true, exitCode: 0 });
 }
 
-async function runUp(
-  install: Install,
-  opts: {
-    watch?: () => Promise<void>;
-    until?: (outputs: readonly string[]) => Promise<boolean>;
-    timeoutMs?: number;
-  } = {},
-): Promise<UpRun> {
-  const [run] = await runUps(install, 1, opts);
+/** `up`'s database stage, held until the case has looked (see `runUps`). */
+async function runStage(install: Install, opts: RunOpts = {}): Promise<UpRun> {
+  const [run] = await runUps(install, 1, 'stage', opts);
+  return run!;
+}
+
+/** The real `nodal-agents up`, for a case where it ends by itself (see `runUps`). */
+async function runUp(install: Install, opts: RunOpts = {}): Promise<UpRun> {
+  const [run] = await runUps(install, 1, 'up', opts);
   return run!;
 }
 
 /**
- * The cluster first, gracefully, then the launchers; then the cluster again,
- * since a launcher can start one after the first stop. Each step runs even if
- * the one before it threw.
+ * Database-stage launchers: released, then waited for. Each must exit within
+ * two minutes of its release, must have said it was released only AFTER the test
+ * released it (the gate held), and must leave no postmaster behind: a
+ * failure of any of these fails the case with its name, once what is left is
+ * stopped. Then the cluster's one stop, to prove nothing is left.
+ *
+ * A real `up`: the cluster first, gracefully, then the launchers; then the
+ * cluster again, since a launcher can start one after the first stop. Each
+ * step runs even if the one before it threw.
  */
-async function teardown(install: Install, launched: readonly Launched[]): Promise<void> {
+async function teardown(
+  install: Install,
+  launched: readonly Launched[],
+  kind: LauncherKind,
+): Promise<void> {
+  if (kind === 'stage') return releaseStages(install, launched);
   try {
     await stopCluster(install);
   } finally {
@@ -608,6 +679,49 @@ async function teardown(install: Install, launched: readonly Launched[]): Promis
       expect(await stopCluster(install), `no postmaster left in ${install.dataDir}`).toBe(true);
     }
   }
+}
+
+async function releaseStages(install: Install, launched: readonly Launched[]): Promise<void> {
+  const failures: string[] = [];
+  try {
+    for (const l of launched) l.release();
+    for (const l of launched) {
+      const pid = l.child.pid ?? 0;
+      const exited = await Promise.race([
+        l.exited.then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 120_000)),
+      ]);
+      if (!exited) {
+        failures.push(
+          `the database stage (pid ${pid}) did not exit within two minutes of its release:\n` +
+            l.output(),
+        );
+        // Through the handle we hold (#841), so that nothing outlives the
+        // case; the case fails all the same, above.
+        l.child.kill('SIGKILL');
+        await l.exited;
+        continue;
+      }
+      const releasedSaid = l.output().indexOf(RELEASED_LINE);
+      const releasedAt = l.releasedAt();
+      if (releasedSaid !== -1 && releasedAt !== null && releasedSaid < releasedAt) {
+        failures.push(
+          `the database stage (pid ${pid}) went on before the test released it: it said ` +
+            `${RELEASED_LINE} before its standard input was closed:\n${l.output()}`,
+        );
+      }
+    }
+    const left = livePostmasterPid(install.dataDir);
+    if (left !== null) {
+      failures.push(
+        `a postmaster (pid ${left}) still runs in ${install.dataDir} once every database stage ` +
+          'has exited: the stage did not stop what it started',
+      );
+    }
+  } finally {
+    expect(await stopCluster(install), `no postmaster left in ${install.dataDir}`).toBe(true);
+  }
+  if (failures.length > 0) throw new Error(failures.join('\n\n'));
 }
 
 /**
@@ -648,7 +762,7 @@ describe.skipIf(!setup.ok)(
         // null when there was none.
         const seen: { atBirth?: string | null } = {};
         const shippedAnswers: string[] = [];
-        const run = await runUp(install, {
+        const run = await runStage(install, {
           watch: async () => {
             if (!('atBirth' in seen) && existsSync(join(install.dataDir, 'PG_VERSION'))) {
               seen.atBirth = configPassword(install) ?? null;
@@ -665,7 +779,6 @@ describe.skipIf(!setup.ok)(
 
         expect(run.reached, run.output).toBe(true);
         expectStarted(run);
-        expect(run.servicesStarted, run.output).toBe(false);
         // The password existed, on disk, before initdb wrote the first file.
         expect('atBirth' in seen, 'the cluster was seen coming into existence').toBe(true);
         expect(seen.atBirth, 'config.json held a password when initdb started').toEqual(
@@ -685,11 +798,10 @@ describe.skipIf(!setup.ok)(
       await makeShippedCluster(install);
       writeInstallConfig(install);
 
-      // Cut once `up` has said it is done with the password (its last line on
-      // it), not as soon as this test can log in: `up` checks the new password
-      // with a login of its own after ALTER ROLE, and a cut during that check
-      // is a cut start, which `up` reports as such.
-      const run = await runUp(install, {
+      // The case's condition: `up` said it replaced the password, and this
+      // test logs in with the one config.json holds. The stage holds, its
+      // database up, until both are true (`runUps`).
+      const run = await runStage(install, {
         until: async ([output]) => {
           const pw = configPassword(install);
           return (
@@ -702,7 +814,6 @@ describe.skipIf(!setup.ok)(
 
       expect(run.reached, run.output).toBe(true);
       expectStarted(run);
-      expect(run.servicesStarted, run.output).toBe(false);
       expect(run.output).toContain("Replaced the database's original password");
       // Re-read after the run: the password config.json names opens the role,
       // and the shipped one no longer does.
@@ -728,7 +839,7 @@ describe.skipIf(!setup.ok)(
           unknown
         >;
 
-      const run = await runUp(install, {
+      const run = await runStage(install, {
         watch: async () => {
           if (holderWhenWritten !== undefined) return;
           let seen: Record<string, unknown>;
@@ -765,13 +876,12 @@ describe.skipIf(!setup.ok)(
       const written = 'cut-after-write-before-alter-0123456789';
       writeInstallConfig(install, written);
 
-      const run = await runUp(install, {
+      const run = await runStage(install, {
         until: async () => (await login(install.ports.postgres, written)) === 'in',
       });
 
       expect(run.reached, run.output).toBe(true);
       expectStarted(run);
-      expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
       await withClusterAgain(install, async (port) => {
         expect(await login(port, written)).toBe('in');
@@ -786,21 +896,20 @@ describe.skipIf(!setup.ok)(
       await makeShippedCluster(install, `ALTER ROLE nodalai WITH PASSWORD '${written}'`);
       writeInstallConfig(install, written);
 
-      const run = await runUp(install, {
+      const run = await runStage(install, {
         until: async () => (await login(install.ports.postgres, written)) === 'in',
       });
 
       expect(run.reached, run.output).toBe(true);
       expectStarted(run);
-      expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
     }, 300_000);
 
-    it('the harness itself: an error thrown while `up` runs still stops its cluster and its launcher', async () => {
+    it('the harness itself: an error thrown while the database stage runs still ends it, its cluster stopped', async () => {
       const install = await newInstall('harness-throws');
       writeInstallConfig(install);
 
-      const thrown = await runUp(install, {
+      const thrown = await runStage(install, {
         watch: async () => {
           if (livePostmasterPid(install.dataDir) !== null) throw new Error('THROWN_WHILE_UP_RUNS');
         },
@@ -821,7 +930,7 @@ describe.skipIf(!setup.ok)(
       const taken = install.picked.postgres;
       const holder = await holdPort(taken);
       try {
-        const run = await runUp(install, {
+        const run = await runStage(install, {
           timeoutMs: 90_000,
           until: async () => {
             const pw = configPassword(install);
@@ -883,7 +992,7 @@ describe.skipIf(!setup.ok)(
         if (kind === 'shipped') await makeShippedCluster(install);
         writeInstallConfig(install);
 
-        const runs = await runUps(install, 2, {
+        const runs = await runUps(install, 2, 'stage', {
           until: async () => {
             const pw = configPassword(install);
             return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
@@ -894,7 +1003,7 @@ describe.skipIf(!setup.ok)(
         // What the lock is for, first: config.json and the role agree.
         expect(runs[0]!.reached, all).toBe(true);
         const password = configPassword(install)!;
-        const next = await runUp(install, {
+        const next = await runStage(install, {
           until: async () => (await login(install.ports.postgres, password)) === 'in',
         });
         expect(next.reached, next.output).toBe(true);
@@ -905,9 +1014,9 @@ describe.skipIf(!setup.ok)(
           expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
         });
 
-        // And how: one launcher went on to the database and started it (the
-        // cut waits for its ready line), the other stopped at once on the
-        // lock, naming the first, before it touched the database.
+        // And how: one launcher went on to the database and started it (it
+        // held its stage until the other had ended), the other stopped at once
+        // on the lock, naming the first, before it touched the database.
         const losers = runs.filter((r) => r.output.includes('START_LOCK_HELD'));
         const winners = runs.filter((r) => !r.output.includes('START_LOCK_HELD'));
         expect(losers, all).toHaveLength(1);
@@ -916,10 +1025,6 @@ describe.skipIf(!setup.ok)(
         expect(losers[0]!.exitCode).toBe(1);
         expect(losers[0]!.output).toContain(`pid ${winners[0]!.pid}`);
         expect(losers[0]!.output).not.toContain('Starting embedded Postgres');
-        expect(
-          runs.every((r) => !r.servicesStarted),
-          all,
-        ).toBe(true);
       }, 400_000);
     }
 
@@ -959,7 +1064,7 @@ describe.skipIf(!setup.ok)(
       // Killed outright: the file still names it.
       expect(lockHolderPid(install)).toBe(holderPid);
 
-      const run = await runUp(install, {
+      const run = await runStage(install, {
         until: async () => {
           const pw = configPassword(install);
           return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
@@ -1023,7 +1128,7 @@ describe.skipIf(!setup.ok)(
     it('`init --force` on an install that has its database keeps the password: the next start opens it', async () => {
       const install = await newInstall('init-force');
       writeInstallConfig(install);
-      const first = await runUp(install, {
+      const first = await runStage(install, {
         until: async () => {
           const pw = configPassword(install);
           return pw !== undefined && (await login(install.ports.postgres, pw)) === 'in';
@@ -1050,7 +1155,7 @@ describe.skipIf(!setup.ok)(
       delete written['auth'];
       writeFileSync(file, JSON.stringify({ ...written, ports: portsBefore, bind: 'loopback' }));
 
-      const next = await runUp(install, {
+      const next = await runStage(install, {
         until: async () => (await login(install.ports.postgres, password)) === 'in',
       });
       expect(next.reached, next.output).toBe(true);
