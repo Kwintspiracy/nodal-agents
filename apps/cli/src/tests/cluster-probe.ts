@@ -9,12 +9,13 @@
 //     cannot be stopped is not an answer about the machine: it throws, naming
 //     its folder.
 //   - `decideClusterProbe`: what a file does with the answer. Where a real
-//     cluster is REQUIRED (`NODAL_REAL_POSTGRES=1`, set wherever a Linux
-//     workflow runs the CLI's test files: ci.yml's unit-test step, qa.yml's
-//     per-package coverage step), a failed start is an error, with the reason
-//     the start gave: a regression that breaks the start turns the run red
-//     instead of skipping the proof. Elsewhere a failed start is a skip, with
-//     that reason in it (CI Windows today, #1260; a contributor's machine).
+//     cluster is REQUIRED (`NODAL_REAL_POSTGRES=1`, set wherever a workflow
+//     runs the CLI's test files: ci.yml's unit-test step, qa.yml's
+//     per-package coverage step, and, since #1263, CI Windows' unit-test step),
+//     a failed start is an error, with the reason the start gave: a regression
+//     that breaks the start turns the run red instead of skipping the proof.
+//     Elsewhere a failed start is a skip, with that reason in it (a
+//     contributor's machine).
 
 import { describeStopResult, type StopResult } from '../lib/postgres.ts';
 
