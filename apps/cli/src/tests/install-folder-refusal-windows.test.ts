@@ -108,6 +108,29 @@ afterAll(() => {
 const besideData = (home: string): string[] =>
   existsSync(home) ? readdirSync(home).filter((e) => e.startsWith('pg-data')) : [];
 
+const LOADED = { pg_ctl: 'exit 0', initdb: 'exit 0', postgres: 'exit 0' };
+
+/** Each program of `bin` run there with `-V`: its exit, and what it said when not 0. */
+async function loadsIn(bin: string): Promise<Record<string, string>> {
+  const loads: Record<string, string> = {};
+  for (const exe of ['pg_ctl', 'initdb', 'postgres']) {
+    const r = await execa(join(bin, `${exe}.exe`), ['-V'], { reject: false, timeout: 60_000 });
+    loads[exe] = `exit ${String(r.exitCode)}${r.exitCode === 0 ? '' : ` ${r.stderr}`}`;
+  }
+  return loads;
+}
+
+/** The database of `home` created, started and stopped: the stop's state, or what failed. */
+async function startAndStop(home: string): Promise<string> {
+  try {
+    const { result } = await startFrom(home);
+    const handle = (await result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
+    return (await handle.stop()).state;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
 async function startFrom(home: string): Promise<{ dataDir: string; result: Promise<unknown> }> {
   const dataDir = join(home, 'pg-data');
   started.push(dataDir);
@@ -210,26 +233,26 @@ describe.runIf(PROBE && ON_WINDOWS)(
 
     // `a;b` and `a,b` apart: `a;b,c` passed the shell's question, then pg_ctl
     // exited 0xC0000135 (STATUS_DLL_NOT_FOUND, run 50450592073).
-    for (const name of ['a b', 'a&b', "a'b", 'a(b)', 'a;b', 'a,b', 'a^b']) {
+    // `a;b` and `a,b` apart, and `;` in a PARENT folder of the binaries:
+    // `a;b,c` passed the shell's question, then pg_ctl exited 0xC0000135
+    // (STATUS_DLL_NOT_FOUND, run 50450592073). Each case reads, softly, so
+    // that one run says everything: whether each program of the folder loads
+    // there (asked directly, no shell, no window), then whether the database
+    // is created, started and stopped.
+    for (const name of ['a b', 'a&b', "a'b", 'a(b)', 'a;b', 'a,b', 'a^b', 'p;q\\plain']) {
       it(`a name the shell leaves as it is (${name}): created, started, stopped`, async () => {
         const { bin, home } = await installIn(name);
-        // Each program of the folder loads there, asked directly (no shell,
-        // no window): an exit 0xC0000135 names the one whose libraries the
-        // system did not find.
-        const loads: Record<string, string> = {};
-        for (const exe of ['pg_ctl', 'initdb', 'postgres']) {
-          const r = await execa(join(bin, `${exe}.exe`), ['-V'], {
-            reject: false,
-            timeout: 60_000,
-          });
-          loads[exe] = `exit ${String(r.exitCode)}${r.exitCode === 0 ? '' : ` ${r.stderr}`}`;
-        }
-        expect(loads).toEqual({ pg_ctl: 'exit 0', initdb: 'exit 0', postgres: 'exit 0' });
-        const { result } = await startFrom(home);
-        const handle = (await result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
-        expect((await handle.stop()).state).toBe('stopped');
+        expect.soft(await loadsIn(bin)).toEqual(LOADED);
+        expect.soft(await startAndStop(home)).toBe('stopped');
       }, 300_000);
     }
+
+    it('a data folder whose path holds `;`, the binaries in an ordinary one: created, started, stopped', async () => {
+      const { home } = await installIn('ordinary');
+      const dataHome = join(home, 'd;e');
+      mkdirSync(dataHome);
+      expect.soft(await startAndStop(dataHome)).toBe('stopped');
+    }, 300_000);
 
     it('a shell that cannot be reached stops the start, said: no folder is assumed fine', async () => {
       const { bin, home } = await installIn('plain');
