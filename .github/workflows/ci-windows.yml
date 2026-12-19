@@ -1,8 +1,11 @@
 name: CI Windows
 
-# THROWAWAY BRANCH for #1217, never merged: one measure, printed, the step
-# green. What icacls and the permission readers do under the runner's token,
-# a standard account's and an administrator account's limited token.
+# THROWAWAY BRANCH for #1217, never merged: measure 2, printed, the step green.
+# Can the permission gate run: vitest started as a standard account (reads the
+# checkout, writes its temp and vite's cache), how long the gate's files take,
+# the current reader under that account in constrained language, and the
+# lists of real drive roots. Setup steps copied from the `constrained-language`
+# job of ci-windows.yml (fix/safe-state-files, d45cc2c7c), unchanged.
 
 on:
   workflow_dispatch:
@@ -11,24 +14,28 @@ permissions:
   contents: read
 
 jobs:
-  std-token-measure:
+  std-token-measure-2:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
-          # No pnpm in this job: without this, setup-node v5 looks for it to
-          # cache its store and fails the step (run 50439819027).
-          package-manager-cache: false
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
 
       - name: Measure (printed; the step is green whatever it finds)
-        timeout-minutes: 35
+        timeout-minutes: 45
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure/measure-outer.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure/measure2.ps1
           exit 0
 
       - name: Take PowerShell out of constrained language mode
