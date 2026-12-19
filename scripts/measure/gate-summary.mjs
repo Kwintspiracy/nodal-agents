@@ -108,8 +108,11 @@ for (const path of opts['run-reports']) {
   }
 }
 
+// The vitest and gate lines, then (Linux measure) what the other checks print
+// when they find something: tsc, eslint, prettier, turbo's tally, Playwright's
+// tally and its failed journeys.
 const KEEP =
-  /MEASURE #1217|while the config was written|Test Files|Tests\s+\d|\(\d+ tests?[ |)]|×|↓|FAIL|Verdicts|ERROR|exited with|TEE-RUN|Every named test file|no test|skipped|premise/;
+  /MEASURE #1217|while the config was written|Test Files|Tests\s+\d|\(\d+ tests?[ |)]|×|↓|FAIL|Verdicts|ERROR|exited with|TEE-RUN|Every named test file|no test|skipped|premise|error TS\d+|✖ \d+ problem|\d+:\d+\s+error\s|\[warn\]|Code style issues|Tasks:\s+\d|Cached:\s+\d|Failed:\s|ERR_PNPM|\b\d+ (passed|failed|flaky|did not run)\b|✘/;
 for (const file of opts.log) {
   console.log(`---- log: ${file}${existsSync(file) ? '' : ' (MISSING)'}`);
   if (!existsSync(file)) continue;
