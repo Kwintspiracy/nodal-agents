@@ -75,6 +75,8 @@ export const NOT_IN_THE_GATE = {
   'apps/web/src/lib/__tests__/cli-config-home.test.ts':
     'the permission reader is replaced by the test-kit fake (privateFolderAnswering)',
   'packages/shared/src/tests/architecture.test.ts': 'names the calls as text, in fixtures',
+  'packages/shared/src/tests/private-folder-fake.test.ts':
+    'calls the fake of the permission module (test-kit), never the real reader or writer',
   'packages/shared/src/tests/shell-checklist.test.ts':
     'icacls command lines as data, classified, never run',
   'packages/shared/src/tests/shell-targets-decided-at-run-time.test.ts':
