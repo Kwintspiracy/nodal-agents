@@ -13,15 +13,18 @@
 // failed to load, and when the report does not say `success: true`. A report
 // is read whole or not at all.
 //
-// The report alone is never the verdict. What vitest 4.1.6 writes there
+// With `--exit-code-file`, the report is not the verdict alone; without it,
+// it is, for this script. What vitest 4.1.6 writes there
 // (JsonReporter.onTestRunEnd, read in vitest/dist/chunks/index.*.js): the
 // counts of suites and tests by state, each file with its cases, and
 // `success`, which is `(files.length > 0 || passWithNoTests) &&
 // numFailedTestSuites === 0 && numFailedTests === 0`. What it does not: an
 // error raised outside every test, such as a rejection nobody catches. vitest
 // then exits 1 with a report where every case passed and `success` is true
-// (measured with vitest 4.1.6). So the run's exit code is part of the verdict
-// wherever it exists: a job reads it itself, or, when it cannot (a run started
+// (measured with vitest 4.1.6), which this script alone cannot see. So the
+// run's exit code has to be part of the verdict: either the job lets the step
+// that runs vitest fail on it (the script is then called after a green run
+// only), or, when the job cannot read it (a run started
 // under another account: Start-Process -Credential gives none, measured on CI
 // Windows, run 50441519109), the run goes through `run-recording-exit.mjs`,
 // which writes it into a file, and `--exit-code-file <file>` makes this step
@@ -37,15 +40,20 @@
 // setting proves nothing for a case that skipped there, and a file where one
 // case passed still hides the others.
 //
-// Two limits, known and not handled here:
+// Limits, known and not handled here:
 //   - a named file is recognised by the end of its path, so two packages in
 //     one report with the same relative path can be taken for each other;
+//   - that end is compared as written, slashes aside: a name written with
+//     another case than the report's (`SRC/Tests/a.test.ts` on Windows) or
+//     with `..` matches nothing. Never green by mistake: such a file is
+//     "not in the report", red every time;
 //   - `--no-skip` sees a case that was REGISTERED and then skipped, not a
 //     case the file never registers (`if (...) it(...)`).
 //
 // Usage: node scripts/expect-tests-ran.mjs [--no-skip] [--exit-code-file <file>] <report.json> <test file>...
-// The options come before the report, in any order; an unknown one is a usage
-// error.
+// The options come before the report, in any order; an unknown or repeated
+// one is a usage error (exit 2): a second `--exit-code-file` would otherwise
+// silently replace the first.
 
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -71,6 +79,11 @@ export function filesThatRanNothing(report, files) {
   });
 }
 
+/** How a case is named in what this script says: never `undefined`. */
+function caseName(a) {
+  return a?.fullName ?? a?.title ?? 'a case the report gives no name';
+}
+
 /** The results of `report` for the named `file`, matched by the end of its path. */
 function resultsFor(report, file) {
   const results = Array.isArray(report?.testResults) ? report.testResults : [];
@@ -89,7 +102,7 @@ export function casesThatDidNotRun(report, files) {
     resultsFor(report, file).flatMap((r) =>
       (r.assertionResults ?? [])
         .filter((a) => a.status !== 'passed' && a.status !== 'failed')
-        .map((a) => `${file}: ${a.status} "${a.fullName ?? a.title}"`),
+        .map((a) => `${file}: ${a.status} "${caseName(a)}"`),
     ),
   );
 }
@@ -102,23 +115,30 @@ export function whatFailed(report) {
   const results = Array.isArray(report?.testResults) ? report.testResults : [];
   return results.flatMap((r) => {
     const failed = (r.assertionResults ?? []).filter((a) => a.status === 'failed');
-    if (failed.length > 0) return failed.map((a) => `${r.name}: ${a.fullName ?? a.title}`);
+    if (failed.length > 0) return failed.map((a) => `${r.name}: ${caseName(a)}`);
     return r.status === 'failed' ? [`${r.name}: ${r.message || 'the file failed'}`] : [];
   });
 }
 
 /**
  * What the report's own verdict says against it: `success` anything but true,
- * with the counts it gives. A report without the field says nothing, and is red.
+ * with the counts it gives, those it holds only. A report without the field
+ * is not one vitest wrote whole, and is red.
  */
 export function reportVerdict(report) {
   if (report?.success === true) return [];
-  const counts = ['numFailedTestSuites', 'numFailedTests', 'numTotalTests']
-    .map((k) => `${k} ${String(report?.[k])}`)
-    .join(', ');
-  return report === null || typeof report !== 'object' || !('success' in report)
-    ? [`the report has no success field (${counts})`]
-    : [`the report says success: ${JSON.stringify(report.success)} (${counts})`];
+  const isObject = report !== null && typeof report === 'object' && !Array.isArray(report);
+  const counts = isObject
+    ? ['numFailedTestSuites', 'numFailedTests', 'numTotalTests']
+        .filter((k) => typeof report[k] === 'number')
+        .map((k) => `${k} ${report[k]}`)
+    : [];
+  const said = counts.length > 0 ? ` (${counts.join(', ')})` : '';
+  return isObject && 'success' in report
+    ? [`the report says success: ${JSON.stringify(report.success)}${said}`]
+    : [
+        `the report has no success field: it is not a vitest JSON report, or it was cut short${said}`,
+      ];
 }
 
 /**
@@ -146,7 +166,12 @@ const USAGE =
 export function parseArgs(args) {
   const out = { noSkip: false, exitCodeFile: null, reportPath: null, files: [] };
   let i = 0;
+  const seen = new Set();
   for (; i < args.length && args[i].startsWith('--'); i += 1) {
+    // A repeated option is refused: a second `--exit-code-file` would replace
+    // the first in silence, and the first could be the one that says red.
+    if (seen.has(args[i])) throw new Error(USAGE);
+    seen.add(args[i]);
     if (args[i] === '--no-skip') out.noSkip = true;
     else if (
       args[i] === '--exit-code-file' &&

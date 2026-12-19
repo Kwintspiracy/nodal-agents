@@ -66,7 +66,7 @@ describe('expect-tests-ran: a filtered job is red when a named file ran no test'
   });
 });
 
-describe('expect-tests-ran: a report is the verdict when the exit code cannot be read', () => {
+describe('expect-tests-ran: what failed in the report', () => {
   it('a report where everything passed or was skipped: nothing failed', () => {
     const report = { testResults: [file('src/tests/a.test.ts', 'passed', 'skipped', 'pending')] };
     expect(whatFailed(report)).toEqual([]);
@@ -102,6 +102,24 @@ describe('expect-tests-ran: a report is the verdict when the exit code cannot be
       ],
     };
     expect(whatFailed(report)).toEqual(['C:/r/src/tests/c.test.ts: Cannot find module']);
+  });
+
+  it('a case the report gives no name: said so, never "undefined"', () => {
+    const report = {
+      testResults: [
+        {
+          name: 'C:/r/src/tests/a.test.ts',
+          assertionResults: [{ status: 'failed' }, { status: 'skipped' }],
+        },
+      ],
+    };
+    expect({
+      failed: whatFailed(report),
+      notRun: casesThatDidNotRun(report, ['src/tests/a.test.ts']),
+    }).toEqual({
+      failed: ['C:/r/src/tests/a.test.ts: a case the report gives no name'],
+      notRun: ['src/tests/a.test.ts: skipped "a case the report gives no name"'],
+    });
   });
 });
 
@@ -262,6 +280,22 @@ describe('expect-tests-ran, the command: its exit and what it says', () => {
     }
   });
 
+  it('an option given twice: usage, exit 2; a second exit code file never replaces the first', () => {
+    // The first says this launch did not end; the second is an old 0.
+    const current = exitFile('current-started.txt', 'started\n');
+    const stale = exitFile('stale-zero.txt', '0\n');
+    for (const args of [
+      ['--exit-code-file', current, '--exit-code-file', stale],
+      ['--no-skip', '--no-skip'],
+    ]) {
+      const r = run(...args, report, 'src/tests/a.test.ts');
+      expect({ status: r.status, stderr: r.stderr.trim() }, JSON.stringify(args)).toEqual({
+        status: 2,
+        stderr: USAGE,
+      });
+    }
+  });
+
   it('--exit-code-file without a file: usage, exit 2', () => {
     for (const args of [
       ['--exit-code-file'],
@@ -292,8 +326,104 @@ describe('expect-tests-ran, the command: its exit and what it says', () => {
   });
 });
 
-describe('expect-tests-ran: the report is never the verdict alone', () => {
-  it('success true: nothing to say; false: said with its counts; absent: red too', () => {
+// Each term of the command's verdict, ALONE, makes it red, and says why: a
+// report that says success: true, a file named that passed a test, and one
+// thing wrong. Removing any term from the final condition turns its case green.
+describe('expect-tests-ran, the command: each reason to be red, alone', () => {
+  const script = fileURLToPath(new URL('../expect-tests-ran.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'expect-tests-ran-terms-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const green = (...results) => ({
+    success: true,
+    numFailedTestSuites: 0,
+    numFailedTests: 0,
+    numTotalTests: results.length,
+    testResults: results,
+  });
+  const runOn = (content, ...args) => {
+    const reportPath = join(dir, `report-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(reportPath, JSON.stringify(content));
+    const r = spawnSync(
+      process.execPath,
+      [script, ...args.map((a) => (a === '<report>' ? reportPath : a))],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+    );
+    return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
+  };
+  const passedA = named('src/tests/a.test.ts', ['passed', 'one']);
+
+  it('the exit code file says the run did not exit 0', () => {
+    const exit = join(dir, 'exit-2.txt');
+    writeFileSync(exit, '2\n');
+    expect(
+      runOn(green(passedA), '--exit-code-file', exit, '<report>', 'src/tests/a.test.ts'),
+    ).toEqual({
+      status: 1,
+      stdout: '',
+      stderr: `the run exited 2 (${exit})`,
+    });
+  });
+
+  it('the report does not say success: true', () => {
+    expect(runOn({ ...green(passedA), success: false }, '<report>', 'src/tests/a.test.ts')).toEqual(
+      {
+        status: 1,
+        stdout: '',
+        stderr:
+          'the report says success: false (numFailedTestSuites 0, numFailedTests 0, numTotalTests 1)',
+      },
+    );
+  });
+
+  it('a test failed, in a file not named', () => {
+    const other = named('src/tests/other.test.ts', ['failed', 'red']);
+    expect(runOn(green(passedA, other), '<report>', 'src/tests/a.test.ts')).toEqual({
+      status: 1,
+      stdout: '',
+      stderr: '1 failed in the report:\n  D:\\a\\repo\\apps\\cli\\src\\tests\\other.test.ts: red',
+    });
+  });
+
+  it('a named file is not in the report, or passed no test', () => {
+    const skippedB = named('src/tests/b.test.ts', ['skipped', 'the guard']);
+    expect(
+      runOn(
+        green(passedA, skippedB),
+        '<report>',
+        'src/tests/a.test.ts',
+        'src/tests/b.test.ts',
+        'src/tests/c.test.ts',
+      ),
+    ).toEqual({
+      status: 1,
+      stdout: '',
+      stderr:
+        'These test files ran no test, so the job proves nothing for them:\n' +
+        '  src/tests/b.test.ts: no test passed (1 skipped)\n' +
+        '  src/tests/c.test.ts: not in the report',
+    });
+  });
+
+  it('with --no-skip, a case of a named file did not run', () => {
+    const withSkip = named('src/tests/a.test.ts', ['passed', 'one'], ['skipped', 'the guard']);
+    expect(runOn(green(withSkip), '--no-skip', '<report>', 'src/tests/a.test.ts')).toEqual({
+      status: 1,
+      stdout: '',
+      stderr:
+        'These cases did not run, so the job proves nothing for them:\n' +
+        '  src/tests/a.test.ts: skipped "the guard"',
+    });
+  });
+});
+
+// Without --exit-code-file the report IS this script's verdict (the case on a
+// real vitest run below shows it): the job must then let the step that runs
+// vitest fail on its exit code.
+describe("expect-tests-ran: the report's own verdict, the exit code file, the command line", () => {
+  it('success true: nothing to say; false: said with the counts it holds; absent or not an object: said what it is, never "undefined"', () => {
     expect(reportVerdict({ success: true })).toEqual([]);
     expect(
       reportVerdict({
@@ -305,15 +435,30 @@ describe('expect-tests-ran: the report is never the verdict alone', () => {
     ).toEqual([
       'the report says success: false (numFailedTestSuites 2, numFailedTests 0, numTotalTests 5)',
     ]);
-    expect(reportVerdict({ testResults: [] })).toEqual([
-      'the report has no success field (numFailedTestSuites undefined, numFailedTests undefined, numTotalTests undefined)',
+    const noField =
+      'the report has no success field: it is not a vitest JSON report, or it was cut short';
+    const said = [
+      { testResults: [] },
+      {},
+      null,
+      [],
+      42,
+      'x',
+      { success: 'true' },
+      { success: false },
+    ].map((r) => reportVerdict(r));
+    expect(said).toEqual([
+      [noField],
+      [noField],
+      [noField],
+      [noField],
+      [noField],
+      [noField],
+      ['the report says success: "true"'],
+      ['the report says success: false'],
     ]);
-    expect(reportVerdict(null)).toEqual([
-      'the report has no success field (numFailedTestSuites undefined, numFailedTests undefined, numTotalTests undefined)',
-    ]);
-    expect(reportVerdict({ success: 'true' })).toEqual([
-      'the report says success: "true" (numFailedTestSuites undefined, numFailedTests undefined, numTotalTests undefined)',
-    ]);
+    expect(said.flat().filter((m) => m.includes('undefined'))).toEqual([]);
+    expect(reportVerdict({ numFailedTests: 3 })).toEqual([`${noField} (numFailedTests 3)`]);
   });
 
   it('the exit code file: only 0 is no problem', () => {
@@ -364,6 +509,8 @@ describe('expect-tests-ran: the report is never the verdict alone', () => {
       ['--exit-code-file'],
       ['--exit-code-file', '--no-skip', 'r.json', 'a.ts'],
       ['--noskip', 'r.json', 'a.ts'],
+      ['--no-skip', '--no-skip', 'r.json', 'a.ts'],
+      ['--exit-code-file', 'x', '--exit-code-file', 'y', 'r.json', 'a.ts'],
     ]) {
       expect(() => parseArgs(bad), JSON.stringify(bad)).toThrow(/^Usage: /);
     }
@@ -432,8 +579,10 @@ describe('run-recording-exit + expect-tests-ran, on a real vitest run', () => {
       success: true,
       failed: 0,
     });
-    // The tripwire: the day vitest puts such errors in its report, this goes
-    // red, and the header of expect-tests-ran.mjs has to change with it.
+    // Without --exit-code-file the report is this script's whole verdict, and
+    // it is green here. Also the tripwire: the day vitest puts such errors in
+    // its report, this goes red, and the header of expect-tests-ran.mjs has to
+    // change with it.
     expect(r.check().status).toBe(0);
     const withExit = r.check('--exit-code-file', r.exit);
     expect({ status: withExit.status, stderr: withExit.stderr.trim() }).toEqual({
@@ -488,19 +637,27 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
     });
   });
 
-  // The file describes THIS launch. A command that beats (rewrites its mark
-  // every 100 ms) until its stdin ends, then leaves an end mark. The test holds
-  // the other end of that stdin, so it ends the command once the launcher is
-  // cut. On Windows the command does not outlive the launcher at all: libuv
-  // puts a child it does not detach in a job that is killed with its parent.
-  // Either way the command is over when the end mark is there or the beat has
-  // stopped.
+  // The file describes THIS launch. The command writes its pid, waits until
+  // its stdin ends, then leaves an end mark. The test holds the other end of
+  // that stdin. The command is over when the end mark is there or its pid no
+  // longer exists, whichever comes first: never concluded from a duration.
   const WAITS =
     "const fs = require('fs');" +
-    "const beat = () => fs.writeFileSync(process.argv[1] + '.running', String(Date.now()));" +
-    'beat(); setInterval(beat, 100);' +
+    "fs.writeFileSync(process.argv[1] + '.pid', String(process.pid));" +
     'process.stdin.resume();' +
     "process.stdin.on('end', () => { fs.writeFileSync(process.argv[1] + '.ended', ''); process.exit(0); });";
+  // A command that answers nothing: neither its stdin nor a stop it could
+  // catch. Only a kill ends it.
+  const HANGS =
+    "require('fs').writeFileSync(process.argv[1] + '.pid', String(process.pid));" +
+    'setInterval(() => {}, 1000);';
+  // A command that does not move for 1.5 s (the whole thread blocked), then
+  // leaves its end mark and exits.
+  const FREEZES =
+    "const fs = require('fs');" +
+    "fs.writeFileSync(process.argv[1] + '.pid', String(process.pid));" +
+    'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);' +
+    "fs.writeFileSync(process.argv[1] + '.ended', '');";
   const until = async (what, ms = 20_000) => {
     const deadline = Date.now() + ms;
     while (!what()) {
@@ -508,78 +665,192 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
       await new Promise((r) => setTimeout(r, 50));
     }
   };
-  const commandOver = async (mark) => {
-    let last = readFileSync(`${mark}.running`, 'utf8');
-    let stillFor = 0;
-    await until(() => {
-      if (existsSync(`${mark}.ended`)) return true;
-      const now = readFileSync(`${mark}.running`, 'utf8');
-      stillFor = now === last ? stillFor + 1 : 0;
-      last = now;
-      return stillFor >= 20; // one second without a beat
-    });
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err.code === 'EPERM';
+    }
   };
+  const commandPid = (mark) => Number(readFileSync(`${mark}.pid`, 'utf8'));
+  /** How the command ended: by its own end mark, or its pid is gone. */
+  const commandOver = async (mark) => {
+    const pid = commandPid(mark);
+    let how = null;
+    await until(() => {
+      if (existsSync(`${mark}.ended`)) how = 'its end mark';
+      else if (!alive(pid)) how = 'its pid gone';
+      return how !== null;
+    });
+    return how;
+  };
+
+  /**
+   * The launcher, started on WAITS. `stop()` leaves nothing behind whatever
+   * the case did: it ends the command's stdin, kills the launcher and the
+   * command where they still run, and waits, bounded, for the launcher's end.
+   */
+  const startLauncher = (exit, mark, command = WAITS) => {
+    const child = spawn(process.execPath, [launcher, exit, process.execPath, '-e', command, mark], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+    });
+    let ended = null;
+    child.once('exit', (code, signal) => {
+      ended = { code, signal };
+    });
+    child.stdin.on('error', () => {});
+    return {
+      child,
+      ended: () => ended,
+      waitEnd: async () => {
+        await until(() => ended !== null);
+        return ended;
+      },
+      stop: async () => {
+        child.stdin.end();
+        if (ended === null) child.kill('SIGKILL');
+        if (existsSync(`${mark}.pid`)) {
+          const pid = commandPid(mark);
+          if (alive(pid)) process.kill(pid, 'SIGKILL');
+          await until(() => !alive(pid));
+        }
+        await until(() => ended !== null);
+      },
+    };
+  };
+
+  it('a command frozen longer than a second is not taken as over: it is over at its end mark', async () => {
+    const mark = join(dir, 'frozen-command');
+    const child = spawn(process.execPath, ['-e', FREEZES, mark], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    try {
+      await until(() => existsSync(`${mark}.pid`));
+      const started = Date.now();
+      const how = await commandOver(mark);
+      expect({ how, waitedPastTheFreeze: Date.now() - started >= 1_000 }).toEqual({
+        how: 'its end mark',
+        waitedPastTheFreeze: true,
+      });
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it('stop() after a case that went wrong: neither the launcher nor its command runs on', async () => {
+    const exit = join(dir, 'left.txt');
+    const mark = join(dir, 'left-command');
+    const l = startLauncher(exit, mark, HANGS);
+    await until(() => existsSync(`${mark}.pid`));
+    const pids = { launcher: l.child.pid, command: commandPid(mark) };
+    // What a failed assertion leaves: both running, nothing ended.
+    expect({ launcher: alive(pids.launcher), command: alive(pids.command) }).toEqual({
+      launcher: true,
+      command: true,
+    });
+    await l.stop();
+    expect({ launcher: alive(pids.launcher), command: alive(pids.command) }).toEqual({
+      launcher: false,
+      command: false,
+    });
+  });
 
   it('while the command runs, the file holds the start state; when it ends, its code', async () => {
     const exit = join(dir, 'running.txt');
     writeFileSync(exit, '7\n'); // what an earlier launch on the same path left
     const mark = join(dir, 'running-command');
-    const launched = spawn(
-      process.execPath,
-      [launcher, exit, process.execPath, '-e', WAITS, mark],
-      {
-        stdio: ['pipe', 'ignore', 'ignore'],
-        windowsHide: true,
-      },
-    );
-    const launcherEnded = new Promise((r) => launched.once('exit', r));
-    await until(() => existsSync(`${mark}.running`));
-    expect(readFileSync(exit, 'utf8')).toBe('started\n');
-    launched.stdin.end();
-    expect(await launcherEnded).toBe(0);
-    expect(readFileSync(exit, 'utf8')).toBe('0\n');
+    const l = startLauncher(exit, mark);
+    try {
+      await until(() => existsSync(`${mark}.pid`));
+      expect(readFileSync(exit, 'utf8')).toBe('started\n');
+      l.child.stdin.end();
+      expect(await l.waitEnd()).toEqual({ code: 0, signal: null });
+      expect(readFileSync(exit, 'utf8')).toBe('0\n');
+    } finally {
+      await l.stop();
+    }
   });
 
-  it('a launch cut before its command ends: the 0 of an earlier launch is gone, "started" says it, and the check is red citing it', async () => {
+  it('a launch cut before its command ends (SIGKILL, which nothing catches): the 0 of an earlier launch is gone, "started" says it, and the check is red citing it', async () => {
     const exit = join(dir, 'cut.txt');
     writeFileSync(exit, '0\n'); // what an earlier launch on the same path left
     const mark = join(dir, 'cut-command');
-    const launched = spawn(
-      process.execPath,
-      [launcher, exit, process.execPath, '-e', WAITS, mark],
-      { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
-    );
-    const launcherEnded = new Promise((r) => launched.once('exit', r));
-    await until(() => existsSync(`${mark}.running`));
+    const l = startLauncher(exit, mark);
+    try {
+      await until(() => existsSync(`${mark}.pid`));
 
-    // The launcher is cut (a time bound, a cancellation), not the command.
-    launched.kill('SIGKILL');
-    await launcherEnded;
-    launched.stdin.end();
-    await commandOver(mark);
-    expect(readFileSync(exit, 'utf8')).toBe('started\n');
+      // The launcher is cut (a time bound, a cancellation), not the command.
+      l.child.kill('SIGKILL');
+      await l.waitEnd();
+      l.child.stdin.end();
+      const how = await commandOver(mark);
+      // A measure, not a verdict: on POSIX the command outlives its launcher
+      // and ends when its stdin does; on Windows it is expected to end with
+      // the launcher (libuv's job object). Printed for the record.
+      console.log(
+        `[measure] ${process.platform}: after the launcher was killed, the command ended by ${how}`,
+      );
+      expect(readFileSync(exit, 'utf8')).toBe('started\n');
 
-    const report = join(dir, 'cut-report.json');
-    writeFileSync(
-      report,
-      JSON.stringify({
-        success: true,
-        numFailedTestSuites: 0,
-        numFailedTests: 0,
-        numTotalTests: 1,
-        testResults: [named('src/tests/a.test.ts', ['passed', 'one'])],
-      }),
-    );
-    const check = spawnSync(
-      process.execPath,
-      [script, '--exit-code-file', exit, report, 'src/tests/a.test.ts'],
-      { encoding: 'utf8', windowsHide: true },
-    );
-    expect({ status: check.status, said: check.stderr.split(/\r?\n/)[0] }).toEqual({
-      status: 1,
-      said: `the run did not exit with a code: started (${exit})`,
-    });
+      const report = join(dir, 'cut-report.json');
+      writeFileSync(
+        report,
+        JSON.stringify({
+          success: true,
+          numFailedTestSuites: 0,
+          numFailedTests: 0,
+          numTotalTests: 1,
+          testResults: [named('src/tests/a.test.ts', ['passed', 'one'])],
+        }),
+      );
+      const check = spawnSync(
+        process.execPath,
+        [script, '--exit-code-file', exit, report, 'src/tests/a.test.ts'],
+        { encoding: 'utf8', windowsHide: true },
+      );
+      expect({ status: check.status, said: check.stderr.split(/\r?\n/)[0] }).toEqual({
+        status: 1,
+        said: `the run did not exit with a code: started (${exit})`,
+      });
+    } finally {
+      await l.stop();
+    }
   });
+
+  // POSIX only: on Windows, kill() of a process is TerminateProcess, which
+  // nothing receives, so there is no stop for the launcher to pass on.
+  describe.skipIf(process.platform === 'win32')(
+    'a stop asked of the launcher is passed to its command (POSIX signals: none reaches a Windows process through kill, not run there)',
+    () => {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        it(`${signal} to the launcher: the command ends by it, the file says so, the launcher exits 1`, async () => {
+          const exit = join(dir, `passed-${signal}.txt`);
+          const mark = join(dir, `passed-${signal}-command`);
+          const l = startLauncher(exit, mark);
+          try {
+            await until(() => existsSync(`${mark}.pid`));
+            const pid = commandPid(mark);
+            l.child.kill(signal);
+            const end = await l.waitEnd();
+            expect({
+              launcher: end,
+              written: readFileSync(exit, 'utf8'),
+              commandAlive: alive(pid),
+            }).toEqual({
+              launcher: { code: 1, signal: null },
+              written: `signal ${signal}\n`,
+              commandAlive: false,
+            });
+          } finally {
+            await l.stop();
+          }
+        });
+      }
+    },
+  );
 
   it('a file that cannot be written: exit 1, said, and the command never runs', () => {
     const exit = join(dir, 'no-such-folder', 'exit.txt');

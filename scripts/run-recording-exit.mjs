@@ -24,6 +24,14 @@
 // code, or 1 when there is none. A file that cannot be written fails loud
 // BEFORE the command starts: exit 1, and the command never runs.
 //
+// A stop asked of the launcher is passed to the command: SIGINT, SIGTERM and
+// SIGHUP are sent on to it, the launcher waits for its end, writes how it
+// ended (`signal SIGTERM`, or the code it chose to exit with) and exits with
+// its code. What cannot be passed on: SIGKILL, which no process can catch.
+// A launcher killed that way leaves `started` in the file, which the reader
+// takes as red; on POSIX its command is not stopped and runs on, orphaned,
+// until it ends by itself or is stopped by whoever killed the launcher.
+//
 // Usage: node scripts/run-recording-exit.mjs <file> <command> [arguments...]
 
 import { spawn } from 'node:child_process';
@@ -53,6 +61,14 @@ child.on('error', (err) => {
   console.error(`run-recording-exit: ${command} could not be started: ${err.message}`);
   process.exit(1);
 });
+// A stop asked of the launcher is the command's to answer: passed on, never
+// acted on here. The launcher stays until the command has ended, so the file
+// says how it did.
+for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(name, () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(name);
+  });
+}
 child.on('exit', (code, signal) => {
   writeFileSync(file, code !== null ? `${code}\n` : `signal ${signal}\n`);
   process.exit(code ?? 1);
