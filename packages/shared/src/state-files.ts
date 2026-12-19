@@ -57,6 +57,9 @@ import { homedir } from 'node:os';
 import { dirname, posix, win32 } from 'node:path';
 import {
   PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_OWNER_ADVICE,
+  PRIVATE_FILE_ENTRY_ADVICE,
+  isPrivacyRefusal,
   PrivateFolderError,
   assertPrivateFolder,
   makeFolderPrivate,
@@ -340,7 +343,7 @@ export const PRIVATE_FOLDER_ENTRIES_ADVICE =
 
 /** The refusal of a secret write: its folder is not private, or could not be checked. */
 function notPrivate(target: string, err: PrivateFolderError): StateFileError {
-  if (err.code !== 'PRIVATE_FOLDER_NOT_PRIVATE' && err.code !== 'PRIVATE_FOLDER_EXPLICIT_ENTRIES') {
+  if (!isPrivacyRefusal(err.code)) {
     const late = err.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT';
     return new StateFileError(
       late ? 'STATE_FILE_TOOL_TIMEOUT' : 'STATE_FILE_TOOL_FAILED',
@@ -362,7 +365,11 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
       'Nothing secret was written, and the file on disk is the one that was there before.\n' +
       (err.code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
         ? PRIVATE_FOLDER_ENTRIES_ADVICE
-        : PRIVATE_FOLDER_ADVICE),
+        : err.code === 'PRIVATE_FOLDER_OTHER_OWNER'
+          ? PRIVATE_FOLDER_OWNER_ADVICE
+          : err.code === 'PRIVATE_FOLDER_FILE_ENTRIES'
+            ? PRIVATE_FILE_ENTRY_ADVICE
+            : PRIVATE_FOLDER_ADVICE),
   );
 }
 

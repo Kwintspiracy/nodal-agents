@@ -42,9 +42,10 @@
 // dossier dont une entrée POSÉE SUR LUI (pas héritée) laisse un autre compte
 // faire plus que lire (`entryLets`). Sinon, sous Windows, Nodal pose ses trois
 // entrées sur le dossier puis cesse d'hériter (`folderNeed`), et donne à chaque
-// fichier secret sa propre liste (`secretFileCalls`) ; sous POSIX, un chmod par
+// fichier secret sa propre liste (`secretFileNeed`) ; sous POSIX, un chmod par
 // chemin. La différence est voulue : un fichier secret est une donnée de Nodal,
-// et ce qu'on a posé sur lui est défait (`/reset`) ; le dossier est un lieu que
+// et ce qu'on a posé sur lui est retiré (`/remove:g`, par des appels qui ne font
+// jamais que resserrer) ; le dossier est un lieu que
 // la personne a pu choisir ou partager, et Nodal n'y défait rien. Ce qui a
 // changé est rendu, avec ce qu'il y avait ; un refus venu après le début de
 // l'écriture dit ce qui était en train de changer.
@@ -129,7 +130,12 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
 
 /**
  * Why a folder is refused: it is not private (the folder's fault: another
- * owner, another account let in, a disk that keeps no per-user permissions);
+ * account let in, a disk that keeps no per-user permissions); it, or one of
+ * its secret files, belongs to another account (`PRIVATE_FOLDER_OTHER_OWNER`:
+ * the owner follows a path that is copied, restored or moved, so the remedy is
+ * to give it back to the account, never to move it); an entry set on one of
+ * its secret files that Nodal cannot remove (`PRIVATE_FOLDER_FILE_ENTRIES`:
+ * the remedy is that file's, not the folder's);
  * entries set on the folder itself let other accounts do more than read it,
  * which Nodal does not remove (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`: the remedy is
  * the person's, not a move of the folder for a disk's sake); or Nodal could not
@@ -139,13 +145,27 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
 export type PrivateFolderErrorCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
   | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+  | 'PRIVATE_FOLDER_OTHER_OWNER'
+  | 'PRIVATE_FOLDER_FILE_ENTRIES'
   | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
   | 'PRIVATE_FOLDER_TOOL_FAILED';
 
 /** The refusals that come from what was read, before anything is written. */
 export type PrivateFolderRefusalCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
-  | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
+  | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+  | 'PRIVATE_FOLDER_OTHER_OWNER'
+  | 'PRIVATE_FOLDER_FILE_ENTRIES';
+
+/** Whether `code` is a refusal for what was read, not a tool that failed. */
+export function isPrivacyRefusal(code: PrivateFolderErrorCode): code is PrivateFolderRefusalCode {
+  return (
+    code === 'PRIVATE_FOLDER_NOT_PRIVATE' ||
+    code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES' ||
+    code === 'PRIVATE_FOLDER_OTHER_OWNER' ||
+    code === 'PRIVATE_FOLDER_FILE_ENTRIES'
+  );
+}
 
 /** Whether a tool that failed or ran past its bound was reading the permissions, or setting them. */
 export type PrivateFolderPhase = 'checking' | 'setting';
@@ -164,7 +184,7 @@ export class PrivateFolderError extends Error {
     phase: PrivateFolderPhase = 'checking',
   ) {
     super(
-      code === 'PRIVATE_FOLDER_NOT_PRIVATE' || code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+      isPrivacyRefusal(code)
         ? `The folder ${folder} is not private to the account running Nodal: ${reason}.`
         : phase === 'setting'
           ? `Could not finish making the folder ${folder} private to the account running Nodal: ${reason}.`
@@ -186,6 +206,27 @@ export const PRIVATE_FOLDER_ADVICE =
   'without the `metadata` mount option cannot hold it. Move the folder to such a place and ' +
   'point NODALAI_HOME at it; under WSL, keep it in the Linux file system (the default, ' +
   '~/.nodalai).';
+
+/**
+ * What to do about a path of the Nodal folder that belongs to another account
+ * (`PRIVATE_FOLDER_OTHER_OWNER`). Its owner was kept when it was copied,
+ * restored or moved, so moving it again would change nothing; Nodal does not
+ * take ownership on its own.
+ */
+export const PRIVATE_FOLDER_OWNER_ADVICE =
+  'Nodal does not change who owns a path. Make the account running Nodal the owner of the ' +
+  'path named above, then start Nodal again: on Windows, in its Properties, Security tab, ' +
+  'Advanced, Owner; on Linux and macOS, with chown. Moving the folder keeps its owner. The ' +
+  'root of a drive belongs to the system: use a folder inside it.';
+
+/**
+ * What to do about an entry set on a secret FILE that Nodal cannot remove
+ * (`PRIVATE_FOLDER_FILE_ENTRIES`): the file is in the right folder, and
+ * another folder would start Nodal without it.
+ */
+export const PRIVATE_FILE_ENTRY_ADVICE =
+  'Remove the entry named above in the Properties, Security tab of the file named above, ' +
+  'then start Nodal again.';
 
 /** A permission Nodal changed, and what it was before: said once, by whoever opened the folder. */
 export interface PrivacyChange {
@@ -762,17 +803,13 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
   if ('sddl' in seen) {
     const sid = String(me);
     const owner = ownerFault(seen.sddl, sid);
-    if (owner !== null) return { refuse: owner, code: 'PRIVATE_FOLDER_NOT_PRIVATE' };
-    if (isFolder) return folderNeed(target, seen.sddl, sid);
-    const access = fileDaclFault(seen.sddl, sid);
-    return access === null
-      ? null
-      : { change: access, icacls: secretFileCalls(target, seen.sddl, sid), readers: [] };
+    if (owner !== null) return { refuse: owner, code: 'PRIVATE_FOLDER_OTHER_OWNER' };
+    return isFolder ? folderNeed(target, seen.sddl, sid) : secretFileNeed(target, seen.sddl, sid);
   }
   if (seen.uid !== me) {
     return {
       refuse: `it belongs to user ${seen.uid}, not to the user running Nodal (${me})`,
-      code: 'PRIVATE_FOLDER_NOT_PRIVATE',
+      code: 'PRIVATE_FOLDER_OTHER_OWNER',
     };
   }
   if ((seen.mode & 0o077) !== 0) {
@@ -786,32 +823,91 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
 }
 
 /**
- * The icacls.exe calls that give a secret FILE its own list, IN PLACE, from
- * its list as read: its three entries set (`/grant:r`, the account, SYSTEM
- * and Administrators, full control), then nothing inherited (`/inheritance:r`).
- * Two calls, never one, as for a folder. Neither widens anything at any
- * moment: the common case (a file of an older version, which inherits from its
- * folder) only loses what it inherited.
+ * What a secret FILE needs, IN PLACE, from its list as read: nothing when its
+ * list is its own (protected, nobody else let in); otherwise its three entries
+ * set (`/grant:r`, the account, SYSTEM and Administrators, full control), then
+ * nothing inherited (`/inheritance:r`), then, for each account an entry SET ON
+ * THE FILE lets in, what that entry grants removed (`/remove:g`, by SID). An
+ * entry set on the file survives the first two calls (measured on CI Windows,
+ * #1217): the third call is what takes it away.
  *
- * An entry SET ON THE FILE that lets another account in survives both calls
- * (measured on CI Windows, #1217): then `/reset` comes first, which replaces
- * the file's list by what its folder hands down. For that instant the file
- * inherits from its folder, readers set on the folder included, while it was
- * already open to another account. A secret file is Nodal's own data: what
- * someone set on it is undone, unlike what is set on a folder. Get-Acl of a
- * protected file passed to Set-Acl does it in one step, exactly, without a
- * privilege, in both language modes (measured): not kept, a second mechanism
- * (a model file to create, protect and remove) for a case Nodal never creates,
- * and it takes ownership unasked.
+ * Each call only narrows the file, or sets the three admitted entries: none
+ * lets the folder's entries in again, so a repair cut after any call (a tool
+ * that fails, or runs past its bound) leaves the file at most as open as it
+ * was, never more, whatever its folder hands down (a read entry set on the
+ * Nodal folder included). `/reset`, used before, made the file inherit from
+ * its folder first: for that instant, or for good when a later call did not
+ * finish, an account that may read the folder could read the secret. A
+ * secret file is Nodal's own data: what someone set on it is undone, unlike
+ * what is set on a folder.
+ *
+ * icacls.exe takes a SID, never an alias of SDDL: an alias whose SID Nodal
+ * does not know (`sidOfPrincipal`) refuses the opening, naming the file and
+ * the entry, for the person to remove (`PRIVATE_FOLDER_FILE_ENTRIES`).
  *
  * The content is never rewritten: a copy written and renamed in its place
  * could lose a version written meanwhile.
  */
-function secretFileCalls(target: string, sddl: string, sid: string): string[][] {
-  const setForOthers = othersEntries(daclEntries(sddl) ?? [], sid).some(
-    ([, flags]) => !isInherited(flags),
+function secretFileNeed(target: string, sddl: string, sid: string): Need {
+  const access = fileDaclFault(sddl, sid);
+  if (access === null) return null;
+  const setForOthers = whoOf(
+    othersEntries(daclEntries(sddl) ?? [], sid).filter(([, flags]) => !isInherited(flags)),
   );
-  return [...(setForOthers ? [[target, '/reset']] : []), ...ownListCalls(target, sid)];
+  const unnamed = setForOthers.filter((who) => sidOfPrincipal(who) === null);
+  if (unnamed.length > 0) {
+    return {
+      refuse: `an entry set on the file lets ${unnamed.join(', ')} in, an alias of SDDL that Nodal cannot turn into the SID icacls.exe needs to remove it (${daclText(sddl)})`,
+      code: 'PRIVATE_FOLDER_FILE_ENTRIES',
+    };
+  }
+  return {
+    change: access,
+    icacls: [
+      ...ownListCalls(target, sid),
+      ...setForOthers.map((who) => [target, '/remove:g', `*${sidOfPrincipal(who)}`]),
+    ],
+    readers: [],
+  };
+}
+
+/**
+ * The SIDs of some of the aliases SDDL writes for accounts and groups whose
+ * SID is the same on every machine ("SID strings", Microsoft's SDDL
+ * reference): the usual ones, not all (built-in groups such as Backup
+ * Operators are not here). An alias relative to a machine or a domain (LA, LG,
+ * DU, DA…) cannot be: its SID depends on where the entry was set. An alias not
+ * here is refused, said, never guessed.
+ */
+const SDDL_ALIAS_SIDS: Readonly<Record<string, string>> = {
+  WD: 'S-1-1-0',
+  CO: 'S-1-3-0',
+  CG: 'S-1-3-1',
+  OW: 'S-1-3-4',
+  NU: 'S-1-5-2',
+  IU: 'S-1-5-4',
+  SU: 'S-1-5-6',
+  AN: 'S-1-5-7',
+  PS: 'S-1-5-10',
+  AU: 'S-1-5-11',
+  RC: 'S-1-5-12',
+  SY: 'S-1-5-18',
+  LS: 'S-1-5-19',
+  NS: 'S-1-5-20',
+  WR: 'S-1-5-33',
+  BA: 'S-1-5-32-544',
+  BU: 'S-1-5-32-545',
+  BG: 'S-1-5-32-546',
+  PU: 'S-1-5-32-547',
+  RU: 'S-1-5-32-554',
+  RD: 'S-1-5-32-555',
+  AC: 'S-1-15-2-1',
+};
+
+/** The SID of `principal` as an entry names it (a SID, or a known alias), or null. */
+function sidOfPrincipal(principal: string): string | null {
+  if (/^S-1(-\d+)+$/.test(principal)) return principal;
+  return SDDL_ALIAS_SIDS[principal] ?? null;
 }
 
 /** The two calls that give the file `target` the list of a secret file. */
@@ -905,7 +1001,7 @@ function faultOf(
  *
  * Windows: the icacls.exe calls of the plan, in their order: for the folder,
  * its three entries set, then inheritance cut when it must be; then each
- * secret file given its own list (`secretFileCalls`). Each
+ * secret file given its own list (`secretFileNeed`). Each
  * call on the folder is one pass over what it holds; a call cut short leaves
  * the folder's own list as it was (inferred for these two calls: measured on
  * 20,000 files for `/restore`, run 50409525320, and `/remove:g`, run

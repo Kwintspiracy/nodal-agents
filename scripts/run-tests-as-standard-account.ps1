@@ -32,7 +32,12 @@
 #      here, freshRunOutputs in the gate), since a launcher cut while Node
 #      loads never touches its file and a vitest killed the same way never
 #      writes its report;
-#   6. removes the accounts and the group, whatever happened.
+#   6. whatever happened: the first account removes what the tests made in
+#      the shared folder (lists it set, some of which let nobody else in,
+#      Administrators included), then this script removes its working folder
+#      (no later step of the job reads it), the accounts and the group. Each
+#      removal that fails is said, and the verdict is 1: an account, a group or
+#      a folder left behind is not a green run.
 #
 # Usage (from the checkout's root):
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-tests-as-standard-account.ps1
@@ -128,11 +133,17 @@ $first = 'nodalstd'
 $second = 'nodalstd2'
 $group = 'nodalreaders'
 $verdict = 1
+# What this script created, in that order, each removed at the end.
+$created = @()
+$one = $null
 try {
   $one = New-Account $first
+  $created += ,@('user', $first)
   $two = New-Account $second
+  $created += ,@('user', $second)
   & net.exe localgroup $group /add | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "net.exe could not create the group $group (exit $LASTEXITCODE)" }
+  $created += ,@('localgroup', $group)
   & net.exe localgroup $group $second /add | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "net.exe could not add $second to $group (exit $LASTEXITCODE)" }
   $groupSid = (New-Object System.Security.Principal.NTAccount($group)).Translate(
@@ -180,8 +191,25 @@ try {
   Write-Host "ERROR: $($_.Exception.Message)"
   $verdict = 1
 } finally {
-  & net.exe user $first /delete 2>&1 | Out-Null
-  & net.exe user $second /delete 2>&1 | Out-Null
-  & net.exe localgroup $group /delete 2>&1 | Out-Null
+  $made = Join-Path $work 'second-account'
+  if ($null -ne $one -and (Test-Path -LiteralPath $made)) {
+    try {
+      Invoke-AsAccount $one 'cleanup' 'cmd.exe' @('/c', "rmdir /s /q `"$made`"") $work 120 | Out-Null
+    } catch {
+      Write-Host "ERROR: the first account did not finish removing ${made}: $($_.Exception.Message)"
+    }
+  }
+  if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $work) {
+    Write-Host "ERROR: $work could not be removed"
+    $verdict = 1
+  }
+  foreach ($thing in $created) {
+    & net.exe $thing[0] $thing[1] /delete 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      Write-Host "ERROR: net.exe could not remove the $($thing[0]) $($thing[1]) (exit $LASTEXITCODE)"
+      $verdict = 1
+    }
+  }
 }
 exit $verdict

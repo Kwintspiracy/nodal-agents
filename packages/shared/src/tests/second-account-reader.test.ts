@@ -13,7 +13,10 @@
 //     while it was held, before its list was set, when the folder's entry
 //     still let it in, which is the window a held handle would otherwise read;
 //   - afterwards, it reads an ordinary file of the folder (its entry works),
-//     and is refused every secret file.
+//     and is refused every secret file;
+//   - while the writer repairs a key call by call, before the first call,
+//     after each and after the last, it never reads that key, and reads an
+//     ordinary file beside it.
 
 import { describe, expect, it } from 'vitest';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -109,6 +112,36 @@ describe.runIf(RUNS_HERE)(
         for (const f of [config, lastGoodCopyPath(config), key]) {
           expect(tryToRead(f), f).toEqual({ code: expect.stringMatching(/^(?:EPERM|EACCES)$/) });
         }
+      } catch (err) {
+        writeFileSync(
+          join(SHARED!, 'reader-failed'),
+          err instanceof Error ? err.message : String(err),
+        );
+        throw err;
+      }
+    }, 900_000);
+
+    it('a secret file repaired call by call: it never reads it, before, between or after the calls', async () => {
+      try {
+        const home = join(SHARED!, 'home-cut');
+        await writerSaid('cut-steps', 600);
+        const steps = Number(readFileSync(join(SHARED!, 'cut-steps'), 'utf-8'));
+        expect(steps).toBeGreaterThan(1);
+        const seen: string[] = [];
+        for (let i = 0; i <= steps; i += 1) {
+          await writerSaid(`cut-${i}`, 300);
+          const got = tryToRead(join(home, 'secrets.key'));
+          seen.push(`${i}: ${'text' in got ? `read ${got.text}` : got.code}`);
+          if (i === 0) expect(tryToRead(join(home, 'notes.txt'))).toEqual({ text: 'ORDINARY' });
+          writeFileSync(join(SHARED!, `cut-${i}-read`), '');
+        }
+        // Printed, the outcomes the job's log keeps.
+        console.warn(`the key, before the repair and after each of its calls: ${seen.join('; ')}`);
+        expect(seen).toEqual(
+          Array.from({ length: steps + 1 }, (_, i) =>
+            expect.stringMatching(new RegExp(`^${i}: (EPERM|EACCES)$`)),
+          ),
+        );
       } catch (err) {
         writeFileSync(
           join(SHARED!, 'reader-failed'),

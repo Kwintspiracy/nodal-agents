@@ -16,7 +16,10 @@ import { startDashboard } from '../../instrumentation-node';
 import { register } from '../../instrumentation';
 
 /** Set to refuse the Nodal folder, as the reader says of another account's. */
-const privacy = vi.hoisted(() => ({ refusal: null as string | null }));
+const privacy = vi.hoisted(() => ({
+  refusal: null as string | null,
+  code: undefined as 'PRIVATE_FOLDER_OTHER_OWNER' | undefined,
+}));
 const ANOTHER_OWNER =
   'its owner is S-1-5-21-1-2-3-1002, another account, which could change who may open it; nothing was changed';
 
@@ -68,6 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   privacy.refusal = null;
+  privacy.code = undefined;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   _resetMasterKeyCacheForTests();
@@ -206,18 +210,21 @@ describe("the dashboard checks the master key when it starts, by the runner's ru
 describe('the dashboard opens the Nodal folder when it starts, and does not start on one that cannot be private @cap:installer-et-demarrer/moteur', () => {
   it('a folder that cannot be private: it does not start, with the code and the way out, before the key is looked at', async () => {
     privacy.refusal = ANOTHER_OWNER;
+    privacy.code = 'PRIVATE_FOLDER_OTHER_OWNER';
     writeFileSync(keyPath, Buffer.alloc(32, 0x4d).toString('base64'));
 
     const err = await start();
 
     expect(exits).toEqual([1]);
-    expect(err?.code).toBe('PRIVATE_FOLDER_NOT_PRIVATE');
+    expect(err?.code).toBe('PRIVATE_FOLDER_OTHER_OWNER');
     // The line written on stderr: the code, the reason, then that it did not start.
     expect(said).toEqual([`[nodal] ${err?.message}\n[nodal] The dashboard did not start.`]);
-    expect(said[0]).toMatch(/^\[nodal\] PRIVATE_FOLDER_NOT_PRIVATE: /);
+    expect(said[0]).toMatch(/^\[nodal\] PRIVATE_FOLDER_OTHER_OWNER: /);
     expect(said[0]).toContain(ANOTHER_OWNER);
     expect(said[0]).toContain('Nodal did not start');
-    expect(said[0]).toContain('NODALAI_HOME');
+    // Its owner follows the folder: the way out is the owner, never a move.
+    expect(said[0]).toContain('Make the account running Nodal the owner of the path named above');
+    expect(said[0]).not.toContain('NODALAI_HOME');
     // The key check never ran: it would have said that the database did not answer.
     expect(said[0]).not.toContain('the database did not answer');
   });

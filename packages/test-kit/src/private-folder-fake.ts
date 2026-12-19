@@ -47,7 +47,9 @@ export interface PrivacyAnswer {
     | 'PRIVATE_FOLDER_NOT_PRIVATE'
     | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
     | 'PRIVATE_FOLDER_TOOL_FAILED'
-    | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
+    | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+    | 'PRIVATE_FOLDER_OTHER_OWNER'
+    | 'PRIVATE_FOLDER_FILE_ENTRIES';
 }
 
 /** The functions of the module that reach the system: each answers as `PrivacyAnswer` says. */
@@ -65,6 +67,7 @@ export const FAKED = [
  */
 export const KEPT = [
   'PrivateFolderError',
+  'isPrivacyRefusal',
   'describePrivacyChange',
   'fileRightsMask',
   'entryLets',
@@ -84,7 +87,9 @@ interface PrivateFolderModuleLike {
       | 'PRIVATE_FOLDER_NOT_PRIVATE'
       | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
       | 'PRIVATE_FOLDER_TOOL_FAILED'
-      | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES',
+      | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+      | 'PRIVATE_FOLDER_OTHER_OWNER'
+      | 'PRIVATE_FOLDER_FILE_ENTRIES',
     folder: string,
     reason: string,
   ) => Error;

@@ -35,6 +35,8 @@ import { posix, win32 } from 'node:path';
 import { z } from 'zod';
 import {
   PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_OWNER_ADVICE,
+  PRIVATE_FILE_ENTRY_ADVICE,
   PrivateFolderError,
   describePrivacyChange,
   makeFoldersPrivate,
@@ -396,21 +398,31 @@ export class NodalHomeNotPrivateError extends Error {
         (cause.code === 'PRIVATE_FOLDER_NOT_PRIVATE'
           ? 'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
             PRIVATE_FOLDER_ADVICE
-          : cause.code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
-            ? // Entries someone set on the folder: Nodal does not remove them,
-              // and a disk is not the cause, so the disk advice is not said.
-              'Nodal did not start: it does not run from a folder other accounts can change.\n' +
-              PRIVATE_FOLDER_ENTRIES_ADVICE
-            : // Nodal could not read or set the permissions: nothing is said of
-              // the folder, and moving it would change nothing.
-              (cause.phase === 'setting'
-                ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
-                : 'Nodal did not start: it does not run from a folder it could not check.\n') +
-              (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
-                ? 'Try again once the machine is less busy. '
-                : 'What the tool answered is quoted above. ') +
-              'If every start stops here, check that the tool named above starts and answers ' +
-              "in a terminal: Nodal reads and sets the folder's permissions with it."),
+          : cause.code === 'PRIVATE_FOLDER_OTHER_OWNER'
+            ? // Its owner follows a path that is moved: the disk advice would
+              // repair nothing.
+              'Nodal did not start: a path it keeps private belongs to another account.\n' +
+              PRIVATE_FOLDER_OWNER_ADVICE
+            : cause.code === 'PRIVATE_FOLDER_FILE_ENTRIES'
+              ? // The entry is on a secret file: the folder is not the cause,
+                // and another folder would start without that file.
+                'Nodal did not start: one of its secret files carries an entry it cannot remove.\n' +
+                PRIVATE_FILE_ENTRY_ADVICE
+              : cause.code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+                ? // Entries someone set on the folder: Nodal does not remove them,
+                  // and a disk is not the cause, so the disk advice is not said.
+                  'Nodal did not start: it does not run from a folder other accounts can change.\n' +
+                  PRIVATE_FOLDER_ENTRIES_ADVICE
+                : // Nodal could not read or set the permissions: nothing is said of
+                  // the folder, and moving it would change nothing.
+                  (cause.phase === 'setting'
+                    ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
+                    : 'Nodal did not start: it does not run from a folder it could not check.\n') +
+                  (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+                    ? 'Try again once the machine is less busy. '
+                    : 'What the tool answered is quoted above. ') +
+                  'If every start stops here, check that the tool named above starts and answers ' +
+                  "in a terminal: Nodal reads and sets the folder's permissions with it."),
       { cause },
     );
     this.name = 'NodalHomeNotPrivateError';
