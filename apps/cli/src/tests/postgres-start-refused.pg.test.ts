@@ -14,6 +14,11 @@
 // The second refusal's text must name its own line and not the first's, which
 // is still in the same start log; and the FATAL it quotes must carry the pid of
 // the postmaster that named the second line.
+//
+// Each text also ends with what the start's catch found when it asked the
+// database to stop (`withDatabaseState`). It is the one catch of the start, so
+// the same one runs when the postmaster pg_ctl started cannot be identified
+// (EMBEDDED_POSTGRES_UNIDENTIFIED, proven state by state in stop-cluster.test.ts).
 
 import { afterAll, describe, expect, it } from 'vitest';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -86,6 +91,9 @@ function pidOnLine(text: string, line: RegExp): number | null {
 }
 
 const FATAL = /FATAL:\s+configuration file ".*postgresql\.conf" contains errors/;
+// The start's catch asked for the database to stop, and says what it found:
+// Postgres had already given up, so nothing was running.
+const STATE = /\n {2}The database was not running: [^\n]+\.$/;
 const unknown = (name: string): RegExp =>
   new RegExp(`LOG:\\s+unrecognized configuration parameter "${name}"`);
 
@@ -102,6 +110,7 @@ describe('a start Postgres refuses @cap:installer-et-demarrer/moteur', () => {
         );
         expect(first.message).toMatch(unknown('nodal_refusal_first'));
         expect(first.message).toMatch(FATAL);
+        expect(first.message).toMatch(STATE);
         expect(first.tookMs).toBeLessThan((PG_CTL_START_TIMEOUT_S * 1000) / 3);
         expect(livePostmasterPid(dataDir)).toBeNull();
 
@@ -112,6 +121,7 @@ describe('a start Postgres refuses @cap:installer-et-demarrer/moteur', () => {
         // the second start wrote, and only that.
         expect(second.message).not.toMatch(unknown('nodal_refusal_first'));
         expect(second.message).toMatch(FATAL);
+        expect(second.message).toMatch(STATE);
         const named = pidOnLine(second.message, unknown('nodal_refusal_second'));
         expect(named).not.toBeNull();
         expect(pidOnLine(second.message, FATAL)).toBe(named);
