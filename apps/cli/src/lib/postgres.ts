@@ -32,6 +32,7 @@ import {
   type LaunchOutcome,
 } from './postgres-launch.ts';
 import { applyPostgresLoggingConfig, postgresLogDirFor } from './pg-logging.ts';
+import { isStoredPasswordForm, scramSha256Verifier } from './scram-verifier.ts';
 import {
   formatForeignSkip,
   judgeClaimedPostmaster,
@@ -923,15 +924,28 @@ export function buildPgUrl(port: number, password: string): string {
 }
 
 /**
- * Escape a password for use as a Postgres string literal.
+ * The statement that sets the role's password, from a password FORM, never a
+ * password (#1282).
  *
- * ALTER USER does not accept a bind parameter for the password, so the value has
- * to be inlined. Doubling single quotes is the standard escape; the minted value
- * is base64url and contains none, but a hand-edited config.json might.
+ * ALTER ROLE takes no bind parameter for the password, so what it is given is
+ * in the statement's text, and PostgreSQL writes the text of a statement that
+ * fails to its log. Given a form PostgreSQL stores as it is (a SCRAM-SHA-256
+ * verifier, `scramSha256Verifier`, or what pg_authid already holds), that
+ * text carries no password. Anything else is refused here, before a statement
+ * exists; the value refused is not quoted in the error.
  */
-function quotePgLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+export function rolePasswordStatement(storedForm: string): string {
+  if (!isStoredPasswordForm(storedForm)) {
+    throw new Error(
+      'ROLE_PASSWORD_NOT_A_STORED_FORM: a role password is only ever set from a SCRAM-SHA-256 ' +
+        'verifier or a form PostgreSQL stores as it is; the value given is neither and was not sent',
+    );
+  }
+  return `ALTER ROLE ${PG_USER} PASSWORD '${storedForm}'`;
 }
+
+/** The statement that reads the role's password as pg_authid holds it. */
+const READ_STORED_FORM = 'SELECT rolpassword FROM pg_authid WHERE rolname = current_user';
 
 /** Why a start refused to go on: the role's password is not the install's. */
 export type PostgresPasswordFailure =
@@ -978,9 +992,22 @@ function describeDbError(err: unknown): string {
  *     per-install password, or a start cut between writing config.json and
  *     ALTER ROLE: the role is moved, then the move is READ BACK by a new login;
  *   · on neither ............................... EMBEDDED_POSTGRES_PASSWORD_REFUSED.
- * A move that fails is EMBEDDED_POSTGRES_PASSWORD_NOT_SET, with the server's
- * reason. Either error stops the start: no caller goes on with the shipped
- * password (invariant #4). The CALLER stops the cluster (`startEmbeddedPostgres`).
+ *
+ * The move sends the password's SCRAM-SHA-256 verifier, never the password
+ * (`rolePasswordStatement`, #1282). It is proven or undone: the form the role
+ * holds is read first, and if the new password is refused at read-back, that
+ * form is put back through the shipped session, still open, so the database
+ * is left on the password it had and not on one nothing opens. The server is
+ * the judge of what it accepts (it normalises a received password with
+ * SASLprep, which the verifier computed here does not): no rule on the
+ * characters of a password is decided here.
+ *
+ * A move that fails, is refused at read-back, or cannot start because the
+ * form held could not be read, is EMBEDDED_POSTGRES_PASSWORD_NOT_SET, with the
+ * server's reason and what the database was left on. Either error stops the
+ * start: no caller goes on with the shipped password (invariant #4). The
+ * CALLER stops the cluster (`startEmbeddedPostgres`). No error text carries a
+ * password or a stored form.
  *
  * `sessionAs` opens a session with a given password; injected so the decision
  * can be proven without a cluster.
@@ -1026,8 +1053,34 @@ export async function ensureRolePassword(
         err,
       );
     }
+    // The form the role holds, read before anything changes: what is put
+    // back if the change is refused. Neither it nor the password is quoted in
+    // an error.
+    let held: string;
     try {
-      await asShipped.query(`ALTER ROLE ${PG_USER} WITH PASSWORD ${quotePgLiteral(password)}`);
+      const rows = (await asShipped.query(READ_STORED_FORM)) as ReadonlyArray<{
+        rolpassword?: unknown;
+      }>;
+      const form = rows.length === 1 ? rows[0]?.rolpassword : undefined;
+      if (!isStoredPasswordForm(form)) {
+        throw new Error(
+          rows.length === 1
+            ? 'the role holds no password PostgreSQL stores as a SCRAM-SHA-256 verifier or an MD5 hash'
+            : `${String(rows.length)} rows for the role`,
+        );
+      }
+      held = form;
+    } catch (err) {
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+        'the database still has the password it was created with; the form it is stored in ' +
+          `could not be read before replacing it (${describeDbError(err)}), so nothing was changed. ` +
+          'The cluster was stopped; nothing was started.',
+        err,
+      );
+    }
+    try {
+      await asShipped.query(rolePasswordStatement(scramSha256Verifier(password)));
     } catch (err) {
       throw new EmbeddedPostgresPasswordError(
         'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
@@ -1037,24 +1090,40 @@ export async function ensureRolePassword(
         err,
       );
     }
+
+    // Read back, never inferred: ALTER ROLE returning is not the role accepting
+    // the new password. The shipped session stays open until this answers: it
+    // is the only way back once the role no longer takes the shipped password.
+    const readBack = sessionAs(password);
+    try {
+      await readBack.connect();
+    } catch (refused) {
+      const why = describeDbError(refused);
+      try {
+        await asShipped.query(rolePasswordStatement(held));
+      } catch (restoreErr) {
+        throw new EmbeddedPostgresPasswordError(
+          'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+          `ALTER ROLE returned, but the role still refuses the password in config.json: ${why}. ` +
+            'The password the database had could not be put back either: ' +
+            `${describeDbError(restoreErr)}. The role may now accept neither the password in ` +
+            'config.json nor the one the database was created with. The cluster was stopped; ' +
+            'nothing was started.',
+          refused,
+        );
+      }
+      throw new EmbeddedPostgresPasswordError(
+        'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
+        `ALTER ROLE returned, but the role still refuses the password in config.json: ${why}. ` +
+          'The database was put back on the password it had. The cluster was stopped; ' +
+          'nothing was started.',
+        refused,
+      );
+    } finally {
+      await readBack.end().catch(() => {});
+    }
   } finally {
     await asShipped.end().catch(() => {});
-  }
-
-  // Read back, never inferred: ALTER ROLE returning is not the role accepting
-  // the new password.
-  const readBack = sessionAs(password);
-  try {
-    await readBack.connect();
-  } catch (err) {
-    throw new EmbeddedPostgresPasswordError(
-      'EMBEDDED_POSTGRES_PASSWORD_NOT_SET',
-      'ALTER ROLE returned, but the role still refuses the password in config.json: ' +
-        `${describeDbError(err)}. The cluster was stopped; nothing was started.`,
-      err,
-    );
-  } finally {
-    await readBack.end().catch(() => {});
   }
   return 'replaced';
 }
