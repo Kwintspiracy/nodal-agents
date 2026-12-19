@@ -45,7 +45,7 @@ function setEnv(k: string, v: string): void {
 if (isWindows) {
   // Dans le profil de ce fichier (profile-guard.ts), retiré avec lui : le
   // courtier, dont le Node est rangé dessous, est relâché avant
-  // (setup-release-held-backends.ts).
+  // (setup-stop-sandbox-work.ts).
   home = mkdtempSync(join(homedir(), 'nodal-deny-home-'));
   dataDir = join(home, '.nodalai');
   ws = join(dataDir, 'workspaces', 'entity-1', 'ws1');
