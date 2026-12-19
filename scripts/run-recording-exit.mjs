@@ -10,12 +10,19 @@
 //
 // The command is started as given, without a shell: no quoting, no expansion,
 // and on Windows a `.cmd` (pnpm, npx) is not found; name `node` and a script.
-// What the file holds, one line:
+//
+// The file always describes THIS launch, never an earlier one on the same
+// path: it is written before the command starts, then replaced when the
+// command ends. What it holds, one line:
+//   started             the command was started and has not ended; still
+//                       there afterwards, it was cut (the launcher was killed
+//                       or timed out) before it could say how it ended
 //   <code>              the command exited with that code (0 is the only success)
 //   signal <NAME>       it was ended by a signal
 //   error <message>     it could not be started
-// The launcher exits with the command's code, or 1 when there is none. If the
-// file cannot be written, it fails loud, and the reader finds no file: red.
+// Only `0` is green for the reader. The launcher exits with the command's
+// code, or 1 when there is none. A file that cannot be written fails loud
+// BEFORE the command starts: exit 1, and the command never runs.
 //
 // Usage: node scripts/run-recording-exit.mjs <file> <command> [arguments...]
 
@@ -28,7 +35,19 @@ if (!file || !command) {
   process.exit(2);
 }
 
-const child = spawn(command, args, { stdio: 'inherit', shell: false });
+try {
+  writeFileSync(file, 'started\n');
+} catch (err) {
+  console.error(
+    `run-recording-exit: ${file} could not be written (${err.code ?? err.message}); ` +
+      `${command} was not started`,
+  );
+  process.exit(1);
+}
+
+// windowsHide: a launcher started without a console that starts a console
+// program would otherwise open a window for it.
+const child = spawn(command, args, { stdio: 'inherit', shell: false, windowsHide: true });
 child.on('error', (err) => {
   writeFileSync(file, `error ${err.message}\n`);
   console.error(`run-recording-exit: ${command} could not be started: ${err.message}`);

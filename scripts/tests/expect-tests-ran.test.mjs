@@ -1,7 +1,7 @@
 // expect-tests-ran.test.mjs — the step that makes a filtered job red when a
 // named test file ran no test.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -145,7 +145,10 @@ describe('expect-tests-ran, the command: its exit and what it says', () => {
   const dir = mkdtempSync(join(tmpdir(), 'expect-tests-ran-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const run = (...args) => {
-    const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [script, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
     return { status: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   const report = join(dir, 'report.json');
@@ -403,10 +406,13 @@ describe('run-recording-exit + expect-tests-ran, on a real vitest run', () => {
         '--reporter=json',
         `--outputFile=${report}`,
       ],
-      { cwd: root, env, encoding: 'utf8', timeout: 120_000 },
+      { cwd: root, env, encoding: 'utf8', timeout: 120_000, windowsHide: true },
     );
     const check = (...opts) =>
-      spawnSync(process.execPath, [script, ...opts, report, 'a.test.mjs'], { encoding: 'utf8' });
+      spawnSync(process.execPath, [script, ...opts, report, 'a.test.mjs'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
     return { launched, exit, report, check };
   };
 
@@ -426,6 +432,8 @@ describe('run-recording-exit + expect-tests-ran, on a real vitest run', () => {
       success: true,
       failed: 0,
     });
+    // The tripwire: the day vitest puts such errors in its report, this goes
+    // red, and the header of expect-tests-ran.mjs has to change with it.
     expect(r.check().status).toBe(0);
     const withExit = r.check('--exit-code-file', r.exit);
     expect({ status: withExit.status, stderr: withExit.stderr.trim() }).toEqual({
@@ -450,7 +458,8 @@ describe('run-recording-exit + expect-tests-ran, on a real vitest run', () => {
   });
 });
 
-describe('run-recording-exit: what it writes when there is no exit code', () => {
+describe('run-recording-exit: what it writes, and that it describes this launch', () => {
+  const script = fileURLToPath(new URL('../expect-tests-ran.mjs', import.meta.url));
   const launcher = fileURLToPath(new URL('../run-recording-exit.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'run-recording-exit-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -458,29 +467,148 @@ describe('run-recording-exit: what it writes when there is no exit code', () => 
   it('a command that cannot be started: "error <message>", exit 1', () => {
     const exit = join(dir, 'exit.txt');
     const missing = join(dir, 'no-such-program');
-    const r = spawnSync(process.execPath, [launcher, exit, missing], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [launcher, exit, missing], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
     expect(r.status).toBe(1);
     expect(readFileSync(exit, 'utf8')).toMatch(/^error spawn .*no-such-program ENOENT\n$/);
   });
 
   it('the exit code of the command, passed on', () => {
     const exit = join(dir, 'exit-3.txt');
-    const r = spawnSync(process.execPath, [
-      launcher,
-      exit,
+    const r = spawnSync(
       process.execPath,
-      '-e',
-      'process.exit(3)',
-    ]);
+      [launcher, exit, process.execPath, '-e', 'process.exit(3)'],
+      { windowsHide: true },
+    );
     expect({ status: r.status, written: readFileSync(exit, 'utf8') }).toEqual({
       status: 3,
       written: '3\n',
     });
   });
 
+  // The file describes THIS launch. A command that beats (rewrites its mark
+  // every 100 ms) until its stdin ends, then leaves an end mark. The test holds
+  // the other end of that stdin, so it ends the command once the launcher is
+  // cut. On Windows the command does not outlive the launcher at all: libuv
+  // puts a child it does not detach in a job that is killed with its parent.
+  // Either way the command is over when the end mark is there or the beat has
+  // stopped.
+  const WAITS =
+    "const fs = require('fs');" +
+    "const beat = () => fs.writeFileSync(process.argv[1] + '.running', String(Date.now()));" +
+    'beat(); setInterval(beat, 100);' +
+    'process.stdin.resume();' +
+    "process.stdin.on('end', () => { fs.writeFileSync(process.argv[1] + '.ended', ''); process.exit(0); });";
+  const until = async (what, ms = 20_000) => {
+    const deadline = Date.now() + ms;
+    while (!what()) {
+      if (Date.now() > deadline) throw new Error(`not within ${ms} ms: ${what}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  const commandOver = async (mark) => {
+    let last = readFileSync(`${mark}.running`, 'utf8');
+    let stillFor = 0;
+    await until(() => {
+      if (existsSync(`${mark}.ended`)) return true;
+      const now = readFileSync(`${mark}.running`, 'utf8');
+      stillFor = now === last ? stillFor + 1 : 0;
+      last = now;
+      return stillFor >= 20; // one second without a beat
+    });
+  };
+
+  it('while the command runs, the file holds the start state; when it ends, its code', async () => {
+    const exit = join(dir, 'running.txt');
+    writeFileSync(exit, '7\n'); // what an earlier launch on the same path left
+    const mark = join(dir, 'running-command');
+    const launched = spawn(
+      process.execPath,
+      [launcher, exit, process.execPath, '-e', WAITS, mark],
+      {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+      },
+    );
+    const launcherEnded = new Promise((r) => launched.once('exit', r));
+    await until(() => existsSync(`${mark}.running`));
+    expect(readFileSync(exit, 'utf8')).toBe('started\n');
+    launched.stdin.end();
+    expect(await launcherEnded).toBe(0);
+    expect(readFileSync(exit, 'utf8')).toBe('0\n');
+  });
+
+  it('a launch cut before its command ends: the 0 of an earlier launch is gone, "started" says it, and the check is red citing it', async () => {
+    const exit = join(dir, 'cut.txt');
+    writeFileSync(exit, '0\n'); // what an earlier launch on the same path left
+    const mark = join(dir, 'cut-command');
+    const launched = spawn(
+      process.execPath,
+      [launcher, exit, process.execPath, '-e', WAITS, mark],
+      { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
+    );
+    const launcherEnded = new Promise((r) => launched.once('exit', r));
+    await until(() => existsSync(`${mark}.running`));
+
+    // The launcher is cut (a time bound, a cancellation), not the command.
+    launched.kill('SIGKILL');
+    await launcherEnded;
+    launched.stdin.end();
+    await commandOver(mark);
+    expect(readFileSync(exit, 'utf8')).toBe('started\n');
+
+    const report = join(dir, 'cut-report.json');
+    writeFileSync(
+      report,
+      JSON.stringify({
+        success: true,
+        numFailedTestSuites: 0,
+        numFailedTests: 0,
+        numTotalTests: 1,
+        testResults: [named('src/tests/a.test.ts', ['passed', 'one'])],
+      }),
+    );
+    const check = spawnSync(
+      process.execPath,
+      [script, '--exit-code-file', exit, report, 'src/tests/a.test.ts'],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    expect({ status: check.status, said: check.stderr.split(/\r?\n/)[0] }).toEqual({
+      status: 1,
+      said: `the run did not exit with a code: started (${exit})`,
+    });
+  });
+
+  it('a file that cannot be written: exit 1, said, and the command never runs', () => {
+    const exit = join(dir, 'no-such-folder', 'exit.txt');
+    const mark = join(dir, 'ran-anyway');
+    const r = spawnSync(
+      process.execPath,
+      [
+        launcher,
+        exit,
+        process.execPath,
+        '-e',
+        "require('fs').writeFileSync(process.argv[1], '')",
+        mark,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    expect({ status: r.status, stderr: r.stderr.trim(), ran: existsSync(mark) }).toEqual({
+      status: 1,
+      stderr: `run-recording-exit: ${exit} could not be written (ENOENT); ${process.execPath} was not started`,
+      ran: false,
+    });
+  });
+
   it('no command: usage, exit 2, nothing written', () => {
     const exit = join(dir, 'never.txt');
-    const r = spawnSync(process.execPath, [launcher, exit], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [launcher, exit], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
     expect({ status: r.status, stderr: r.stderr.trim(), written: existsSync(exit) }).toEqual({
       status: 2,
       stderr: 'Usage: run-recording-exit.mjs <file> <command> [arguments...]',

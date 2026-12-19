@@ -25,7 +25,11 @@
 // under another account: Start-Process -Credential gives none, measured on CI
 // Windows, run 50441519109), the run goes through `run-recording-exit.mjs`,
 // which writes it into a file, and `--exit-code-file <file>` makes this step
-// red unless that file says 0.
+// red unless that file says 0. The file holds one of four states (see
+// run-recording-exit.mjs): `started` (written before the command starts, so a
+// launch that was cut never leaves an earlier `0` in place), `<code>`,
+// `signal <NAME>` or `error <message>`. Only `0` is green; a missing or empty
+// file is red too.
 //
 // With `--no-skip`, it also makes the job red when a case of a named file
 // did not run (skipped, pending, todo: any status other than passed or
