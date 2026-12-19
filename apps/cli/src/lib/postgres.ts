@@ -1212,6 +1212,19 @@ export function startedIdentity(dataDir: string): LockfileClaim {
 }
 
 /**
+ * What a failed start adds to its text: on Windows, after a crash, the one
+ * FATAL that no wait ever clears gets a line saying what to do about it.
+ * Anything else adds nothing.
+ */
+export function startFailureHint(message: string): string {
+  return /pre-existing shared memory block/.test(message)
+    ? '\n  → A previous Postgres crashed without releasing its Windows shared-memory ' +
+        'block. Reboot the machine to clear the orphan kernel object, then retry. ' +
+        'No data is lost; pg-data is preserved.'
+    : '';
+}
+
+/**
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
@@ -1274,15 +1287,8 @@ export async function startEmbeddedPostgres(
     identity = startedIdentity(dataDir);
   } catch (err) {
     const message = err instanceof Error && err.message ? err.message : String(err);
-    // Windows, after a crash: the hint names what to do about the one FATAL
-    // that waiting never clears.
-    const sharedMemHint = /pre-existing shared memory block/.test(message)
-      ? '\n  → A previous Postgres crashed without releasing its Windows shared-memory ' +
-        'block. Reboot the machine to clear the orphan kernel object, then retry. ' +
-        'No data is lost; pg-data is preserved.'
-      : '';
     const failed = new Error(
-      `Postgres ${alreadyInitialised ? 'start' : 'init+start'} failed: ${message}${sharedMemHint}`,
+      `Postgres ${alreadyInitialised ? 'start' : 'init+start'} failed: ${message}${startFailureHint(message)}`,
       { cause: err },
     );
     // pg_ctl can give up waiting while the server is still coming up: it is

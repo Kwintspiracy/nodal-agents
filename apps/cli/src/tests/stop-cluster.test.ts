@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import {
   describeStopResult,
   startedIdentity,
+  startFailureHint,
   stopCluster,
   withDatabaseState,
   type StopDeps,
@@ -534,5 +535,27 @@ describe('startedIdentity: the postmaster a start has just begun (#1297) @cap:in
       `${lead}: it names another folder, ${join(dataDir, '..', 'elsewhere')}`,
       `${lead}: there is no such file`,
     ]);
+  });
+});
+
+// The one line a failed start adds to Postgres's own words. No test held it
+// since it came in (4d79106dd): proven here on the texts a start gives.
+describe('startFailureHint: what a failed start adds to its text @cap:installer-et-demarrer/moteur', () => {
+  it('the shared-memory FATAL gets the line saying what to do; any other text gets nothing', () => {
+    const fatal =
+      'pg_ctl could not start the database (exit 1):\n' +
+      '2026-09-18 17:56:31.551 +08 [58844] FATAL:  pre-existing shared memory block is still in use';
+    expect(startFailureHint(fatal)).toBe(
+      '\n  → A previous Postgres crashed without releasing its Windows shared-memory ' +
+        'block. Reboot the machine to clear the orphan kernel object, then retry. ' +
+        'No data is lost; pg-data is preserved.',
+    );
+    for (const other of [
+      'pg_ctl could not start the database (exit 1):\n[4242] FATAL:  could not create any TCP/IP sockets',
+      'pg_ctl did not return within 210 s',
+      '',
+    ]) {
+      expect(startFailureHint(other)).toBe('');
+    }
   });
 });
