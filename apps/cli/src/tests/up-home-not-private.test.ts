@@ -58,18 +58,15 @@ vi.mock('../lib/already-running.ts', async (importOriginal) => {
   };
 });
 
+// The one fake of the permission module (test-kit): it replaces the whole
+// module, so no real reader runs whatever function the opening calls.
+const privacy = vi.hoisted(() => ({
+  refusal:
+    'its owner is S-1-5-21-1-2-3-1002, another account, which could change who may open it; nothing was changed',
+}));
 vi.mock('@nodal-agents/shared/private-folder', async (importOriginal) => {
-  const actual = await importOriginal<typeof PrivateFolderModule>();
-  return {
-    ...actual,
-    makeFolderPrivate: vi.fn((dir: string) => {
-      throw new actual.PrivateFolderError(
-        'PRIVATE_FOLDER_NOT_PRIVATE',
-        dir,
-        'its owner is S-1-5-21-1-2-3-1002, another account, which could change who may open it; nothing was changed',
-      );
-    }),
-  };
+  const { privateFolderAnswering } = await import('@nodal-agents/test-kit/private-folder-fake');
+  return privateFolderAnswering(await importOriginal<typeof PrivateFolderModule>(), privacy);
 });
 
 import { runUp } from '../commands/up.ts';
