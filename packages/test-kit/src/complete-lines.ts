@@ -76,9 +76,13 @@ function unreadable(file: string, index: number, line: string, why: string): Err
   );
 }
 
-/** Chaque ligne complète de `file`, lue comme du JSON. */
-export function jsonLines<T = unknown>(file: string): T[] {
-  return completeLines(file).map((line, i) => {
+/**
+ * Les lignes complètes `lines` de `file`, lues comme du JSON. Séparé de la
+ * lecture pour qu'une attente nourrisse sa décision ET son message d'une seule
+ * lecture (`untilLines`).
+ */
+export function parseJsonLines<T = unknown>(file: string, lines: string[]): T[] {
+  return lines.map((line, i) => {
     try {
       return JSON.parse(line) as T;
     } catch (err) {
@@ -87,33 +91,48 @@ export function jsonLines<T = unknown>(file: string): T[] {
   });
 }
 
+/** La ligne `index` de `file`, lue comme un pid (un entier positif) ; lève sinon. */
+export function pidOfLine(file: string, index: number, line: string): number {
+  if (!/^[1-9]\d*$/.test(line)) throw unreadable(file, index, line, 'not a pid');
+  return Number(line);
+}
+
+/** Les lignes complètes `lines` de `file`, lues comme des pids. */
+export function parsePidLines(file: string, lines: string[]): number[] {
+  return lines.map((line, i) => pidOfLine(file, i, line));
+}
+
+/** Chaque ligne complète de `file`, lue comme du JSON. */
+export function jsonLines<T = unknown>(file: string): T[] {
+  return parseJsonLines<T>(file, completeLines(file));
+}
+
 /** Chaque ligne complète de `file`, lue comme un pid (un entier positif). */
 export function pidLines(file: string): number[] {
-  return completeLines(file).map((line, i) => {
-    if (!/^[1-9]\d*$/.test(line)) throw unreadable(file, i, line, 'not a pid');
-    return Number(line);
-  });
+  return parsePidLines(file, completeLines(file));
 }
 
 /**
- * Attend que `read(file)` rende au moins `count` éléments : un FAIT, relu toutes
- * les `pollMs`, borné par `timeoutMs`. La borne atteinte, lève en disant ce
- * qui a été lu jusque-là : les lignes complètes, et si une ligne s'écrivait
- * encore. Rend ce que `read` a rendu.
+ * Attend que `parse` rende au moins `count` éléments des lignes complètes de
+ * `file` : un FAIT, relu toutes les `pollMs`, borné par `timeoutMs`. La borne
+ * atteinte, lève en disant ce que la DERNIÈRE lecture a trouvé : le compte, les
+ * lignes complètes, et si une ligne s'écrivait encore. Une seule lecture nourrit
+ * la décision et le message : ils ne peuvent pas se contredire. Rend ce que
+ * `parse` a rendu.
  */
 export async function untilLines<T>(
   file: string,
-  read: (file: string) => T[],
+  parse: (file: string, lines: string[]) => T[],
   count: number,
   opts: { what: string; timeoutMs: number; pollMs?: number },
 ): Promise<T[]> {
   const started = Date.now();
   for (;;) {
-    const got = read(file);
+    const seen = readLines(file);
+    const got = parse(file, seen.lines);
     if (got.length >= count) return got;
     const waited = Date.now() - started;
     if (waited >= opts.timeoutMs) {
-      const seen = readLines(file);
       const state = !seen.exists
         ? 'the file was never created'
         : seen.pendingBytes > 0

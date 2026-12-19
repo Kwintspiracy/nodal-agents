@@ -12,7 +12,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { jsonLines, pidLines, untilLines } from './complete-lines';
+import {
+  jsonLines,
+  parseJsonLines,
+  parsePidLines,
+  pidLines,
+  pidOfLine,
+  readLines,
+  untilLines,
+} from './complete-lines';
 import { waitForDeath, watchProcess, type ProcessWatch } from './process-watch';
 
 /** Un refus de MXC avant qu'un conteneur existe (mots d'illustration, cités comme donnée). */
@@ -41,8 +49,8 @@ export interface FakeMxcSdk {
   /**
    * Ce que le faux tient : une veille (`watchProcess`) sur chaque courtier qui
    * l'a chargé et chaque hôte qu'il a lancé, ouverte dès que leur pid est écrit.
-   * Un fichier de pids faux arrête le scan : `held()` rend ce qui était tenu
-   * avant, et `cleanup()` lève l'erreur.
+   * Une ligne qui n'est pas un pid n'est pas tenue ; les autres le sont, celles
+   * d'après comprises, et `cleanup()` lève l'erreur.
    */
   held: () => Promise<{ brokers: ProcessWatch[]; hosts: ProcessWatch[] }>;
   /**
@@ -54,6 +62,9 @@ export interface FakeMxcSdk {
   /**
    * Ferme les veilles et retire le dossier du faux. Puis, si le scan des pids a
    * trouvé un fichier faux, le lève : c'est la seule voie de cette erreur.
+   * Appelé dans un `finally`, son erreur REMPLACE celle du corps du test : il
+   * vient donc en dernier dans ce `finally`, après tout ce qui doit encore être
+   * rangé.
    */
   cleanup: () => void;
 }
@@ -165,23 +176,35 @@ export async function spawn(request) {
     hosts: new Map<number, Promise<ProcessWatch>>(),
   };
   // Le scan ne lève jamais : il tourne dans un minuteur, où une erreur sortirait
-  // du worker de test sans nommer le test en cours. Un fichier de pids faux
-  // (une ligne complète qui n'est pas un pid) est GARDÉ, le scan s'arrête, et
-  // `cleanup()` (que chaque test appelle dans son `finally`) le lève, après
-  // avoir fait son travail. Une seule voie pour cette erreur.
+  // du worker de test sans nommer le test en cours. Il tient CHAQUE ligne
+  // complète qui est un pid : une ligne fausse ne coûte qu'elle-même, et les
+  // processus dont le pid la suit sont tenus, donc arrêtés par `stop()`. La
+  // première erreur (une ligne qui n'est pas un pid, un fichier qui ne se lit
+  // pas) est GARDÉE, et `cleanup()` (que chaque test appelle dans son
+  // `finally`) la lève, après avoir fait son travail. Une seule voie.
   let scanFailure: Error | undefined;
   const scan = (): void => {
-    if (scanFailure) return;
-    try {
-      for (const [file, into] of [
-        [brokerPids, watches.brokers],
-        [pids, watches.hosts],
-      ] as const) {
-        for (const pid of pidLines(file)) if (!into.has(pid)) into.set(pid, watchProcess(pid));
+    for (const [file, into] of [
+      [brokerPids, watches.brokers],
+      [pids, watches.hosts],
+    ] as const) {
+      let lines: string[];
+      try {
+        lines = readLines(file).lines;
+      } catch (err) {
+        scanFailure ??= err as Error;
+        continue;
       }
-    } catch (err) {
-      scanFailure = err as Error;
-      clearInterval(poll);
+      lines.forEach((line, i) => {
+        let pid: number;
+        try {
+          pid = pidOfLine(file, i, line);
+        } catch (err) {
+          scanFailure ??= err as Error;
+          return;
+        }
+        if (!into.has(pid)) into.set(pid, watchProcess(pid));
+      });
     }
   };
   const poll = setInterval(scan, 25);
@@ -211,12 +234,12 @@ export async function spawn(request) {
     received: () => jsonLines<Record<string, unknown>>(record),
     spawned: () => pidLines(pids),
     untilReceived: (count, timeoutMs) =>
-      untilLines(record, (f) => jsonLines<Record<string, unknown>>(f), count, {
+      untilLines(record, parseJsonLines<Record<string, unknown>>, count, {
         what: 'requests the fake MXC SDK received',
         timeoutMs,
       }),
     untilSpawned: (count, timeoutMs) =>
-      untilLines(pids, pidLines, count, {
+      untilLines(pids, parsePidLines, count, {
         what: 'containers the fake MXC SDK started',
         timeoutMs,
       }),
@@ -236,7 +259,7 @@ export async function spawn(request) {
       }
       if (scanFailure) {
         throw new Error(
-          `fake MXC SDK: a pid file it watches is wrong, its watch stopped there: ${scanFailure.message}`,
+          `fake MXC SDK: a pid file it watches holds a wrong line, not watched: ${scanFailure.message}`,
         );
       }
     },

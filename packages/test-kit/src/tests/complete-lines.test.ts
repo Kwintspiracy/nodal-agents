@@ -7,7 +7,15 @@ import { once } from 'node:events';
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { completeLines, jsonLines, pidLines, readLines, untilLines } from '../complete-lines';
+import {
+  completeLines,
+  jsonLines,
+  parseJsonLines,
+  parsePidLines,
+  pidLines,
+  readLines,
+  untilLines,
+} from '../complete-lines';
 
 const dir = mkdtempSync(join(tmpdir(), 'nodal-complete-lines-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -83,25 +91,43 @@ describe('a bounded wait on a file being written (#1278)', () => {
     const file = fileHolding(null);
     setTimeout(() => appendFileSync(file, '{"a":1}\n{"b":'), 50);
     setTimeout(() => appendFileSync(file, '2}\n'), 150);
-    expect(await untilLines(file, jsonLines, 2, { what: 'lines', timeoutMs: 10_000 })).toEqual([
-      { a: 1 },
-      { b: 2 },
-    ]);
+    expect(await untilLines(file, parseJsonLines, 2, { what: 'lines', timeoutMs: 10_000 })).toEqual(
+      [{ a: 1 }, { b: 2 }],
+    );
   });
 
   it('at its bound, says what was read: the complete lines, and the line still being written', async () => {
     const file = fileHolding('{"a":1}\n{"b":');
     await expect(
-      untilLines(file, jsonLines, 2, { what: 'requests received', timeoutMs: 200 }),
+      untilLines(file, parseJsonLines, 2, { what: 'requests received', timeoutMs: 200 }),
     ).rejects.toThrow(
       /^requests received: 1 of 2 after \d+ ms in .*; complete lines read: \["\{\\"a\\":1\}"\]; a line was being written \(5 bytes after the last line end\)$/,
     );
   });
 
+  it('at its bound, its count and the lines it lists come from one reading, even while the file grows', async () => {
+    const file = fileHolding('{"a":0}\n');
+    // A writer that appends right after each reading: a second look at the
+    // file, for the message, would list one line more than the count.
+    const growing = (f: string, lines: string[]): unknown[] => {
+      appendFileSync(f, '{"a":1}\n');
+      return parseJsonLines(f, lines);
+    };
+    const err = await untilLines(file, growing, 1_000, { what: 'lines', timeoutMs: 100 }).then(
+      () => new Error('resolved'),
+      (e: Error) => e,
+    );
+    const said = /^lines: (\d+) of 1000 after \d+ ms in .*; complete lines read: (\[.*\]); /.exec(
+      err.message,
+    );
+    expect(said, err.message).not.toBeNull();
+    expect(JSON.parse(said![2]!)).toHaveLength(Number(said![1]));
+  });
+
   it('at its bound, says when the file was never created', async () => {
     const file = fileHolding(null);
     await expect(
-      untilLines(file, pidLines, 1, { what: 'containers started', timeoutMs: 100 }),
+      untilLines(file, parsePidLines, 1, { what: 'containers started', timeoutMs: 100 }),
     ).rejects.toThrow(
       /^containers started: 0 of 1 after \d+ ms in .*; complete lines read: \[\]; the file was never created$/,
     );

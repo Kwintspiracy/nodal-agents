@@ -283,7 +283,10 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
         opened.catch(() => undefined);
         if ('killIgnored' in machine) await opened;
         else {
-          await sdk.untilReceived(1, 2_000);
+          // Avant #1278, cette attente continuait en silence après 2 s, et le
+          // test ne demandait le courtier au faux qu'après close() (borné à
+          // 10 s) : il tolérait 12 s. La borne qui lève garde ces 12 s.
+          await sdk.untilReceived(1, 12_000);
         }
         const closing = await settled(broker.close(), 10_000);
         expect('err' in closing ? String((closing.err as Error).message) : 'resolved').toMatch(
@@ -449,7 +452,10 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       // The runner side of its output goes away; the next answer breaks.
       child.stdout?.destroy();
       ask(2);
-      await sdk.untilReceived(2, 4_000);
+      // Avant #1278, cette attente continuait en silence après 4 s, puis la
+      // sortie était attendue encore 10 s, et le courtier ne sort qu'après la
+      // seconde demande : il tolérait 14 s. La borne qui lève garde ces 14 s.
+      await sdk.untilReceived(2, 14_000);
       const code = await Promise.race([
         exited,
         new Promise<string>((r) => setTimeout(() => r('still running'), 10_000)),
@@ -461,8 +467,8 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
     } finally {
       child.kill();
       await sdk.stop();
-      sdk.cleanup();
       rmSync(dir, { recursive: true, force: true });
+      sdk.cleanup();
     }
   }, 30_000);
 
@@ -606,8 +612,8 @@ describe('MxcBroker — a broker whose script has not read anything yet (#1243) 
     } finally {
       await broker.close().catch(() => undefined);
       await sdk.stop();
-      sdk.cleanup();
       slow.cleanup();
+      sdk.cleanup();
     }
   }, 60_000);
 
@@ -638,8 +644,8 @@ describe('MxcBroker — a broker whose script has not read anything yet (#1243) 
     } finally {
       await broker.close().catch(() => undefined);
       await sdk.stop();
-      sdk.cleanup();
       slow.cleanup();
+      sdk.cleanup();
     }
   }, 60_000);
 
@@ -664,8 +670,8 @@ describe('MxcBroker — a broker whose script has not read anything yet (#1243) 
     } finally {
       await broker.close().catch(() => undefined);
       await sdk.stop();
-      sdk.cleanup();
       slow.cleanup();
+      sdk.cleanup();
     }
   }, 30_000);
 });
