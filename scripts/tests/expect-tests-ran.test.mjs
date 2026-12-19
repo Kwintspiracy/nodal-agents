@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   casesThatDidNotRun,
@@ -757,11 +757,12 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
    * failed first): on Windows it ends with its launcher (measured, the
    * `[measure]` line); on POSIX it outlives it and is killed by its number.
    */
-  const startLauncher = (exit, mark, command = WAITS) => {
-    const child = spawn(process.execPath, [launcher, exit, process.execPath, '-e', command, mark], {
-      stdio: ['pipe', 'ignore', 'ignore'],
-      windowsHide: true,
-    });
+  const startLauncher = (exit, mark, command = WAITS, nodeOptions = []) => {
+    const child = spawn(
+      process.execPath,
+      [...nodeOptions, launcher, exit, process.execPath, '-e', command, mark],
+      { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
+    );
     let ended = null;
     let held = null;
     child.once('exit', (code, signal) => {
@@ -955,6 +956,128 @@ describe('run-recording-exit: what it writes, and that it describes this launch'
               launcher: { code: 1, signal: null },
               written: `signal ${signal}\n`,
               commandAlive: false,
+            });
+          } finally {
+            await l.stop();
+          }
+        });
+      }
+    },
+  );
+
+  // POSIX only, like the describe above: the stops these cases send are
+  // signals only there. What Windows does with them is the next describe.
+  describe.skipIf(process.platform === 'win32')(
+    "a stop is the command's to answer, from the launcher's first lines to its end (POSIX: skipped on Windows, where a stop from another process is not a signal)",
+    () => {
+      it('a stop that arrives right after the command was started: passed on, never the end of the launcher alone', async () => {
+        // The launcher is held still right after its command was started: a
+        // module loaded before it (`--import`) wraps `spawn`, leaves a mark
+        // once the real `spawn` returned, and waits, bounded, for the case to
+        // allow it on. The stop is sent inside that window: whatever the
+        // launcher has not set up by then is not there when the stop comes.
+        const exit = join(dir, 'early-stop.txt');
+        const mark = join(dir, 'early-stop-command');
+        const holdAfterSpawn = join(dir, 'hold-after-spawn.mjs');
+        writeFileSync(
+          holdAfterSpawn,
+          "import childProcess from 'node:child_process';\n" +
+            "import { existsSync, writeFileSync } from 'node:fs';\n" +
+            "import { syncBuiltinESMExports } from 'node:module';\n" +
+            `const mark = ${JSON.stringify(mark)};\n` +
+            'const realSpawn = childProcess.spawn;\n' +
+            'childProcess.spawn = function (...args) {\n' +
+            '  const started = realSpawn.apply(this, args);\n' +
+            "  writeFileSync(mark + '.spawned', '');\n" +
+            '  const cell = new Int32Array(new SharedArrayBuffer(4));\n' +
+            '  const deadline = Date.now() + 20000;\n' +
+            "  while (!existsSync(mark + '.go') && Date.now() < deadline) Atomics.wait(cell, 0, 0, 20);\n" +
+            '  return started;\n' +
+            '};\n' +
+            'syncBuiltinESMExports();\n',
+        );
+        const l = startLauncher(exit, mark, WAITS, [
+          '--import',
+          pathToFileURL(holdAfterSpawn).href,
+        ]);
+        try {
+          await until(() => existsSync(`${mark}.spawned`));
+          const command = await l.holdCommand();
+          l.child.kill('SIGTERM');
+          writeFileSync(`${mark}.go`, '');
+          expect({ launcher: await l.waitEnd(), written: readFileSync(exit, 'utf8') }).toEqual({
+            launcher: { code: 1, signal: null },
+            written: 'signal SIGTERM\n',
+          });
+          expect(await commandOver(mark, command)).toBe('its pid gone');
+        } finally {
+          await l.stop();
+        }
+      });
+
+      it('a command that takes the stop and goes on: the launcher waits for it, adds no delay, and says the code it ends with', async () => {
+        const exit = join(dir, 'stop-ignored.txt');
+        const mark = join(dir, 'stop-ignored-command');
+        const TAKES_THE_STOP_AND_GOES_ON =
+          "const fs = require('fs');" +
+          SAYS_PID('.pid') +
+          "process.on('SIGTERM', () => fs.writeFileSync(process.argv[1] + '.stop-taken', ''));" +
+          'process.stdin.resume();' +
+          "process.stdin.on('end', () => { fs.writeFileSync(process.argv[1] + '.ended', ''); process.exit(5); });";
+        const l = startLauncher(exit, mark, TAKES_THE_STOP_AND_GOES_ON);
+        try {
+          const command = await l.holdCommand();
+          l.child.kill('SIGTERM');
+          await until(() => existsSync(`${mark}.stop-taken`));
+          // The command has the stop, and goes on: so does its launcher.
+          expect({
+            launcherRuns: l.ended() === null,
+            commandRuns: command.alive(),
+            written: readFileSync(exit, 'utf8'),
+          }).toEqual({ launcherRuns: true, commandRuns: true, written: 'started\n' });
+          // It ends when it chooses to, and that is what the file says.
+          l.child.stdin.end();
+          expect({ launcher: await l.waitEnd(), written: readFileSync(exit, 'utf8') }).toEqual({
+            launcher: { code: 5, signal: null },
+            written: '5\n',
+          });
+        } finally {
+          await l.stop();
+        }
+      });
+    },
+  );
+
+  // Windows only: there a stop sent by another process is not a signal. Node
+  // documents `kill()` as killing forcefully, the signal name ignored; the
+  // launcher's handlers never run. Each name the launcher listens for is sent,
+  // and what the runner answered is printed.
+  describe.runIf(process.platform === 'win32')(
+    'a stop sent to the launcher by another process ends it at once, like SIGKILL (Windows: skipped on POSIX, where it is a signal, above)',
+    () => {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        it(`kill('${signal}') on the launcher: it ends, "started" stays, its command ends with it`, async () => {
+          const exit = join(dir, `cut-by-${signal}.txt`);
+          const mark = join(dir, `cut-by-${signal}-command`);
+          const l = startLauncher(exit, mark);
+          try {
+            const command = await l.holdCommand();
+            const sent = l.child.kill(signal);
+            const end = await l.waitEnd();
+            const how = await commandOver(mark, command);
+            console.log(
+              `[measure] win32: kill('${signal}') on the launcher returned ${sent}; it ended with code ${end.code}, signal ${end.signal}; its command ended by ${how}`,
+            );
+            expect({
+              sent,
+              endedWithoutACode: end.code === null,
+              written: readFileSync(exit, 'utf8'),
+              commandOver: how,
+            }).toEqual({
+              sent: true,
+              endedWithoutACode: true,
+              written: 'started\n',
+              commandOver: 'its pid gone',
             });
           } finally {
             await l.stop();
