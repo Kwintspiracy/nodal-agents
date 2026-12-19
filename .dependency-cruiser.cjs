@@ -93,12 +93,31 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: 'node_modules' },
-    // Build OUTPUT, not source. `.next/` was already excluded; `apps/docs/out/`
-    // is the same thing for the docs site's static export (`output: 'export'`)
-    // and was producing 25 of the 26 no-orphans warnings — every emitted chunk
-    // is by definition imported by nothing. Warnings nobody can act on train
-    // people to ignore the report.
-    exclude: { path: '(^|/)(\\.next|\\.next-studio|out)/' },
+    // Build OUTPUT, not source: the gate judges the repository's code, so a
+    // build output never enters its graph. ONE definition covers them all:
+    // `dist/` (tsup, tsc), `.next/` and `.next-studio/` (Next), `out/` (the
+    // docs site's static export), at the root of a workspace package, the
+    // three globs of pnpm-workspace.yaml (apps/*, packages/*,
+    // packages/adapters/*).
+    //   - Why: after a build, `apps/cli/dist/index.js` (a bundle that inlines
+    //     packages/db) imports `pg` and turned only-db-imports-pg red, while a
+    //     fresh checkout was green. And every emitted chunk is by definition
+    //     imported by nothing (`out/` alone gave 25 of 26 no-orphans warnings):
+    //     warnings nobody can act on train people to ignore the report.
+    //   - Anchored on the workspace root, not on any folder of that name: an
+    //     npm module is a leaf the rules need (only-db-imports-pg targets one),
+    //     and 92 of the graph's 160 npm leaves sit under a `dist/` folder. An
+    //     unanchored `dist/` would drop them, turn every source file whose only
+    //     import they are into a false orphan, and disarm only-db-imports-pg
+    //     the day pg, postgres or drizzle-orm ships its entry under `dist/`.
+    //     A source folder named `out/` or `dist/` inside `src/` stays judged.
+    // scripts/tests/depcruise-build-output.test.mjs proves it: a path table,
+    // the engine itself on a throwaway tree with and without a build (the
+    // same graph, the same violation of a real rule), and every file git
+    // tracks.
+    exclude: {
+      path: '^(?:apps/[^/]+|packages/(?:adapters/)?[^/]+)/(?:dist|\\.next|\\.next-studio|out)/',
+    },
     // Not tsconfig.json: this one adds apps/web's `@/*` path alias, which the
     // root config does not carry. See tsconfig.depcruise.json for why.
     tsConfig: { fileName: 'tsconfig.depcruise.json' },
