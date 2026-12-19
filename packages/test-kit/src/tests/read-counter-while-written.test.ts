@@ -105,7 +105,7 @@ describe('a JSON object another process writes, read through readJsonObject (#12
     expect(() => readJsonObject(file)).toThrow(
       `no JSON object in ${file} (nothing written: the file is empty)`,
     );
-  }, 15_000);
+  });
 
   it('what reads as JSON but is not an object (a number, null, an array, a string) is not one', () => {
     const file = join(dir, 'not-object.json');
@@ -115,5 +115,5 @@ describe('a JSON object another process writes, read through readJsonObject (#12
         `no JSON object in ${file} (content ${JSON.stringify(text)})`,
       );
     }
-  }, 20_000);
+  });
 });

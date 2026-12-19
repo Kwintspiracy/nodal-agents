@@ -83,9 +83,11 @@ export const COUNTER_DAEMON_SOURCE = [
  * Lit la valeur qu'un AUTRE processus écrit dans `file`, en une fois, avec
  * `writeFileSync` : celui-ci crée le fichier PUIS l'écrit, et le lecteur peut le
  * trouver vide (#1278). `parse` rend la valeur, ou `undefined` quand le texte
- * n'en est pas une ; on relit alors, borné (200 × 10 ms), et un fichier qu'un
- * autre processus tient un instant (EPERM/EBUSY/EACCES, sous Windows pendant le
- * remplacement du compteur) est relu de même. À la borne, lève en disant le
+ * n'en est pas une ; on relit alors, borné. La borne est un NOMBRE de lectures
+ * (200, espacées de 10 ms au moins), pas une durée : 2 s au moins, 4 à 5 s
+ * mesurées sur CI Windows (run 50440445558). Un fichier qu'un autre processus
+ * tient un instant (EPERM/EBUSY/EACCES, sous Windows pendant le remplacement du
+ * compteur) est relu de même. À la borne, lève en disant le
  * fichier et ce qu'il contenait. Toute autre erreur de lecture (ENOENT compris :
  * attendre l'existence est l'affaire de `waitForFile`) est levée telle quelle.
  *
