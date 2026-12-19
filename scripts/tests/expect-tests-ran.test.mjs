@@ -976,6 +976,9 @@ describe('run-recording-exit: what it writes, and that once written it describes
         // once the real `spawn` returned, and waits, bounded, for the case to
         // allow it on. The stop is sent inside that window: whatever the
         // launcher has not set up by then is not there when the stop comes.
+        // The module says whether it held the window until the case allowed
+        // it on, or let the launcher go at its deadline; a window it did not
+        // hold proves nothing, and the case is red saying so.
         const exit = join(dir, 'early-stop.txt');
         const mark = join(dir, 'early-stop-command');
         const holdAfterSpawn = join(dir, 'hold-after-spawn.mjs');
@@ -992,6 +995,7 @@ describe('run-recording-exit: what it writes, and that once written it describes
             '  const cell = new Int32Array(new SharedArrayBuffer(4));\n' +
             '  const deadline = Date.now() + 20000;\n' +
             "  while (!existsSync(mark + '.go') && Date.now() < deadline) Atomics.wait(cell, 0, 0, 20);\n" +
+            "  writeFileSync(mark + '.window', existsSync(mark + '.go') ? 'held until the case allowed it on' : 'not held: its deadline came first');\n" +
             '  return started;\n' +
             '};\n' +
             'syncBuiltinESMExports();\n',
@@ -1005,7 +1009,12 @@ describe('run-recording-exit: what it writes, and that once written it describes
           const command = await l.holdCommand();
           l.child.kill('SIGTERM');
           writeFileSync(`${mark}.go`, '');
-          expect({ launcher: await l.waitEnd(), written: readFileSync(exit, 'utf8') }).toEqual({
+          const launcher = await l.waitEnd();
+          const windowHeld = existsSync(`${mark}.window`)
+            ? readFileSync(`${mark}.window`, 'utf8')
+            : 'not said: the launcher ended inside it';
+          expect({ windowHeld, launcher, written: readFileSync(exit, 'utf8') }).toEqual({
+            windowHeld: 'held until the case allowed it on',
             launcher: { code: 1, signal: null },
             written: 'signal SIGTERM\n',
           });
