@@ -21,15 +21,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { execa } from 'execa';
 import { Command } from 'commander';
-import {
-  closeSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-} from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -62,15 +55,21 @@ async function hold(pid: number): Promise<ProcessWatch> {
   return watch;
 }
 
-afterEach(() => {
-  for (const watch of spawned.splice(0)) {
-    try {
-      watch.kill('SIGKILL');
-    } finally {
-      watch.release();
+/** Kill every held process, wait (5 s at most) to see each one dead, then let go. */
+async function stopHeld(): Promise<void> {
+  const held = spawned.splice(0);
+  try {
+    for (const watch of held) watch.kill('SIGKILL');
+    const deadline = Date.now() + 5_000;
+    while (held.some((watch) => watch.alive()) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
     }
+  } finally {
+    for (const watch of held) watch.release();
   }
-});
+}
+
+afterEach(stopHeld);
 
 describe('up --detach — the flag reaches the action', () => {
   // Mirrors index.ts's registration exactly (see dev-flag.test.ts for why the
@@ -123,8 +122,12 @@ describe('up --detach — the flag reaches the action', () => {
 
 describe('detached stdio — the child owns the log file, not a pipe', () => {
   let dir: string;
-  afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
+  afterEach(async () => {
+    // The held processes first, seen dead: on Windows a service that still
+    // runs holds its working folder and its log, and the folder cannot be
+    // removed. This hook runs before the file's own (inner hooks first).
+    await stopHeld();
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
   });
 
   it('off Windows the log is opened for appending and handed to the child as one descriptor', () => {
