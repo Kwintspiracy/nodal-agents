@@ -603,7 +603,7 @@ describe("killPidTree — the members are the root's own, by the parentage rule 
     tableReturns([{ pid: LIVE_MEMBER, ppid: ROOT, ticks: YOUNGER, name: 'node.exe' }]);
 
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
-    await killPidTree(ROOT, new Set(), { handle: { pid: ROOT } });
+    await killPidTree(ROOT, new Set(), { handle: { pid: ROOT }, exited: true });
 
     expect(taskkills()).toEqual([]);
     expect(stderrLines.join('')).toContain(`KILL_UNCONFIRMED code=ROOT_UNDATED pid=${ROOT}`);
@@ -619,10 +619,29 @@ describe("killPidTree — the members are the root's own, by the parentage rule 
     ]);
 
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
-    await killPidTree(ROOT, new Set(), { handle: RECORD });
+    await killPidTree(ROOT, new Set(), { handle: RECORD, exited: true });
 
     expect(taskkills()).toEqual([['/F', '/PID', String(LIVE_MEMBER)]]);
     expect(stderrLines.join('')).not.toContain('ROOT_UNDATED');
+  });
+
+  it('an exited handle whose number another process took: that process and its children are left alone, the orphans ours left before it are swept', async () => {
+    // A service `up` started exits (ServiceExitedError), and its number is
+    // given to chrome before `up` stops it. The row on that number is chrome:
+    // never signalled, never walked from. Our worker, created before chrome,
+    // is swept; chrome's child is not.
+    const CHROMES_CHILD = process.ppid;
+    tableReturns([
+      { pid: ROOT, ppid: 4, ticks: TICK_OTHER, name: 'chrome.exe' },
+      { pid: LIVE_MEMBER, ppid: ROOT, ticks: TICK_BETWEEN, name: 'node.exe' },
+      { pid: CHROMES_CHILD, ppid: ROOT, ticks: TICK_AFTER_OTHER, name: 'chrome.exe' },
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set(), { handle: RECORD, exited: true });
+
+    expect(taskkills()).toEqual([['/F', '/PID', String(LIVE_MEMBER)]]);
+    expect(stderrLines.join('')).toContain(`KILL_REFUSED code=PID_RECYCLED pid=${ROOT}`);
   });
 
   it('walks a live handle from its own row, whatever date a record carries', async () => {
@@ -635,7 +654,7 @@ describe("killPidTree — the members are the root's own, by the parentage rule 
     ]);
 
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
-    await killPidTree(ROOT, new Set(), { handle: RECORD });
+    await killPidTree(ROOT, new Set(), { handle: RECORD, exited: false });
 
     // A handle names no identity to confirm: its root alone, then its members.
     expect(taskkills()).toEqual([

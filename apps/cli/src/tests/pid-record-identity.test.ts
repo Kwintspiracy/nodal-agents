@@ -477,12 +477,46 @@ describe('a service `up` started that has exited is still walked, from the date 
     tableAnswers([worker, `${WEB}|1|${WEB_TICK}|cmd.exe`]);
 
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
-    await killProcessTree({ pid: RUNNER } as unknown as Parameters<typeof killProcessTree>[0]);
+    // The handle of a process that has exited, as Node leaves it.
+    await killProcessTree({ pid: RUNNER, exitCode: 1, signalCode: null } as unknown as Parameters<
+      typeof killProcessTree
+    >[0]);
 
     const killed = mockExeca.mock.calls
       .filter((c) => c[0] === 'taskkill')
       .map((c) => [...(c[1] as string[])]);
     expect(killed).toEqual([['/F', '/PID', String(process.pid)]]);
+  });
+});
+
+describe('a running handle is its own row, whatever date the record carries (#844) @cap:installer-et-demarrer/moteur', () => {
+  it('stops the service and the worker it created, walked from the row the handle holds', async () => {
+    // The record carries an older date for the same number (another run's
+    // process). The child still runs: its handle holds the number, so the row
+    // is its process, and its worker is found from the row's date.
+    setPlatform('win32');
+    tableAnswers(spawnTimeRows);
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+    const ROW_TICK = '638200000000000000';
+    tableAnswers([
+      `${RUNNER}|1|${ROW_TICK}|node.exe`,
+      `${process.pid}|${RUNNER}|638200000000000001|node.exe`,
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killProcessTree({
+      pid: RUNNER,
+      exitCode: null,
+      signalCode: null,
+    } as unknown as Parameters<typeof killProcessTree>[0]);
+
+    const killed = mockExeca.mock.calls
+      .filter((c) => c[0] === 'taskkill')
+      .map((c) => [...(c[1] as string[])]);
+    expect(killed).toEqual([
+      ['/F', '/PID', String(RUNNER)],
+      ['/F', '/PID', String(process.pid)],
+    ]);
   });
 });
 
