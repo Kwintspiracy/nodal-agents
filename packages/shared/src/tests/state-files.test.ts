@@ -855,6 +855,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
   const NOT_PRIVATE = 'PRIVATE_FOLDER_NOT_PRIVATE';
   const EXPLICIT = 'PRIVATE_FOLDER_EXPLICIT_ENTRIES';
   const OTHER_OWNER = 'PRIVATE_FOLDER_OTHER_OWNER';
+  const FILE_ENTRIES = 'PRIVATE_FOLDER_FILE_ENTRIES';
   /** The two icacls.exe calls Nodal may run on a folder, in their order. */
   const SET = (dir: string): string[] => [
     dir,
@@ -1197,7 +1198,7 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     expect(planPrivacy(D, folder(`O:${ME}D:PAI(A;OICI;FA;;;${ME})`, [['C:\\n\\f', sddl]]))).toEqual(
       {
         refuse: `C:\\n\\f: an entry set on the file lets DU in, an alias of SDDL that Nodal cannot turn into the SID icacls.exe needs to remove it (D:PAI(A;;FA;;;${ME})(A;;FW;;;DU))`,
-        code: EXPLICIT,
+        code: FILE_ENTRIES,
       },
     );
   });

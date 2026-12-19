@@ -23,6 +23,7 @@ import {
   _setSystemToolTimeoutForTests,
   PRIVATE_FOLDER_ADVICE,
   PRIVATE_FOLDER_OWNER_ADVICE,
+  PRIVATE_FILE_ENTRY_ADVICE,
   PrivateFolderError,
   makeFolderPrivate,
   planPrivacy,
@@ -1342,6 +1343,32 @@ describe('a path of another owner is refused with its own remedy, not the disk a
       expect(err.message).not.toContain('NODALAI_HOME');
     });
   }
+});
+
+// An entry set on a secret FILE that Nodal cannot remove (its account is an
+// alias of SDDL whose SID Nodal does not know): the remedy is that file's
+// Properties, never the folder's, and never another folder, which would start
+// Nodal without its key.
+it('Windows, an entry set on a secret file for an alias Nodal cannot name: PRIVATE_FOLDER_FILE_ENTRIES, the file and the entry named, the remedy of the file, no other folder @cap:installer-et-demarrer/moteur', () => {
+  const ME = 'S-1-5-21-1-2-3-1001';
+  const key = 'C:\\n\\secrets.key';
+  const plan = planPrivacy('C:\\n', {
+    me: ME,
+    folder: { sddl: `O:${ME}D:PAI(A;OICI;FA;;;${ME})` },
+    files: new Map([[key, { sddl: `O:${ME}D:PAI(A;;FA;;;${ME})(A;;FW;;;DU)` }]]),
+  });
+  expect(plan).toEqual({
+    refuse: expect.stringContaining(`${key}: an entry set on the file lets DU in`),
+    code: 'PRIVATE_FOLDER_FILE_ENTRIES',
+  });
+  const { refuse, code } = plan as { refuse: string; code: 'PRIVATE_FOLDER_FILE_ENTRIES' };
+  const err = new NodalHomeNotPrivateError(new PrivateFolderError(code, 'C:\\n', refuse));
+  expect(err.message).toContain(refuse);
+  expect(err.message).toContain(PRIVATE_FILE_ENTRY_ADVICE);
+  expect(err.message).not.toContain(PRIVATE_FOLDER_ENTRIES_ADVICE);
+  expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
+  expect(err.message).not.toContain('NODALAI_HOME');
+  expect(err.message).not.toContain('another folder');
 });
 
 function currentSid(): string {

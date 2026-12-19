@@ -133,7 +133,9 @@ export function _setSystemToolTimeoutForTests(ms: number | null): void {
  * account let in, a disk that keeps no per-user permissions); it, or one of
  * its secret files, belongs to another account (`PRIVATE_FOLDER_OTHER_OWNER`:
  * the owner follows a path that is copied, restored or moved, so the remedy is
- * to give it back to the account, never to move it);
+ * to give it back to the account, never to move it); an entry set on one of
+ * its secret files that Nodal cannot remove (`PRIVATE_FOLDER_FILE_ENTRIES`:
+ * the remedy is that file's, not the folder's);
  * entries set on the folder itself let other accounts do more than read it,
  * which Nodal does not remove (`PRIVATE_FOLDER_EXPLICIT_ENTRIES`: the remedy is
  * the person's, not a move of the folder for a disk's sake); or Nodal could not
@@ -144,6 +146,7 @@ export type PrivateFolderErrorCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
   | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
   | 'PRIVATE_FOLDER_OTHER_OWNER'
+  | 'PRIVATE_FOLDER_FILE_ENTRIES'
   | 'PRIVATE_FOLDER_TOOL_TIMEOUT'
   | 'PRIVATE_FOLDER_TOOL_FAILED';
 
@@ -151,14 +154,16 @@ export type PrivateFolderErrorCode =
 export type PrivateFolderRefusalCode =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
   | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
-  | 'PRIVATE_FOLDER_OTHER_OWNER';
+  | 'PRIVATE_FOLDER_OTHER_OWNER'
+  | 'PRIVATE_FOLDER_FILE_ENTRIES';
 
 /** Whether `code` is a refusal for what was read, not a tool that failed. */
 export function isPrivacyRefusal(code: PrivateFolderErrorCode): code is PrivateFolderRefusalCode {
   return (
     code === 'PRIVATE_FOLDER_NOT_PRIVATE' ||
     code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES' ||
-    code === 'PRIVATE_FOLDER_OTHER_OWNER'
+    code === 'PRIVATE_FOLDER_OTHER_OWNER' ||
+    code === 'PRIVATE_FOLDER_FILE_ENTRIES'
   );
 }
 
@@ -213,6 +218,15 @@ export const PRIVATE_FOLDER_OWNER_ADVICE =
   'path named above, then start Nodal again: on Windows, in its Properties, Security tab, ' +
   'Advanced, Owner; on Linux and macOS, with chown. Moving the folder keeps its owner. The ' +
   'root of a drive belongs to the system: use a folder inside it.';
+
+/**
+ * What to do about an entry set on a secret FILE that Nodal cannot remove
+ * (`PRIVATE_FOLDER_FILE_ENTRIES`): the file is in the right folder, and
+ * another folder would start Nodal without it.
+ */
+export const PRIVATE_FILE_ENTRY_ADVICE =
+  'Remove the entry named above in the Properties, Security tab of the file named above, ' +
+  'then start Nodal again.';
 
 /** A permission Nodal changed, and what it was before: said once, by whoever opened the folder. */
 export interface PrivacyChange {
@@ -828,8 +842,8 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
  * what is set on a folder.
  *
  * icacls.exe takes a SID, never an alias of SDDL: an alias whose SID Nodal
- * does not know (`sidOfPrincipal`) refuses the opening, naming the entry, for
- * the person to remove.
+ * does not know (`sidOfPrincipal`) refuses the opening, naming the file and
+ * the entry, for the person to remove (`PRIVATE_FOLDER_FILE_ENTRIES`).
  *
  * The content is never rewritten: a copy written and renamed in its place
  * could lose a version written meanwhile.
@@ -844,7 +858,7 @@ function secretFileNeed(target: string, sddl: string, sid: string): Need {
   if (unnamed.length > 0) {
     return {
       refuse: `an entry set on the file lets ${unnamed.join(', ')} in, an alias of SDDL that Nodal cannot turn into the SID icacls.exe needs to remove it (${daclText(sddl)})`,
-      code: 'PRIVATE_FOLDER_EXPLICIT_ENTRIES',
+      code: 'PRIVATE_FOLDER_FILE_ENTRIES',
     };
   }
   return {
@@ -858,10 +872,12 @@ function secretFileNeed(target: string, sddl: string, sid: string): Need {
 }
 
 /**
- * The SIDs of the aliases SDDL writes for accounts and groups whose SID is the
- * same on every machine ("SID strings", Microsoft's SDDL reference). An alias
- * relative to a machine or a domain (LA, LG, DU, DA…) is not here: its SID
- * depends on where the entry was set.
+ * The SIDs of some of the aliases SDDL writes for accounts and groups whose
+ * SID is the same on every machine ("SID strings", Microsoft's SDDL
+ * reference): the usual ones, not all (built-in groups such as Backup
+ * Operators are not here). An alias relative to a machine or a domain (LA, LG,
+ * DU, DA…) cannot be: its SID depends on where the entry was set. An alias not
+ * here is refused, said, never guessed.
  */
 const SDDL_ALIAS_SIDS: Readonly<Record<string, string>> = {
   WD: 'S-1-1-0',

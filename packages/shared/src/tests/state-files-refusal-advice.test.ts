@@ -11,7 +11,8 @@ import { join } from 'node:path';
 type Code =
   | 'PRIVATE_FOLDER_NOT_PRIVATE'
   | 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
-  | 'PRIVATE_FOLDER_OTHER_OWNER';
+  | 'PRIVATE_FOLDER_OTHER_OWNER'
+  | 'PRIVATE_FOLDER_FILE_ENTRIES';
 const privacy = vi.hoisted(() => ({
   refusal: null as string | null,
   code: undefined as Code | undefined,
@@ -21,7 +22,8 @@ vi.mock('../private-folder', async (importOriginal) => {
   return privateFolderAnswering(await importOriginal(), privacy);
 });
 
-const { PRIVATE_FOLDER_ADVICE, PRIVATE_FOLDER_OWNER_ADVICE } = await import('../private-folder');
+const { PRIVATE_FILE_ENTRY_ADVICE, PRIVATE_FOLDER_ADVICE, PRIVATE_FOLDER_OWNER_ADVICE } =
+  await import('../private-folder');
 const { PRIVATE_FOLDER_ENTRIES_ADVICE, createStateFile, StateFileError } =
   await import('../state-files');
 
@@ -60,6 +62,14 @@ describe('a refused secret write says the remedy of its cause @cap:installer-et-
     expect(err.message).toContain(PRIVATE_FOLDER_OWNER_ADVICE);
     expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
     expect(err.message).not.toContain(PRIVATE_FOLDER_ENTRIES_ADVICE);
+  });
+
+  it("an entry on a secret file Nodal cannot remove: the file's remedy, no folder advice", () => {
+    const err = refusalFor('PRIVATE_FOLDER_FILE_ENTRIES');
+    expect(err.message).toContain(PRIVATE_FILE_ENTRY_ADVICE);
+    expect(err.message).not.toContain(PRIVATE_FOLDER_ENTRIES_ADVICE);
+    expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
+    expect(err.message).not.toContain(PRIVATE_FOLDER_OWNER_ADVICE);
   });
 
   it('entries set on the folder: the entries advice only', () => {

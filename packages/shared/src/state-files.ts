@@ -58,6 +58,7 @@ import { dirname, posix, win32 } from 'node:path';
 import {
   PRIVATE_FOLDER_ADVICE,
   PRIVATE_FOLDER_OWNER_ADVICE,
+  PRIVATE_FILE_ENTRY_ADVICE,
   isPrivacyRefusal,
   PrivateFolderError,
   assertPrivateFolder,
@@ -366,7 +367,9 @@ function notPrivate(target: string, err: PrivateFolderError): StateFileError {
         ? PRIVATE_FOLDER_ENTRIES_ADVICE
         : err.code === 'PRIVATE_FOLDER_OTHER_OWNER'
           ? PRIVATE_FOLDER_OWNER_ADVICE
-          : PRIVATE_FOLDER_ADVICE),
+          : err.code === 'PRIVATE_FOLDER_FILE_ENTRIES'
+            ? PRIVATE_FILE_ENTRY_ADVICE
+            : PRIVATE_FOLDER_ADVICE),
   );
 }
 
