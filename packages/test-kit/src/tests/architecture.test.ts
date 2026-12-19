@@ -19,6 +19,9 @@ import {
   scanForTerminalSendOutsideOutbox,
   scanFilesForDeliverableTypeLiterals,
   scanForFsWritesOutsideGuard,
+  scanForOwnServerByName,
+  scanForEmbeddedDbClientNames,
+  type Violation,
 } from '../index';
 import { mkdtempSourceTree } from '../source-files';
 
@@ -472,5 +475,129 @@ describe('scanForNodalHomeCopies (NODALAI_HOME)', () => {
   it('reports the host file too when it is not skipped', () => {
     const v = scanForNodalHomeCopies({ srcDir: own });
     expect(v.some((x) => x.file.endsWith('host.ts'))).toBe(true);
+  });
+});
+
+describe('scanForOwnServerByName (#1225: a server of the install is called on its address, never on a name)', () => {
+  let tree: string;
+  beforeAll(() => {
+    tree = mkdtempSourceTree('archi-own-server-');
+    const files: Record<string, string> = {
+      // The host of a URL is what follows `//`, or the `@` of its credentials.
+      'http.ts': 'const u = `http://localhost:${port}/api/health`;\n',
+      'pg.ts': 'const u = `postgresql://user:${pw}@localhost:${port}/db`;\n',
+      // Not the install's ports, or not by name: not aimed at.
+      'literal.ts': "const u = 'http://localhost:11434/v1';\n",
+      'address.ts': 'const u = `postgresql://user:${pw}@127.0.0.1:${port}/db`;\n',
+      'mail.ts': "const who = 'root@localhost';\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
+  });
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+
+  it('reports the name in the host position, after `//` or after credentials', () => {
+    const v = scanForOwnServerByName({ srcDir: tree });
+    expect(v.map((x) => x.file.split(/[\\/]/).pop()).sort()).toEqual(['http.ts', 'pg.ts']);
+    expect(v.every((x) => x.rule === 'own-server-by-name')).toBe(true);
+  });
+});
+
+describe('scanForEmbeddedDbClientNames (#1258: the embedded database client is named in one function only)', () => {
+  // The names are assembled here at run time, so that this file is not itself
+  // a mention the repository-wide scan has to allow.
+  const client = 'getPg' + 'Client';
+  const create = 'create' + 'Database';
+  const drop = 'drop' + 'Database';
+  let tree: string;
+  beforeAll(() => {
+    tree = mkdtempSourceTree('archi-db-client-');
+    const files: Record<string, string> = {
+      'direct.ts': `const c = pg.${client}('postgres');\n`,
+      'with-host.ts': `const c = pg.${client}(db, host);\n`,
+      'multiline.ts': `const c = pg.${client}(\n  'postgres',\n  host,\n);\n`,
+      'bound.ts': `const open = pg.${client}.bind(pg);\n`,
+      'renamed.ts': `const { ${client}: open } = pg;\n`,
+      'spread.ts': `const c = pg.${client}(...args);\n`,
+      'optional.ts': `const c = pg.${client}?.('postgres');\n`,
+      'computed.ts': `const c = pg['${client}']('postgres');\n`,
+      'create.ts': `await pg.${create}(name);\n`,
+      'drop.ts': `await pg.${drop}(name);\n`,
+      'comment.ts': `// the package's ${client} connects to localhost\n`,
+      'type.ts': `interface Source { ${client}(database: string, host: string): unknown }\n`,
+      // Not caught: a name assembled at run time.
+      'assembled.ts': "const c = pg['getPg' + 'Client']('postgres');\n",
+      'other.ts': 'const c = installDbClient(pg, name);\n',
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text);
+  });
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+
+  it('reports every mention of the names, whatever the syntax around them, and no other line', () => {
+    const v = scanForEmbeddedDbClientNames({ srcDir: tree });
+    expect(v.map((x) => `${x.file.split(/[\\/]/).pop()}:${x.line}`).sort()).toEqual([
+      'bound.ts:1',
+      'comment.ts:1',
+      'computed.ts:1',
+      'create.ts:1',
+      'direct.ts:1',
+      'drop.ts:1',
+      'multiline.ts:1',
+      'optional.ts:1',
+      'renamed.ts:1',
+      'spread.ts:1',
+      'type.ts:1',
+      'with-host.ts:1',
+    ]);
+    expect(v.every((x) => x.rule === 'embedded-db-client-name')).toBe(true);
+  });
+});
+
+describe('the three repository-wide scanners read every kind of source the repository can execute', () => {
+  // Written out here, not read from EXECUTABLE_SOURCE_EXTENSIONS: a kind
+  // dropped from the constant must turn this red, not shrink the test with it.
+  const KINDS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+  const client = 'getPg' + 'Client';
+  const scanners: Array<{
+    name: string;
+    line: string;
+    scan: (o: { srcDir: string }) => Violation[];
+  }> = [
+    {
+      name: 'scanForOwnServerByName',
+      line: 'const u = `http://localhost:${port}/api/health`;\n',
+      scan: scanForOwnServerByName,
+    },
+    {
+      name: 'scanForEmbeddedDbClientNames',
+      line: `const c = pg.${client}('postgres');\n`,
+      scan: scanForEmbeddedDbClientNames,
+    },
+    {
+      name: 'scanForMcpToolPrefixCopies',
+      line: "const p = (s) => s.replace(/[^a-z0-9]+/gi, '_');\n",
+      scan: scanForMcpToolPrefixCopies,
+    },
+  ];
+  const trees: string[] = [];
+  afterAll(() => {
+    for (const tree of trees) rmSync(tree, { recursive: true, force: true });
+  });
+
+  it('one file of each kind, the same line in each: every scanner reports all eight', () => {
+    const read: Record<string, string[]> = {};
+    for (const { name, line, scan } of scanners) {
+      const tree = mkdtempSourceTree('archi-kinds-');
+      trees.push(tree);
+      for (const kind of KINDS) writeFileSync(join(tree, `copy${kind}`), line);
+      read[name] = scan({ srcDir: tree })
+        .map((x) => x.file.split(/[\\/]/).pop() ?? '')
+        .sort();
+    }
+    const all = KINDS.map((kind) => `copy${kind}`).sort();
+    expect(read).toEqual({
+      scanForOwnServerByName: all,
+      scanForEmbeddedDbClientNames: all,
+      scanForMcpToolPrefixCopies: all,
+    });
   });
 });

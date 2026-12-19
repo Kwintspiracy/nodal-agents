@@ -38,7 +38,7 @@ describe('the bench under NODALAI_HOME', () => {
       JSON.stringify({ ports: { postgres: 25532, web: 3100 }, postgresPassword: 'p w' }),
     );
     const { stackDatabaseUrl, stackWebUrl } = await import('../stack');
-    expect(stackDatabaseUrl()).toBe('postgresql://nodalai:p%20w@localhost:25532/nodalai');
+    expect(stackDatabaseUrl()).toBe('postgresql://nodalai:p%20w@127.0.0.1:25532/nodalai');
     expect(stackWebUrl()).toBe('http://localhost:3100');
   });
 

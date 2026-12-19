@@ -44,7 +44,7 @@ import { readPids, recordServiceTree, waitForPidDead } from '../lib/processes.ts
 import { processTable } from './process-table-available.ts';
 
 const PASSWORD = 'nodalai-down-fresh-pw';
-const port = await findFreePort(25520);
+const port = await findFreePort('postgres', 25520);
 const pgCtl = await resolvePgCtl();
 const logDir = join(home, 'logs');
 

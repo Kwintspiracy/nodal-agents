@@ -90,6 +90,27 @@ describe('buildEnvForRunner', () => {
 
 // ── buildEnvForWeb ────────────────────────────────────────────────────────────
 
+describe('each server is told its own port and bind, and no list of twins @cap:installer-et-demarrer/moteur', () => {
+  // Every port a browser reaches by `localhost` is held on both loopback
+  // addresses, by the server itself (packages/shared/src/loopback-twin.ts): it
+  // derives its twin from the port and the address it listens on, so those two
+  // are all the launcher hands it. No list of twins travels between processes.
+  for (const [bind, address] of [
+    ['loopback', '127.0.0.1'],
+    ['lan', '0.0.0.0'],
+  ] as const) {
+    it(`${bind}: the runner gets PORT and BIND, the dashboard PORT and HOSTNAME, both ${address}`, () => {
+      const config = { ...BASE_CONFIG, bind, ports: { web: 4100, runner: 4101, postgres: 4102 } };
+      const runner = buildEnvForRunner(config, DB_URL);
+      const web = buildEnvForWeb(config, DB_URL);
+      expect([runner['PORT'], runner['BIND']]).toEqual(['4101', address]);
+      expect([web['PORT'], web['HOSTNAME']]).toEqual(['4100', address]);
+      expect(runner['LOOPBACK_TWINS']).toBeUndefined();
+      expect(web['LOOPBACK_TWINS']).toBeUndefined();
+    });
+  }
+});
+
 describe('buildEnvForWeb', () => {
   it('sets AUTH_MODE=local-trust for loopback', () => {
     const env = buildEnvForWeb(BASE_CONFIG, DB_URL);

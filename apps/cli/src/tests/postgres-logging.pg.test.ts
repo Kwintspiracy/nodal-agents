@@ -24,6 +24,12 @@ import { watchProcess } from '@nodal-agents/test-kit';
 import { embeddedPostgres } from './embedded-postgres-available.ts';
 
 const canStartCluster = embeddedPostgres.available;
+if (!canStartCluster) {
+  console.warn(
+    '\n[tests] SKIPPING the real-cluster logging cases. The logging SETTINGS are\n' +
+      '        still proven, unconditionally, by pg-logging.test.ts.\n',
+  );
+}
 
 // The budget is EXPLICIT because `apps/cli/vitest.config.ts` sets none, so
 // vitest's 10s default applied here — and stopping a cluster means

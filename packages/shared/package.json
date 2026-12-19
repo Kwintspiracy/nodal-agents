@@ -16,6 +16,7 @@
     "./nodal-config": "./src/nodal-config.ts",
     "./nodal-instances": "./src/nodal-instances.ts",
     "./own-server": "./src/own-server.ts",
+    "./loopback-twin": "./src/loopback-twin.ts",
     "./sandbox-settings": "./src/sandbox-settings.ts",
     "./node-guard": "./src/node-guard.ts",
     "./node-version": "./src/node-version.ts",

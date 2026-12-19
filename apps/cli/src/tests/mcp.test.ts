@@ -30,7 +30,7 @@ describe('resolveMcpServeOptions', () => {
     // Le mot de passe doit être percent-encodé — un `@` brut pointerait l'URL
     // sur un autre hôte en silence (même piège que buildPgUrl documente).
     expect(opts.databaseUrl).toBe(
-      `postgresql://nodalai:${encodeURIComponent(PG_PASSWORD)}@localhost:25441/nodalai`,
+      `postgresql://nodalai:${encodeURIComponent(PG_PASSWORD)}@127.0.0.1:25441/nodalai`,
     );
     expect(opts.databaseUrl).not.toContain('p@ss');
   });

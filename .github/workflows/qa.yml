@@ -113,6 +113,11 @@ jobs:
       - name: Couverture par paquet
         timeout-minutes: 35
         continue-on-error: true
+        # Le runner Linux démarre un vrai cluster embarqué : un démarrage raté y
+        # est une erreur, jamais un saut (apps/cli/src/tests/cluster-probe.ts),
+        # comme dans ci.yml.
+        env:
+          NODAL_REAL_POSTGRES: '1'
         run: |
           hors_mesure=$(node apps/qa/collect.mjs --hors-mesure)
           echo "hors mesure (volontaire) : ${hors_mesure:-aucun}"

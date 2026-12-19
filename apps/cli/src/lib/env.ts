@@ -217,7 +217,7 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     PORT: String(config.ports.web),
     // BIND mirrors the runner's binding so /settings → Network can render the
     // "restart required" banner when the configured value drifts from runtime.
-    // The web itself doesn't bind on this — Next.js listens on 0.0.0.0 anyway.
+    // The web listens on HOSTNAME below, the same address.
     BIND: bind,
     NODE_ENV: 'production',
     // AUTH_SECRET is required by better-auth in local-auth mode; harmless in
@@ -248,7 +248,10 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // HOSTNAME to an arbitrary identifier (e.g. a runner ID), which Next
     // would interpret as the hostname to bind on — usually resolving via
     // /etc/hosts to 127.0.0.1 only, breaking port forwarding and the
-    // `localhost:3000` healthcheck. Pin to the loopback/lan choice.
+    // `localhost:3000` healthcheck. Pin to the loopback/lan choice. `next dev`
+    // and `next start` ignore it: `spawnWeb` hands them the same value as -H.
+    // The dashboard also reads it to hold the twin of its port on the other
+    // loopback address (apps/web/src/instrumentation.ts).
     HOSTNAME: bind,
   };
 

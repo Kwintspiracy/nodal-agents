@@ -23,6 +23,7 @@
       "cache": false,
       "passThroughEnv": [
         "NODAL_VITEST_REPORT_DIR",
+        "NODAL_REAL_POSTGRES",
         "LOCALAPPDATA",
         "USERNAME",
         "USERDOMAIN",
