@@ -1377,17 +1377,40 @@ export async function prepareStartedCluster(deps: {
   return { passwordReplaced, vectorAvailable };
 }
 
+/** The binaries of the cluster, once their folder was asked for `dataDir`. */
+export interface CheckedClusterBinaries {
+  readonly bins: ClusterBinaries;
+  readonly dataDir: string;
+}
+
+/**
+ * The binaries a start of `dataDir` launches, their folder refused first when
+ * its programs cannot be launched from it or the shell would rewrite it
+ * (`refuseBinaryFolder`), at the moment the start is at: a creation when
+ * `dataDir` holds no cluster yet, a start otherwise. Writes nothing: `up` asks
+ * it before its start lock, its home and its config, so a refusal leaves
+ * nothing behind.
+ */
+export async function checkedClusterBinaries(dataDir: string): Promise<CheckedClusterBinaries> {
+  const bins = await clusterBinaries();
+  const moment = existsSync(join(dataDir, 'PG_VERSION')) ? 'start' : 'create';
+  await refuseBinaryFolder(bins.bin, launchEnv(dataDir), moment);
+  return { bins, dataDir };
+}
+
 /**
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
- * Root is refused by its caller, `runUp`, before anything is written
- * (`refuseRoot`, #1277). Then, in this order, and nothing is created or
- * launched before the refusal of the folder:
+ * Root is refused by its caller, `withStartedDatabase`, before anything is
+ * written (`refuseRoot`, #1277). Then, in this order, and nothing is created
+ * or launched before the refusal of the folder:
  *   1. root: refused before this is called;
- *   2. the folder of the binaries is refused when the system shell would
- *      rewrite it (#1279; `refuseBinaryFolder`): asked once, before the first
- *      program this start launches, with the environment every launch gets;
+ *   2. the folder of the binaries is refused when its programs cannot be
+ *      launched from it or the system shell would rewrite it (#1279;
+ *      `checkedClusterBinaries`): asked once, by `up` before it writes
+ *      anything (passed in as `checked`), or here, before the first program
+ *      this start launches, with the environment every launch gets;
  *   3. a missing cluster is created whole (`createCluster`);
  *   4. the logging settings are written (issue #111), a stale lockfile is
  *      removed, and the cluster is started by `pg_ctl start -w`
@@ -1430,17 +1453,25 @@ export async function startEmbeddedPostgres(
   // without writing into the user's own `~/.nodalai/logs/`.
   logDirectory: string = postgresLogDirFor(dataDir),
   stopRequest: AbortSignal | null = null,
+  // The binaries already checked for this data directory, by a caller that
+  // asks before it writes anything (`up`): asked here otherwise. Either way the
+  // folder is asked once, before the first launch.
+  checked: CheckedClusterBinaries | null = null,
 ): Promise<PostgresHandle> {
   const stopAsked = (): boolean => stopRequest?.aborted === true;
   // What a stop of this start may take: what remains of the request's
   // deadline once one was made, the full budget otherwise.
   const stopBudget = (): number => Math.max(0, stopDeadline(stopRequest) - Date.now());
-  const bins = await clusterBinaries();
+  if (checked !== null && checked.dataDir !== dataDir) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_BINARIES_CHECKED_ELSEWHERE: the binaries were checked for ${checked.dataDir}, not ${dataDir}`,
+    );
+  }
+  const { bins } = checked ?? (await checkedClusterBinaries(dataDir));
   const env = launchEnv(dataDir);
   // A cluster already exists when the data directory has its PG_VERSION: this
   // version creates the data directory whole, by rename (createCluster).
   const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
-  await refuseBinaryFolder(bins.bin, env, alreadyInitialised ? 'start' : 'create');
 
   let started = false;
   // The postmaster this start began, as `postmaster.pid` names it once

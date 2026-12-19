@@ -1,0 +1,72 @@
+// posix-shell-question.test.ts — the REAL `/bin/sh` asked how it reads the
+// folder of the binaries (#1279).
+//
+// Before initdb hands the server's path to `/bin/sh -c` inside double quotes,
+// Nodal asks that shell to print the path the same way
+// (`refuseFolderTheShellRewrites`, postgres-launch.ts) and refuses a name it
+// gives back otherwise, or cannot run at all. No pattern decides: the shell
+// does. A `$` that starts no expansion is left as it is, and such a folder is
+// not refused; a variable, a backquote, a `"`, a backslash before a backslash
+// are rewritten or stop the line, and are.
+//
+// Nothing but the shell runs: no database, no Node child. Each folder is
+// created under a temporary directory, since the question runs in it. Skipped
+// on Windows, where the shell asked is `cmd.exe` (the `windows-install-folder-
+// refusals` job of CI Windows asks the real one).
+
+import { afterAll, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { refuseFolderTheShellRewrites } from '../lib/postgres-launch.ts';
+
+const ON_WINDOWS = process.platform === 'win32';
+const root = ON_WINDOWS ? '' : mkdtempSync(join(tmpdir(), 'nodal-sh-question-'));
+afterAll(() => {
+  if (root !== '') rmSync(root, { recursive: true, force: true });
+});
+
+/** A binaries folder under `root`, its parent named `name`. */
+function folder(name: string): string {
+  const bin = join(root, name, 'bin');
+  mkdirSync(bin, { recursive: true });
+  return bin;
+}
+
+const outcome = (p: Promise<void>): Promise<string> =>
+  p.then(
+    () => 'passes',
+    (e: unknown) => (e instanceof Error ? e.message.split(':')[0]! : String(e)),
+  );
+
+describe.skipIf(ON_WINDOWS)(
+  'the real /bin/sh decides which folder is refused (skipped on Windows: the shell there is cmd.exe) @cap:installer-et-demarrer/moteur',
+  () => {
+    it('a `$` that starts no expansion is left as it is: the folder passes', async () => {
+      const seen: Record<string, string> = {};
+      for (const name of ['nodal$', 'a$ b', 'a$.b']) {
+        seen[name] = await outcome(refuseFolderTheShellRewrites(folder(name), process.env));
+      }
+      expect(seen).toEqual({ nodal$: 'passes', 'a$ b': 'passes', 'a$.b': 'passes' });
+    });
+
+    it('a variable, a backquote, a `"`, a backslash before a backslash are rewritten: refused', async () => {
+      const seen: Record<string, string> = {};
+      for (const name of ['$HOME', 'a`b', 'a"b', 'a\\\\b']) {
+        seen[name] = await outcome(refuseFolderTheShellRewrites(folder(name), process.env));
+      }
+      expect(seen).toEqual({
+        $HOME: 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+        'a`b': 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+        'a"b': 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+        'a\\\\b': 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+      });
+    });
+
+    it('a backslash before another letter is left as it is: the folder passes', async () => {
+      expect(await outcome(refuseFolderTheShellRewrites(folder('a\\b'), process.env))).toBe(
+        'passes',
+      );
+    });
+  },
+);

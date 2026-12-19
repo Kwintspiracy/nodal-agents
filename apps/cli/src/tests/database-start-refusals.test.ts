@@ -7,16 +7,18 @@
 //   - root, in `withStartedDatabase`, the database stage of every `up`
 //     (foreground, `--detach`, the restart of `update`): the refusal comes out,
 //     and neither the probe of the binaries nor the instance's home was reached;
-//   - the folder of the binaries, in `startEmbeddedPostgres`, the one start of
-//     the database: a folder its programs cannot be launched from comes out
-//     named, and the data folder was not created.
+//   - the folder of the binaries, in `withStartedDatabase` too, right after the
+//     binaries are known: refused, named, and neither the home nor anything in
+//     it exists; and in `startEmbeddedPostgres` for a caller that did not ask
+//     first: refused, and the data folder was not created.
 // The real refusals, as root in a container and from rewritten folders on
 // Windows, are the `root-refusal` job of ci.yml and the
 // `windows-install-folder-refusals` job of ci-windows.yml.
 //
-// Nothing is launched: root is answered by the test, and the binaries' folder
-// is a name that no system can launch from (a `;` on Windows, a `$` at the
-// creation elsewhere), refused before any program is started.
+// No database program is launched: root is answered by the test, and the
+// binaries' folder is one their programs cannot be launched from: a `;` on
+// Windows, refused before anything runs; elsewhere a name holding `$HOME`,
+// which the real `/bin/sh` rewrites when it is asked.
 
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -34,14 +36,22 @@ const isolated = await vi.hoisted(async () => {
   process.env['NODALAI_HOME'] = join(root, 'home');
   process.env['USERPROFILE'] = join(root, 'user');
   process.env['HOME'] = join(root, 'user');
-  return root;
+  // A folder no program can be launched from, on this system, at a creation.
+  // Elsewhere than Windows it exists: the shell is asked from inside it.
+  const unlaunchable =
+    process.platform === 'win32' ? 'C:\\no;where\\bin' : join(root, 'no$HOME', 'bin');
+  if (process.platform !== 'win32') mkdirSync(unlaunchable, { recursive: true });
+  return { root, unlaunchable };
 });
-afterAll(() => rmSync(isolated, { recursive: true, force: true }));
+afterAll(() => rmSync(isolated.root, { recursive: true, force: true }));
 
-/** A folder no program can be launched from, on this system, at a creation. */
-const UNLAUNCHABLE_BIN = process.platform === 'win32' ? 'C:\\no;where\\bin' : '/opt/no$where/bin';
+const UNLAUNCHABLE_BIN = isolated.unlaunchable;
+const REFUSED =
+  process.platform === 'win32'
+    ? 'EMBEDDED_POSTGRES_FOLDER_UNLOADABLE'
+    : 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN';
 
-const answers = vi.hoisted(() => ({ root: false }));
+const answers = vi.hoisted(() => ({ root: false, probeOk: false }));
 
 vi.mock('../lib/postgres-launch.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof LaunchModule>();
@@ -65,6 +75,7 @@ vi.mock('../lib/embedded-postgres-binaries.ts', async (importOriginal) => {
   return {
     ...actual,
     probeEmbeddedPostgres: async () => {
+      if (answers.probeOk) return { ok: true, packageName: '@embedded-postgres/test' };
       throw new Error(PROBE_REACHED);
     },
   };
@@ -101,8 +112,24 @@ describe('root is refused first in every database stage @cap:installer-et-demarr
   });
 });
 
-describe('the folder of the binaries is refused before the database is created @cap:installer-et-demarrer/moteur', () => {
-  it('a folder its programs cannot be launched from: named, and the data folder never created', async () => {
+describe('the folder of the binaries is refused before anything is written @cap:installer-et-demarrer/moteur', () => {
+  for (const detach of [false, true]) {
+    it(`${detach ? 'detached' : 'foreground'}: up's database stage refuses the folder, named, and the home does not exist`, async () => {
+      answers.probeOk = true;
+      try {
+        const message = await failureOf(withStartedDatabase({ detach }, async () => {}));
+        expect({
+          message: message.split(':')[0],
+          names: message.includes(UNLAUNCHABLE_BIN),
+          home: existsSync(process.env['NODALAI_HOME']!),
+        }).toEqual({ message: REFUSED, names: true, home: false });
+      } finally {
+        answers.probeOk = false;
+      }
+    });
+  }
+
+  it('a caller of startEmbeddedPostgres that did not ask first: refused, named, and the data folder never created', async () => {
     const root = mkdtempSync(join(tmpdir(), 'nodal-folder-refusal-'));
     try {
       const dataDir = join(root, 'pg-data');
@@ -112,17 +139,8 @@ describe('the folder of the binaries is refused before the database is created @
       expect({
         message: message.split(':')[0],
         names: message.includes(UNLAUNCHABLE_BIN),
-        created: message.includes('Nothing was created'),
         dataDir: existsSync(dataDir),
-      }).toEqual({
-        message:
-          process.platform === 'win32'
-            ? 'EMBEDDED_POSTGRES_FOLDER_UNLOADABLE'
-            : 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
-        names: true,
-        created: true,
-        dataDir: false,
-      });
+      }).toEqual({ message: REFUSED, names: true, dataDir: false });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

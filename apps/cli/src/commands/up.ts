@@ -19,6 +19,8 @@ import {
 } from '../lib/config.ts';
 import {
   startEmbeddedPostgres,
+  checkedClusterBinaries,
+  type CheckedClusterBinaries,
   runMigrations,
   findMigrationGaps,
   repairMigrations,
@@ -270,6 +272,15 @@ export async function withStartedDatabase<T>(
     throw new EmbeddedPostgresUnavailableError(binaries.reason, binaries.message);
   }
 
+  // ── 0a2. The folder of the binaries (#1279) ──────────────────────────────
+  //
+  // Asked once, now, before anything is written (the VC++ runtime below, the
+  // lock, the home, the config): a folder Postgres's programs cannot be
+  // launched from, or whose name the system shell would rewrite, is refused,
+  // named, and leaves nothing behind (`checkedClusterBinaries`). The database's
+  // start gets these binaries and does not ask again.
+  const binariesChecked = await checkedClusterBinaries(PG_DATA_DIR);
+
   // ── 0b. Windows: the VC++ runtime the database binaries need (0.9.7) ──────
   //
   // Placed next to postgres.exe from the copy the pack carries, so that a
@@ -322,13 +333,17 @@ export async function withStartedDatabase<T>(
     );
   }
   try {
-    return await then(await startDatabase(opts, startLock));
+    return await then(await startDatabase(opts, startLock, binariesChecked));
   } finally {
     startLock.release();
   }
 }
 
-async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<StartedDatabase> {
+async function startDatabase(
+  opts: RunUpOptions,
+  startLock: StartLock,
+  binariesChecked: CheckedClusterBinaries,
+): Promise<StartedDatabase> {
   // ── 1.1 Open this instance's home ─────────────────────────────────────────
   // Every boot, not only the first: an existing config writes nothing, and the
   // home must still be declared in the per-user registry before Postgres or
@@ -1020,6 +1035,7 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
     pgPassword,
     undefined,
     stopRequest.signal,
+    binariesChecked,
   );
   let pg: PostgresHandle;
   try {

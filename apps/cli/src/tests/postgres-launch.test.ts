@@ -34,7 +34,7 @@ import {
   refuseBinaryFolder,
   refuseFolderTheShellRewrites,
   refuseRoot,
-  rewrittenInsideDoubleQuotes,
+  posixShellQuestionLine,
   runPgCtlStop,
   runsAsRoot,
   SHELL_QUESTION_TIMEOUT_MS,
@@ -151,7 +151,8 @@ describe('every launch of a Postgres program @cap:installer-et-demarrer/moteur',
       mkdirSync(logDir, { recursive: true });
       const fake = fakeSpawner((child, call) => {
         // The shell question answers with the folder as asked.
-        if (call.args[0] === '/c') exits(0, `${canonicalBinPath(bins.bin)}\r\n`)(child, call);
+        if (call.args[0] === '/c' || call.args[0] === '-c')
+          exits(0, `${canonicalBinPath(bins.bin)}\r\n`)(child, call);
         else exits(0)(child, call);
       });
       const env = { PGDATA: join(root, 'data'), COMSPEC: 'C:\\Windows\\system32\\cmd.exe' };
@@ -172,13 +173,11 @@ describe('every launch of a Postgres program @cap:installer-et-demarrer/moteur',
         spawner: fake.spawner,
       });
       await runPgCtlStop(bins, env, fake.spawner);
-      if (system === 'win32') {
-        await refuseFolderTheShellRewrites(bins.bin, env, {
-          spawner: fake.spawner,
-          nodePath: 'node',
-        });
-      }
-      expect(fake.calls).toHaveLength(system === 'win32' ? 4 : 3);
+      await refuseFolderTheShellRewrites(bins.bin, env, {
+        spawner: fake.spawner,
+        nodePath: 'node',
+      });
+      expect(fake.calls).toHaveLength(4);
       for (const call of fake.calls) expectContained(call, system === 'win32' ? 'win32' : 'posix');
     }
   });
@@ -554,36 +553,80 @@ describe('pg_ctl stop @cap:installer-et-demarrer/moteur', () => {
 });
 
 describe('the folder of the binaries, refused before any launch @cap:installer-et-demarrer/moteur', () => {
-  it('POSIX: the names a shell rewrites inside double quotes (XCU 2.2.3), and only those', () => {
-    for (const name of [
-      '/opt/$HOME',
-      '/opt/a`b',
-      '/opt/a"b',
-      '/opt/a\\\\b',
-      '/opt/a\\\nb',
-      '/opt/a\\$b',
-    ]) {
-      expect(rewrittenInsideDoubleQuotes(name)).toBe(true);
-    }
-    for (const name of [
-      '/opt/a\\b',
-      "/opt/O'Brien",
-      '/opt/a b',
-      '/opt/%PATH%',
-      '/opt/a!b',
-      '/opt/é',
-    ]) {
-      expect(rewrittenInsideDoubleQuotes(name)).toBe(false);
-    }
+  it('POSIX: /bin/sh is asked at the creation, `-c`, the path inside double quotes given to printf, that env exactly', async () => {
+    asPlatform('linux');
+    const env = { PGDATA: 'x', FOO: '1' };
+    const bin = '/opt/a$FOO/bin';
+    const fake = fakeSpawner(exits(0, '/opt/a1/bin/postgres\n'));
+    const failure = await refuseBinaryFolder(bin, env, 'create', {
+      spawner: fake.spawner,
+    }).catch((e: unknown) => e);
+    const call = fake.calls[0]!;
+    expect({
+      file: call.file,
+      args: call.args,
+      verbatim: call.options.windowsVerbatimArguments === true,
+      envIsTheLaunchEnv: call.options.env === env,
+      message: (failure as Error).message,
+    }).toEqual({
+      file: '/bin/sh',
+      args: ['-c', `printf '%s\\n' "/opt/a$FOO/bin/postgres"`],
+      verbatim: false,
+      envIsTheLaunchEnv: true,
+      message:
+        `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+        "would rewrite that folder's name; Postgres hands it to that shell when it creates the database. " +
+        'Install nodal-agents in a folder whose name the shell leaves as it is.',
+    });
+    expect(posixShellQuestionLine(bin)).toBe(call.args[1]);
   });
 
-  it('POSIX: refused at the creation, with the public sentence; never at a start', async () => {
+  it('POSIX: a name the shell gives back as it is passes; nothing is asked at a start', async () => {
     asPlatform('linux');
-    await expect(refuseBinaryFolder('/opt/$x/bin', {}, 'create')).rejects.toThrow(
-      "the folder's name is never handed to a shell: a name the shell would rewrite inside double quotes is refused when the database is created",
+    const bin = '/opt/nodal$/bin';
+    const asked = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\n`));
+    await expect(
+      refuseBinaryFolder(bin, {}, 'create', { spawner: asked.spawner }),
+    ).resolves.toBeUndefined();
+    expect(asked.calls).toHaveLength(1);
+    const notAsked = fakeSpawner(exits(0, 'anything\n'));
+    await expect(
+      refuseBinaryFolder('/opt/$x/bin', {}, 'start', { spawner: notAsked.spawner }),
+    ).resolves.toBeUndefined();
+    expect(notAsked.calls).toEqual([]);
+  });
+
+  it('POSIX: a shell that cannot be started stops the creation, said, never assumed fine', async () => {
+    asPlatform('linux');
+    await expect(
+      refuseBinaryFolder('/opt/b', {}, 'create', {
+        spawner: () => {
+          throw new Error('spawn /bin/sh ENOENT');
+        },
+      }),
+    ).rejects.toThrow(
+      'EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (/bin/sh) how it reads the folder /opt/b: it could not be started (spawn /bin/sh ENOENT)',
     );
-    await expect(refuseBinaryFolder('/opt/$x/bin', {}, 'start')).resolves.toBeUndefined();
-    await expect(refuseBinaryFolder('/opt/a\\b/bin', {}, 'create')).resolves.toBeUndefined();
+  });
+
+  it('POSIX: a line the shell cannot run is a name it cannot read as written: refused', async () => {
+    asPlatform('linux');
+    // The folder is the only part of the line that varies: `a"b` ends the
+    // quotes, and the shell stops on the line.
+    await expect(
+      refuseBinaryFolder('/opt/a"b/bin', {}, 'create', {
+        spawner: fakeSpawner(exits(2, '', 'sh: 1: Syntax error: Unterminated quoted string\n'))
+          .spawner,
+      }),
+    ).rejects.toThrow(
+      /^EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in \/opt\/a"b\/bin,/,
+    );
+    // A shell that printed the name and still failed gave no clean answer.
+    await expect(
+      refuseBinaryFolder('/opt/b', {}, 'create', {
+        spawner: fakeSpawner(exits(1, `${canonicalBinPath('/opt/b')}\n`)).spawner,
+      }),
+    ).rejects.toThrow(/^EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in \/opt\/b,/);
   });
 
   it('Windows: the shell is asked with COMSPEC from the launch env, `/c`, the popen line, verbatim, that env exactly', async () => {
@@ -632,7 +675,10 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
 
   it("POSIX: a ';' is no refusal there", async () => {
     asPlatform('linux');
-    await expect(refuseBinaryFolder('/opt/a;b/bin', {}, 'create')).resolves.toBeUndefined();
+    const fake = fakeSpawner(exits(0, `${canonicalBinPath('/opt/a;b/bin')}\n`));
+    await expect(
+      refuseBinaryFolder('/opt/a;b/bin', {}, 'create', { spawner: fake.spawner }),
+    ).resolves.toBeUndefined();
   });
 
   it('Windows: a folder the shell leaves intact passes, at the creation and at a start', async () => {

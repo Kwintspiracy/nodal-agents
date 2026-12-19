@@ -52,24 +52,26 @@
 //
 // ## The folder of the binaries, refused before any launch
 //
-// The rule: before launching a Postgres program that hands the folder of its
-// binaries to the system shell, Nodal refuses a folder that shell would
-// rewrite, naming it. Two systems, two ways to KNOW:
-//   · Windows: whether `cmd` rewrites a name depends on the environment and on
-//     the machine's settings (a defined `%NAME%`, `%CD%`, `!NAME!` when delayed
-//     expansion is on in the registry). It cannot be known without asking, so
-//     the shell is ASKED, with the same program, the same option and the same
-//     environment as the launch (`askTheShell`), at the creation AND at every
-//     start. Measured over 84 folders x settings (run 50409792417): rewritten
-//     and failing 28/28, unchanged and working 50, unchanged and failing 6 (all
-//     outside the ANSI code page, #1231), rewritten and working 0.
-//   · POSIX: the rule is fixed and reads without running anything. initdb
-//     finds the server with `popen("\"<path>\" -V")` (exec.c l.330, 360), i.e.
-//     `/bin/sh -c`, and with `"<path>" --boot …` (initdb.c l.1612, 3113). Inside
-//     double quotes the shell gives a meaning to `$`, the backquote, and the
-//     backslash before `$`, backquote, `"`, backslash or a newline; a `"` ends
-//     the quotes (POSIX.1-2024, XCU 2.2.3 "Double-Quotes"). Only at the
-//     creation: at a start, a3 hands nothing of the folder to a shell.
+// The rule, one on every system: before launching a Postgres program that
+// hands the folder of its binaries to the system shell, Nodal ASKS that shell
+// how it reads the folder, the way Postgres hands it over, with the launch's
+// environment, and refuses a name it gives back otherwise, naming it
+// (`refuseFolderTheShellRewrites`). No pattern is kept beside the question:
+// what a shell rewrites depends on the shell, its settings and the
+// environment, and only the shell knows.
+//   · Windows: `<COMSPEC> /c` with the line `pgwin32_popen` builds, at the
+//     creation AND at every start (pg_ctl, and the postmaster itself). What
+//     `cmd` rewrites depends on the environment and on the machine's settings
+//     (a defined `%NAME%`, `%CD%`, `!NAME!` when delayed expansion is on in
+//     the registry). Measured over 84 folders x settings (run 50409792417):
+//     rewritten and failing 28/28, unchanged and working 50, unchanged and
+//     failing 6 (all outside the ANSI code page, #1231), rewritten and
+//     working 0.
+//   · POSIX: `/bin/sh -c`, which `popen` runs, with the path inside double
+//     quotes as initdb writes it (`popen("\"<path>\" -V")`, exec.c l.330, 360;
+//     `"<path>" --boot …`, initdb.c l.1612, 3113), given to the shell's own
+//     `printf`. At the creation only: at a start, a3 hands nothing of the
+//     folder to a shell.
 
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import {
@@ -357,34 +359,37 @@ export function refuseRoot(isRoot: () => boolean = runsAsRoot): void {
   );
 }
 
-/**
- * Does a POSIX shell rewrite this name inside double quotes? `$`, the
- * backquote and `"` always; a backslash when it stands before a backslash or a
- * newline (before `$`, backquote or `"` the name is caught by those). POSIX.1-2024,
- * XCU 2.2.3 "Double-Quotes". `a\b` is a name it leaves alone, and that folder
- * creates and starts a database (run 50409792417).
- */
-export function rewrittenInsideDoubleQuotes(name: string): boolean {
-  return /[$`"]/.test(name) || /\\[\\\n]/.test(name);
-}
-
 /** The value of COMSPEC in an environment, whatever its case, or `cmd.exe`. */
 function comspecOf(env: NodeJS.ProcessEnv): string {
   return Object.entries(env).find(([k]) => k.toUpperCase() === 'COMSPEC')?.[1] ?? 'cmd.exe';
 }
 
-/** The folder of the binaries as the postmaster spells it: forward slashes. */
-export function canonicalBinPath(bin: string): string {
-  return `${bin.replace(/\\/g, '/').replace(/\/+$/, '')}/postgres.exe`;
+/** The server's path in the folder of the binaries, as Postgres spells it on `platform`. */
+export function canonicalBinPath(
+  bin: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === 'win32'
+    ? `${bin.replace(/\\/g, '/').replace(/\/+$/, '')}/postgres.exe`
+    : `${bin.replace(/\/+$/, '')}/postgres`;
 }
 
 /**
- * The line put to the shell: the one `pgwin32_popen` builds around the
+ * The line put to the Windows shell: the one `pgwin32_popen` builds around the
  * postmaster's `"<path>" -V` (an outer pair of quotes around the command), the
  * program being this very node, which prints the argument it receives.
  */
 export function shellQuestionLine(nodePath: string, bin: string): string {
-  return `""${nodePath}" -p process.argv[1] "${canonicalBinPath(bin)}""`;
+  return `""${nodePath}" -p process.argv[1] "${canonicalBinPath(bin, 'win32')}""`;
+}
+
+/**
+ * The line put to a POSIX shell: the server's path inside double quotes, as
+ * initdb writes it, given to the shell's own `printf`, which prints it as the
+ * shell read it.
+ */
+export function posixShellQuestionLine(bin: string): string {
+  return `printf '%s\\n' "${canonicalBinPath(bin, 'linux')}"`;
 }
 
 export interface ShellQuestionDeps {
@@ -392,52 +397,89 @@ export interface ShellQuestionDeps {
   nodePath?: string;
 }
 
+/** The program, its arguments and the expected answer of the question on `platform`. */
+function shellQuestion(
+  platform: NodeJS.Platform,
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  nodePath: string,
+): {
+  shell: string;
+  args: string[];
+  verbatim: boolean;
+  asked: string;
+  /**
+   * The program the line runs, when it is not the shell's own: a failure to
+   * reach it says nothing about the folder. Null when the folder is the only
+   * part of the line that varies: then a line the shell cannot run is a name
+   * it cannot read as written.
+   */
+  program: string | null;
+} {
+  if (platform === 'win32') {
+    return {
+      shell: comspecOf(env),
+      args: ['/c', shellQuestionLine(nodePath, bin)],
+      verbatim: true,
+      asked: canonicalBinPath(bin, 'win32'),
+      program: nodePath,
+    };
+  }
+  return {
+    shell: '/bin/sh',
+    args: ['-c', posixShellQuestionLine(bin)],
+    verbatim: false,
+    asked: canonicalBinPath(bin, platform),
+    program: null,
+  };
+}
+
 /**
  * Ask the system shell how it reads the folder of the binaries, the way
- * Postgres hands it over: `<COMSPEC> /c <line>`, the same program and the
- * single option of the CRT's `_popen`, with `env` exactly. Throws when the
- * shell rewrites the folder, and when it cannot be asked (no fallback).
+ * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
+ * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
+ * Throws when the shell gives the path back otherwise, and when it cannot be
+ * asked (no fallback).
  */
 export async function refuseFolderTheShellRewrites(
   bin: string,
   env: NodeJS.ProcessEnv,
   deps: ShellQuestionDeps = {},
 ): Promise<void> {
-  const comspec = comspecOf(env);
-  const nodePath = deps.nodePath ?? process.execPath;
-  const asked = canonicalBinPath(bin);
+  const q = shellQuestion(process.platform, bin, env, deps.nodePath ?? process.execPath);
   const r = await launch(
     {
-      file: comspec,
-      args: ['/c', shellQuestionLine(nodePath, bin)],
+      file: q.shell,
+      args: q.args,
       cwd: bin,
       env,
       output: { kind: 'pipes' },
       boundMs: SHELL_QUESTION_TIMEOUT_MS,
-      verbatimArguments: true,
+      verbatimArguments: q.verbatim,
     },
     deps.spawner,
   );
   const cannotAsk = (why: string): Error =>
     new Error(
-      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${comspec}) how it reads ` +
+      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${q.shell}) how it reads ` +
         `the folder ${bin}: ${why}`,
     );
   if (r.startError !== null) throw cannotAsk(`it could not be started (${r.startError.message})`);
   if (r.boundReached) {
     throw cannotAsk(`no answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s`);
   }
-  if (r.exitCode !== 0) {
+  if (r.exitCode !== 0 && q.program !== null) {
     throw cannotAsk(
-      `the program it was given to run, ${nodePath}, could not be reached through it ` +
+      `the program it was given to run, ${q.program}, could not be reached through it ` +
         `(exit ${String(r.exitCode)}): ${r.text.trim()}`,
     );
   }
   const returned = r.stdout.replace(/\r?\n$/, '');
-  if (returned !== asked) {
+  if (r.exitCode !== 0 || returned !== q.asked) {
     throw new Error(
       `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
-        "would rewrite that folder's name; Postgres hands it to that shell at every start. " +
+        "would rewrite that folder's name; Postgres hands it to that shell " +
+        (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
         'Install nodal-agents in a folder whose name the shell leaves as it is.',
     );
   }
@@ -447,8 +489,9 @@ export async function refuseFolderTheShellRewrites(
  * The refusal of the folder of the binaries, at the creation and at a start.
  * First, on every system, a folder programs cannot be launched from
  * (`programFolderProblem`, @nodal-agents/shared/program-folder: on Windows a
- * `;` in the path). Then Windows asks the shell, at both moments; POSIX
- * applies the double-quotes rule at the creation only (see the header).
+ * `;` in the path). Then the shell is asked, whenever the launch hands it the
+ * folder: on Windows at both moments, elsewhere at the creation (see the
+ * header).
  */
 export async function refuseBinaryFolder(
   bin: string,
@@ -464,17 +507,8 @@ export async function refuseBinaryFolder(
         `Install nodal-agents in ${problem.instead}.`,
     );
   }
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' || moment === 'create') {
     await refuseFolderTheShellRewrites(bin, env, deps);
-    return;
-  }
-  if (moment === 'create' && rewrittenInsideDoubleQuotes(bin)) {
-    throw new Error(
-      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}; the folder's name is ` +
-        'never handed to a shell: a name the shell would rewrite inside double quotes is refused ' +
-        'when the database is created. Nothing was created. Install nodal-agents in a folder ' +
-        'whose name the shell leaves as it is.',
-    );
   }
 }
 
