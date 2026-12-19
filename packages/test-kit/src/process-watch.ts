@@ -332,11 +332,13 @@ export async function endedProcess(): Promise<ProcessWatch> {
     // Par son handle, jamais par le numéro (#841) ; tenu ou non, il s'arrête.
     child.kill('SIGKILL');
   }
-  await exited;
+  // Borné, et lu sur la veille : un processus qui survivrait à son kill fait
+  // échouer l'appel en le disant, il ne le suspend pas.
   const wait = await waitForDeath(watch, 10_000);
   if (!wait.dead) {
     watch.release();
     throw new Error(survivalMessage(watch, wait, 'endedProcess', 'SIGKILL'));
   }
+  await exited;
   return watch;
 }
