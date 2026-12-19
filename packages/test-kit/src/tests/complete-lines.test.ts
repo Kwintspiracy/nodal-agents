@@ -16,6 +16,7 @@ import {
   readLines,
   untilLines,
 } from '../complete-lines';
+import { maxPidOf } from '../process-watch';
 
 const dir = mkdtempSync(join(tmpdir(), 'nodal-complete-lines-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -69,10 +70,14 @@ describe('a file of lines read while another process writes it (#1278)', () => {
     }
   });
 
-  it('a pid line holds a number a system can give a process: at most 4294967295, never beyond', () => {
-    // The largest pid of any system: a Windows DWORD (`OpenProcess` takes a uint32).
-    expect(pidLines(fileHolding('4294967295\n'))).toEqual([4_294_967_295]);
-    for (const line of ['4294967296', '999999999999999999999']) {
+  it('a pid line holds a number this system can give a process: at most its bound, never beyond', () => {
+    // 2147483647 outside Windows (what process.kill takes), 4294967295 on
+    // Windows (a DWORD); both bounds are proven per platform in
+    // process-watch-gate.test.ts.
+    const max = maxPidOf();
+    expect(max).toBe(process.platform === 'win32' ? 4_294_967_295 : 2_147_483_647);
+    expect(pidLines(fileHolding(`${String(max)}\n`))).toEqual([max]);
+    for (const line of [String(max + 1), '999999999999999999999']) {
       const file = fileHolding(`41\n${line}\n`);
       expect(() => pidLines(file)).toThrow(`${file}, line 2: not a pid: ${JSON.stringify(line)}`);
     }

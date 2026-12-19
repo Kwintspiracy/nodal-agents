@@ -94,11 +94,17 @@ export function parseJsonLines<T = unknown>(file: string, lines: string[]): T[] 
 }
 
 /**
- * La ligne `index` de `file`, lue comme un pid : un entier de 1 à `MAX_PID`
- * écrit en chiffres décimaux, et rien d'autre ; lève sinon, en nommant la ligne.
+ * La ligne `index` de `file`, lue comme un pid du système `platform` (celui du
+ * processus, sauf pour les tests) : un entier de 1 à `maxPidOf(platform)` écrit
+ * en chiffres décimaux, et rien d'autre ; lève sinon, en nommant la ligne.
  */
-export function pidOfLine(file: string, index: number, line: string): number {
-  if (!/^[1-9]\d*$/.test(line) || !isPid(Number(line))) {
+export function pidOfLine(
+  file: string,
+  index: number,
+  line: string,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (!/^[1-9]\d*$/.test(line) || !isPid(Number(line), platform)) {
     throw unreadable(file, index, line, 'not a pid');
   }
   return Number(line);

@@ -98,26 +98,41 @@ function loadKernel32(): Promise<Kernel32> {
   return kernel32;
 }
 
+/**
+ * Le processus `pid` vit-il, lu par le signal 0. Deux réponses du système
+ * seulement : ESRCH, il n'existe pas (mort) ; EPERM, il existe mais n'est pas à
+ * nous (vivant). Toute autre erreur est LEVÉE, jamais lue « mort » (#1278) : un
+ * nombre que `process.kill` refuse (`ERR_INVALID_ARG_TYPE`) passait pour un
+ * processus mort, et `mustDie` réussissait aussitôt.
+ */
 function unixAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (e) {
-    // EPERM : il existe, mais n'est pas à nous.
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return false;
+    if (code === 'EPERM') return true;
+    throw new Error(
+      `watchProcess(${String(pid)}): process.kill(${String(pid)}, 0) failed: ${String(code)}: ${(e as Error).message}`,
+      { cause: e },
+    );
   }
 }
 
 /**
- * Le plus grand pid qu'un système puisse donner : un DWORD sous Windows
- * (`OpenProcess` le prend en `uint32`) ; le `pid_max` de Linux est bien en
- * dessous.
+ * Le plus grand pid du système `platform`. Sous Windows, un DWORD
+ * (`OpenProcess` le prend en `uint32`) : 4294967295. Ailleurs, ce que
+ * `process.kill` accepte, un entier signé de 32 bits : 2147483647 (au-delà, Node
+ * lève `ERR_INVALID_ARG_TYPE` ; le `pid_max` de Linux est bien en dessous).
  */
-export const MAX_PID = 4_294_967_295;
+export function maxPidOf(platform: NodeJS.Platform = process.platform): number {
+  return platform === 'win32' ? 4_294_967_295 : 2_147_483_647;
+}
 
-/** `n` peut-il désigner un processus : un entier de 1 à `MAX_PID`. */
-export function isPid(n: number): boolean {
-  return Number.isInteger(n) && n >= 1 && n <= MAX_PID;
+/** `n` peut-il désigner un processus sur `platform` : un entier de 1 à `maxPidOf(platform)`. */
+export function isPid(n: number, platform: NodeJS.Platform = process.platform): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= maxPidOf(platform);
 }
 
 /**
@@ -129,16 +144,15 @@ export function isPid(n: number): boolean {
  * c'est la porte par où passent tous les pids des tests. Sans elle, sous Unix,
  * `0` (ou un négatif) désigne un GROUPE de processus pour `process.kill` : la
  * veille dirait « vivant », et `kill()` frapperait le groupe, le worker vitest
- * compris ; un nombre que `process.kill` refuse (au-delà de 2147483647) se
- * lisait « mort ».
+ * compris. Ce qu'est un pid dépend du système (`maxPidOf`).
  */
 export async function watchProcess(
   pid: number,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ProcessWatch> {
-  if (!isPid(pid)) {
+  if (!isPid(pid, platform)) {
     throw new Error(
-      `watchProcess(${String(pid)}): not a pid (an integer from 1 to ${String(MAX_PID)})`,
+      `watchProcess(${String(pid)}): not a pid on ${platform} (an integer from 1 to ${String(maxPidOf(platform))})`,
     );
   }
   if (platform !== 'win32') {
