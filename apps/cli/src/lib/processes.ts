@@ -1194,8 +1194,12 @@ const CONSOLE_HOST_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
  * `down` stops.
  *
  * Off Windows it is the pid of the process started. On Windows that process is
- * cmd.exe, which ends with the launcher: the service is cmd's one child that is
- * not its console host. Each reading of the process table looks for ALL the
+ * cmd.exe, which ends with the launcher: the service is the one process cmd
+ * CREATED that is not its console host, by the product's one parentage rule
+ * (`descendantsOf`, @nodal-agents/shared/process-tree, #844). A parent pid
+ * alone would also name a process an earlier holder of cmd's number created,
+ * and record a stranger as the service, which `down` would then stop. cmd is
+ * running while this reads (its handle is open), so its row is cmd itself. Each reading of the process table looks for ALL the
  * services at once, and readings are repeated, a short pause apart, until each
  * has been found or `budgetMs` is spent (cmd may not have started its child
  * yet at the first one).
@@ -1236,11 +1240,8 @@ export async function outlivingServicePids(
     const missing: string[] = [];
     for (const { service, child } of launches) {
       if (found.has(service)) continue;
-      const children = [...table.values()].filter(
-        (r) =>
-          r.ppid === child.pid &&
-          r.pid !== child.pid &&
-          !CONSOLE_HOST_NAMES.has((r.name ?? '').toLowerCase()),
+      const children = descendantsOf(table, child.pid).filter(
+        (r) => r.ppid === child.pid && !CONSOLE_HOST_NAMES.has((r.name ?? '').toLowerCase()),
       );
       if (children.length > 1) {
         throw new Error(

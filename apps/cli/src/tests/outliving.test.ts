@@ -129,8 +129,15 @@ describe('startOutliving off Windows @cap:installer-et-demarrer/moteur', () => {
 
 // ── outlivingServicePids ─────────────────────────────────────────────────────
 
-function rec(pid: number, ppid: number, name: string): ProcessRecord {
-  return { pid, ppid, name, startedAt: `t${pid}` };
+// Creation instants that follow the pids of the fixtures: cmd.exe (100, 200)
+// is created before what it starts (101, 102, 201, 202).
+function rec(
+  pid: number,
+  ppid: number,
+  name: string,
+  startedAt = String(1_000_000 + pid),
+): ProcessRecord {
+  return { pid, ppid, name, startedAt };
 }
 
 /** A clock that only moves when the code under test sleeps or reads. */
@@ -167,7 +174,13 @@ describe('outlivingServicePids: the pid up records is the service, never cmd.exe
         rec(102, 100, 'node.exe'),
         rec(200, 1, 'cmd.exe'),
       ],
-      [rec(102, 100, 'node.exe'), rec(201, 200, 'conhost.exe'), rec(202, 200, 'node.exe')],
+      [
+        rec(100, 1, 'cmd.exe'),
+        rec(102, 100, 'node.exe'),
+        rec(200, 1, 'cmd.exe'),
+        rec(201, 200, 'conhost.exe'),
+        rec(202, 200, 'node.exe'),
+      ],
     ]);
     const pids = await outlivingServicePids(
       [
@@ -225,10 +238,31 @@ describe('outlivingServicePids: the pid up records is the service, never cmd.exe
   });
 
   it('two children under one cmd.exe: none is recorded in its place', async () => {
-    const { deps } = fakeDeps([[rec(102, 100, 'node.exe'), rec(103, 100, 'node.exe')]]);
+    const { deps } = fakeDeps([
+      [rec(100, 1, 'cmd.exe'), rec(102, 100, 'node.exe'), rec(103, 100, 'node.exe')],
+    ]);
     await expect(
       outlivingServicePids([{ service: 'runner', child: RUNNER_CMD }], deps),
     ).rejects.toThrow(/has 2 children \(node\.exe 102, node\.exe 103\)/);
+  });
+
+  it("a process an earlier holder of cmd.exe's number created is never taken for the service (#844)", async () => {
+    // Windows never rewrites a parent pid: csrss, created long before this
+    // cmd.exe by an earlier holder of 100, still names 100 as its parent.
+    const stranger = rec(90, 100, 'csrss.exe', '500');
+    const { deps } = fakeDeps([
+      [rec(100, 1, 'cmd.exe'), stranger],
+      [rec(100, 1, 'cmd.exe'), stranger, rec(102, 100, 'node.exe')],
+    ]);
+    const pids = await outlivingServicePids([{ service: 'runner', child: RUNNER_CMD }], deps);
+    expect([...pids]).toEqual([['runner', 102]]);
+  });
+
+  it('a cmd.exe the reading does not show yet has no child: nothing is recorded in its place', async () => {
+    const { deps } = fakeDeps([[rec(102, 100, 'node.exe')]], 1_000);
+    await expect(
+      outlivingServicePids([{ service: 'runner', child: RUNNER_CMD }], deps, 3_000),
+    ).rejects.toThrow(/not yet started by: runner \(cmd\.exe pid 100\)/);
   });
 
   it('a launch with no pid was never started', async () => {
