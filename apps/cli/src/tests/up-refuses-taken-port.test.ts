@@ -16,10 +16,11 @@
 // `spawnWeb`; and a late one, after the start, when a server ended it with
 // `LOOPBACK_TWIN_IN_USE` (`conflictSaidByServer`, then
 // `portConflictRefusal(late, …)`, `up.ts` l.1187). The late refusal prints the
-// same text, once, and exits 1: if the plan stopped seeing an address, the exit
-// code and the output asserted here would not tell the two apart. Only the
-// traces would: the late one comes after the database and the servers were
-// started. This test observes those traces, not the order.
+// same text, once, and exits 1 (read in the code; no test reaches it): if the
+// plan stopped seeing an address, the exit code and the refusal asserted here
+// might not tell the two apart. The traces would, since the late refusal comes
+// after the database and the servers were started. This test observes those
+// traces, not the order.
 // What is asserted is read from the
 // outside, after `up` has exited, in one value (`whatUpLeft`): the exit code
 // and output, and the traces a SERVICE START leaves —
