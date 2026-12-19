@@ -1,0 +1,169 @@
+// foreground-up.ts — the real `nodal-agents up`, full stack, in a console of
+// its own, as a person runs it in a terminal on Windows (#1263). Shared by the
+// files that close that console or kill that `up` and look at what is left.
+//
+// The stack is the one people run: the CLI from source and the BUILT web
+// (`next start`), never `next dev` (scripts/boot-stack.mjs says why). The job
+// builds the web first.
+//
+// The console: `cmd /c start` opens a new one (`conhost.exe <command>`
+// returned without running it on the hosted image, runs 50388179678 and
+// 50390311886), with a wrapper in it that starts `up` sharing that console,
+// as a shell does, and writes both pids. The console is closed by posting
+// WM_CLOSE to its window, through a PowerShell that attaches to it: Windows
+// then sends CTRL_CLOSE_EVENT to every process of the console, `up` included,
+// which libuv delivers as SIGHUP (`stop-signals.ts`).
+//
+// Windows only, under a job that declares it; never on a developer machine:
+// it opens consoles.
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
+import { runWindowsPowerShell } from '../lib/windows-powershell.ts';
+
+export const cliDir = fileURLToPath(new URL('../..', import.meta.url));
+
+const WRAPPER = `
+const { spawn } = require('node:child_process');
+const { writeFileSync, appendFileSync } = require('node:fs');
+const [status, cliDir, ...args] = process.argv.slice(2);
+const up = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], { cwd: cliDir, stdio: 'inherit' });
+writeFileSync(status, 'WRAPPER ' + process.pid + ' UP ' + up.pid + '\\n');
+// The console's close reaches this wrapper too: held, it outlives up's exit
+// until Windows ends it, and can say when up exited.
+for (const s of ['SIGHUP', 'SIGINT', 'SIGBREAK']) process.on(s, () => {});
+up.on('exit', (code, signal) => {
+  appendFileSync(status, 'UP_EXIT ' + code + ' ' + signal + '\\nUP_EXIT_AT ' + Date.now() + '\\n');
+  process.exit(0);
+});
+`;
+
+export interface Install {
+  home: string;
+  env: NodeJS.ProcessEnv;
+  launcherLog: string;
+  dataDir: string;
+}
+
+/** A fresh install home; the CLI's own variables are taken from it alone. */
+export function freshInstall(): Install {
+  const home = mkdtempSync(join(tmpdir(), 'nodal-fg-'));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODALAI_')) env[k] = v;
+  env['NODALAI_HOME'] = home;
+  env['NODALAI_NO_BROWSER'] = '1';
+  return {
+    home,
+    env,
+    launcherLog: join(home, 'logs', 'launcher.log'),
+    dataDir: join(home, 'pg-data'),
+  };
+}
+
+export function launcherLines(install: Install): string[] {
+  return existsSync(install.launcherLog)
+    ? readFileSync(install.launcherLog, 'utf8')
+        .split('\n')
+        .filter((l) => l !== '')
+    : [];
+}
+
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+export interface ConsoleUp {
+  wrapperPid: number;
+  up: ProcessWatch;
+  status: string;
+}
+
+/**
+ * `up` in a console of its own, until the launcher log says `started`.
+ * Throws with what it said when it exits or does not get there in `budgetMs`.
+ */
+export async function upInAConsole(install: Install, budgetMs = 480_000): Promise<ConsoleUp> {
+  const dir = mkdtempSync(join(tmpdir(), 'nodal-fg-console-'));
+  const wrapper = join(dir, 'wrapper.cjs');
+  const status = join(dir, 'status.txt');
+  writeFileSync(wrapper, WRAPPER);
+  writeFileSync(status, '');
+  const args = [wrapper, status, cliDir, 'up', '--skip-renderer-install'];
+  spawn(
+    install.env['ComSpec'] ?? 'cmd.exe',
+    [
+      '/d',
+      '/s',
+      '/c',
+      `"start "nodal-fg" /min "${process.execPath}" ${args.map((a) => `"${a}"`).join(' ')}"`,
+    ],
+    { env: install.env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true },
+  );
+  const deadline = Date.now() + budgetMs;
+  let pids: RegExpExecArray | null = null;
+  while (Date.now() < deadline && pids === null) {
+    pids = /WRAPPER (\d+) UP (\d+)/.exec(readFileSync(status, 'utf8'));
+    if (pids === null) await sleep(200);
+  }
+  if (pids === null)
+    throw new Error(`the console never started up: ${readFileSync(status, 'utf8')}`);
+  const up = await watchProcess(Number(pids[2]));
+  while (Date.now() < deadline) {
+    if (launcherLines(install).some((l) => / started /.test(l))) {
+      return { wrapperPid: Number(pids[1]), up, status };
+    }
+    if (!up.alive()) break;
+    await sleep(500);
+  }
+  throw new Error(
+    `up never said started (alive: ${String(up.alive())}); launcher log:\n${launcherLines(install).join('\n')}\n` +
+      `status: ${readFileSync(status, 'utf8')}\n${tail(join(install.home, 'logs', 'runner.log'))}`,
+  );
+}
+
+function tail(file: string, bytes = 3000): string {
+  return existsSync(file) ? readFileSync(file, 'utf8').slice(-bytes) : `(${file}: none)`;
+}
+
+/**
+ * Close the console of `pid` the way a person closes the terminal window:
+ * WM_CLOSE to its window. Returns the instant the message was posted.
+ */
+export async function closeConsoleOf(pid: number): Promise<number> {
+  const script = `
+$sig = @'
+[DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole();
+[DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);
+[DllImport("kernel32.dll", SetLastError=true)] public static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+'@
+Add-Type -MemberDefinition $sig -Name NodalClose -Namespace Probe | Out-Null
+[Probe.NodalClose]::FreeConsole() | Out-Null
+if (-not [Probe.NodalClose]::AttachConsole(${pid})) { 'ATTACH_FAILED ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error(); exit 3 }
+[Probe.NodalClose]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null
+$h = [Probe.NodalClose]::GetConsoleWindow()
+if ($h -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 4 }
+'POSTED ' + [Probe.NodalClose]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) + ' ' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+`;
+  const r = await runWindowsPowerShell(script, 60_000);
+  const posted = /POSTED True (\d+)/.exec(r.stdout);
+  if (r.exitCode !== 0 || posted === null) {
+    throw new Error(
+      `the console of ${pid} could not be closed: exit ${String(r.exitCode)} ${r.stdout} ${r.stderr}`,
+    );
+  }
+  return Number(posted[1]);
+}
+
+/** Wait until `check` holds or `ms` has passed; true when it held. */
+export async function within(ms: number, check: () => boolean): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return true;
+    await sleep(100);
+  }
+  return check();
+}
