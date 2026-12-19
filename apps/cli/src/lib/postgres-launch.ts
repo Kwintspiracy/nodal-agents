@@ -469,28 +469,55 @@ function shellQuestion(
   };
 }
 
+/** The folder of the binaries is one the system shell would rewrite. */
+function folderRewritten(bin: string): Error {
+  return new Error(
+    `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+      "would rewrite that folder's name; Postgres hands it to that shell " +
+      (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
+      'Install nodal-agents in a folder whose name the shell leaves as it is.',
+  );
+}
+
 /**
- * Ask the system shell how it reads the folder of the binaries, the way
- * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
- * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
- * Throws when the shell gives the path back otherwise, and when it cannot be
- * asked (no fallback). A name that would make the shell run a command
- * (`shellWouldRunFrom`) is refused the same way, and the shell is not started.
+ * Refuse a folder of the binaries the system shell would rewrite. One rule on
+ * every system: a name the shell would surely rewrite, or that would make it
+ * run a command (`shellWouldRunFrom`), is refused without being handed to it;
+ * the shell is asked about every other name (`askTheShell`).
  */
 export async function refuseFolderTheShellRewrites(
   bin: string,
   env: NodeJS.ProcessEnv,
   deps: ShellQuestionDeps = {},
 ): Promise<void> {
-  const rewritten = (): Error =>
-    new Error(
-      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
-        "would rewrite that folder's name; Postgres hands it to that shell " +
-        (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
-        'Install nodal-agents in a folder whose name the shell leaves as it is.',
-    );
-  if (shellWouldRunFrom(bin, process.platform, env)) throw rewritten();
+  if (shellWouldRunFrom(bin, process.platform, env)) throw folderRewritten(bin);
+  await askTheShell(bin, env, deps);
+}
+
+/**
+ * Ask the system shell how it reads the folder of the binaries, the way
+ * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
+ * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
+ * Throws when the shell gives the path back otherwise, and when it cannot be
+ * asked (no fallback). The folder's name is not checked first: that is
+ * `refuseFolderTheShellRewrites`, the one caller outside the tests. The rest of
+ * the line, the path of the program the Windows line runs, is: one the shell
+ * would rewrite is not handed to it, and the shell is said not to be asked.
+ */
+export async function askTheShell(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
   const q = shellQuestion(process.platform, bin, env, deps.nodePath ?? process.execPath);
+  const cannotAsk = (why: string): Error =>
+    new Error(
+      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${q.shell}) how it reads ` +
+        `the folder ${bin}: ${why}`,
+    );
+  if (q.program !== null && shellWouldRunFrom(q.program, process.platform, env)) {
+    throw cannotAsk(`the path of the program it would run, ${q.program}, is one it would rewrite`);
+  }
   const r = await launch(
     {
       file: q.shell,
@@ -503,11 +530,6 @@ export async function refuseFolderTheShellRewrites(
     },
     deps.spawner,
   );
-  const cannotAsk = (why: string): Error =>
-    new Error(
-      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${q.shell}) how it reads ` +
-        `the folder ${bin}: ${why}`,
-    );
   if (r.startError !== null) throw cannotAsk(`it could not be started (${r.startError.message})`);
   if (r.boundReached) {
     throw cannotAsk(`no answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s`);
@@ -519,7 +541,7 @@ export async function refuseFolderTheShellRewrites(
     );
   }
   const returned = r.stdout.replace(/\r?\n$/, '');
-  if (r.exitCode !== 0 || returned !== q.asked) throw rewritten();
+  if (r.exitCode !== 0 || returned !== q.asked) throw folderRewritten(bin);
 }
 
 /**

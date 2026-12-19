@@ -54,6 +54,7 @@ import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import { importEmbeddedPostgresBinaries } from '../lib/embedded-postgres-module.ts';
 import { findFreePort } from '../lib/ports.ts';
+import { askTheShell } from '../lib/postgres-launch.ts';
 import { livePostmasterPid, startEmbeddedPostgres, stopCluster } from '../lib/postgres.ts';
 
 const PROBE = process.env['NODAL_INSTALL_FOLDER_PROBE'] === '1';
@@ -182,9 +183,21 @@ describe.runIf(PROBE && ON_WINDOWS)(
       process.env[VAR] = 'q"q';
       const { dataDir, result } = await startFrom(home);
       await expect(result).rejects.toThrow(refusal(bin));
-      expect(existsSync(join(bin, 'witness'))).toBe(false);
+      expect(`witness ${existsSync(join(bin, 'witness')) ? 'present' : 'absent'}`).toBe(
+        'witness absent',
+      );
       expect(existsSync(dataDir)).toBe(false);
     }, 300_000);
+
+    // `askTheShell` is the question alone, without the check of the name: a
+    // `%NAME%` whose NAME is defined, handed to the real cmd, comes back
+    // otherwise. No name the question accepts is lost to the check.
+    it('a `%NAME%` refused before cmd is asked is one cmd rewrites anyway', async () => {
+      const bin = join(root, String(n++), `a%${VAR}%b`, 'bin');
+      mkdirSync(bin, { recursive: true });
+      process.env[VAR] = 'x';
+      await expect(askTheShell(bin, process.env)).rejects.toThrow(refusal(bin));
+    }, 60_000);
 
     it('`%CD%`, which cmd always defines: refused at the creation', async () => {
       const { bin, home } = await installIn('a%CD%b');

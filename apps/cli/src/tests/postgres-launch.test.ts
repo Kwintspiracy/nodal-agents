@@ -809,6 +809,21 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
     );
   });
 
+  it('Windows: the path of the program the line runs is checked like the folder: a %NAME% defined there is not handed to the shell', async () => {
+    asPlatform('win32');
+    const fake = fakeSpawner(exits(0, 'C:/b/postgres.exe\r\n'));
+    await expect(
+      refuseFolderTheShellRewrites(
+        'C:\\b',
+        { COMSPEC: 'C:\\cmd.exe', X: '1' },
+        { spawner: fake.spawner, nodePath: 'C:\\n%x%\\node.exe' },
+      ),
+    ).rejects.toThrow(
+      'EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (C:\\cmd.exe) how it reads the folder C:\\b: the path of the program it would run, C:\\n%x%\\node.exe, is one it would rewrite',
+    );
+    expect(fake.calls).toEqual([]);
+  });
+
   it(`Windows: a shell that does not answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s is said`, async () => {
     asPlatform('win32');
     vi.useFakeTimers();
