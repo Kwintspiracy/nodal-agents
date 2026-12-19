@@ -5,11 +5,11 @@
 // embedded-postgres package used to work around that by creating a system
 // account for the server; Nodal no longer does (#1263). So:
 //   · `up` run as root is refused before it writes anything, with the cause
-//     and what to do, in Nodal's words, not initdb's: the home is listed
+//     and what to do, in Nodal's words, not initdb's: the home and the
+//     profile beside it (where the registry of installs lives) are listed
 //     before and after (every entry, its owner and mode), and the two
-//     listings are equal: no config, no data folder, no profile (the first
-//     run found an empty `pg-data` there, created by `up` before the refusal:
-//     run 50441454713);
+//     listings are equal (the first run found an empty `pg-data` in the
+//     home, created by `up` before the refusal: run 50441454713);
 //   · `down` run as root on a stack an ordinary account started signals
 //     nothing (`PG_CTL_SKIPPED_ROOT`, whether or not root can read whose
 //     process it is), says so and what to do, exits non-zero, and the
@@ -21,7 +21,7 @@
 // of `ci.yml`).
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,13 +84,15 @@ function listing(root: string): string[] {
 /** The CLI, as root, on the install in `home`. */
 async function cli(
   home: string,
+  profile: string,
   ...args: string[]
 ): Promise<{ exitCode: number | undefined; stdout: string; stderr: string }> {
   const r = await execa(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], {
     cwd: cliDir,
     // A profile of its own: `up` declares its home in the per-user registry of
-    // installs (`nodal-instances.ts`), which is not this test's to write.
-    env: { NODALAI_HOME: home, NODALAI_NO_BROWSER: '1', HOME: join(home, 'user') },
+    // installs (`nodal-instances.ts`, under `homedir()`, which is HOME
+    // here), which is not this test's to write.
+    env: { NODALAI_HOME: home, NODALAI_NO_BROWSER: '1', HOME: profile },
     extendEnv: true,
     reject: false,
     timeout: 240_000,
@@ -109,11 +111,18 @@ describe.runIf(PROBE && AS_ROOT)(
   'the database and root (#1277) @cap:installer-et-demarrer/moteur',
   () => {
     it("`up` as root is refused before it writes anything, in Nodal's words", async () => {
-      const home = mkdtempSync(join(tmpdir(), 'nodal-root-up-'));
-      homes.push(home);
-      const before = listing(home);
+      // The home and the profile side by side, both there before: the
+      // registry of installs is written in the profile, beside the home, and
+      // the first runs had it written before the refusal.
+      const top = mkdtempSync(join(tmpdir(), 'nodal-root-up-'));
+      homes.push(top);
+      const home = join(top, 'home');
+      const profile = join(top, 'profile');
+      mkdirSync(home);
+      mkdirSync(profile);
+      const before = listing(top);
 
-      const r = await cli(home, 'up', '--skip-renderer-install');
+      const r = await cli(home, profile, 'up', '--skip-renderer-install');
 
       expect(r.exitCode).toBe(1);
       expect(r.stderr).toContain(
@@ -122,11 +131,11 @@ describe.runIf(PROBE && AS_ROOT)(
           'account.',
       );
       expect(`${r.stdout}\n${r.stderr}`).not.toMatch(/initdb|cannot be run as root/);
-      // Nothing at all: no config, no pids/ or logs/, no pg-data, and no
-      // registry of installs under the profile (`home/user`); the home
-      // itself keeps its owner and mode.
-      expect(listing(home)).toEqual(before);
-      expect(before).toHaveLength(1);
+      // Nothing at all, in the home or beside it: no config, no pids/ or
+      // logs/, no pg-data, no registry of installs in the profile; both keep
+      // their owner and mode.
+      expect(listing(top)).toEqual(before);
+      expect(before).toHaveLength(3);
     }, 300_000);
 
     (IN_CI ? it : it.skip)(
@@ -177,7 +186,7 @@ describe.runIf(PROBE && AS_ROOT)(
         launcher.stdin.end('GO\n');
         expect(await exited).toBe(0);
 
-        const r = await cli(home, 'down');
+        const r = await cli(home, join(home, 'user'), 'down');
 
         expect(r.exitCode).toBe(1);
         expect(r.stderr).toContain('PG_CTL_SKIPPED_ROOT');
