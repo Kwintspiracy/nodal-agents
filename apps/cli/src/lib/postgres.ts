@@ -1189,6 +1189,29 @@ async function createCluster(
 }
 
 /**
+ * The identity of the postmaster a start has just begun, read in
+ * `postmaster.pid` after `pg_ctl start -w` returned. A lockfile that does not
+ * give it whole (pid and start time) is an error, never a stop by pid alone:
+ * the pid by itself is not an identity (`sameIdentity`).
+ */
+export function startedIdentity(dataDir: string): LockfileClaim {
+  const state = readLockfileState(dataDir);
+  if (state.kind === 'claim' && state.claim.startedAtSeconds !== null) return state.claim;
+  const found =
+    state.kind === 'absent'
+      ? 'there is no such file'
+      : state.kind === 'no-pid'
+        ? 'it names no pid'
+        : state.kind === 'foreign-dir'
+          ? `it names another folder, ${state.recorded}`
+          : `it names pid ${state.claim.pid} and no start time`;
+  throw new Error(
+    `EMBEDDED_POSTGRES_UNIDENTIFIED: pg_ctl started the database, but ${join(dataDir, 'postmaster.pid')} ` +
+      `does not name its postmaster with a pid and a start time: ${found}`,
+  );
+}
+
+/**
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
@@ -1208,23 +1231,6 @@ async function createCluster(
  * Any failure after a launch stops the cluster (`stopCluster`) and adds the
  * state it was left in to the original text.
  */
-/**
- * The identity of the postmaster a start has just begun, read in
- * `postmaster.pid` after `pg_ctl start -w` returned. A lockfile that does not
- * give it whole (pid and start time) is an error, never a stop by pid alone:
- * the pid by itself is not an identity (`sameIdentity`).
- */
-function startedIdentity(dataDir: string): LockfileClaim {
-  const state = readLockfileState(dataDir);
-  if (state.kind !== 'claim' || state.claim.startedAtSeconds === null) {
-    throw new Error(
-      `EMBEDDED_POSTGRES_UNIDENTIFIED: pg_ctl started the database, but ${join(dataDir, 'postmaster.pid')} ` +
-        `does not name its postmaster with a pid and a start time (${state.kind})`,
-    );
-  }
-  return state.claim;
-}
-
 export async function startEmbeddedPostgres(
   dataDir: string = PG_DATA_DIR,
   port: number = 25432,

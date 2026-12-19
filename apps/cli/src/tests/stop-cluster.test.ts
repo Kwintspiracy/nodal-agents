@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   describeStopResult,
+  startedIdentity,
   stopCluster,
   withDatabaseState,
   type StopDeps,
@@ -495,5 +496,43 @@ describe('stopCluster given the identity of the cluster a start began (#1297) @c
       detail: `postmaster.pid no longer names the postmaster decided on (pid ${PID}, started at ${STARTED})`,
     });
     expect(w.asked).toEqual([]);
+  });
+});
+
+// What the start reads right after `pg_ctl start -w`: the identity its handle
+// stops. A lockfile that does not give it whole is an error, never a stop by
+// pid alone (#1297). Its catch then stops whatever runs in the folder, under
+// the start lock (startEmbeddedPostgres).
+describe('startedIdentity: the postmaster a start has just begun (#1297) @cap:installer-et-demarrer/moteur', () => {
+  it('pid and start time: the identity', () => {
+    writeFileSync(join(dataDir, 'postmaster.pid'), `${PID}\n${dataDir}\n1734567890\n25432\n`);
+    expect(startedIdentity(dataDir)).toEqual({ pid: PID, startedAtSeconds: 1734567890 });
+  });
+
+  it('no start time, no pid, another folder, no file: EMBEDDED_POSTGRES_UNIDENTIFIED, with what the lockfile is', () => {
+    const file = join(dataDir, 'postmaster.pid');
+    const said: string[] = [];
+    for (const content of [
+      `${PID}\n${dataDir}\n\n25432\n`,
+      `\n${dataDir}\n1734567890\n25432\n`,
+      `${PID}\n${join(dataDir, '..', 'elsewhere')}\n1734567890\n25432\n`,
+      null,
+    ]) {
+      if (content === null) rmSync(file, { force: true });
+      else writeFileSync(file, content);
+      try {
+        startedIdentity(dataDir);
+        said.push('no error');
+      } catch (err) {
+        said.push((err as Error).message);
+      }
+    }
+    const lead = `EMBEDDED_POSTGRES_UNIDENTIFIED: pg_ctl started the database, but ${file} does not name its postmaster with a pid and a start time`;
+    expect(said).toEqual([
+      `${lead}: it names pid ${PID} and no start time`,
+      `${lead}: it names no pid`,
+      `${lead}: it names another folder, ${join(dataDir, '..', 'elsewhere')}`,
+      `${lead}: there is no such file`,
+    ]);
   });
 });
