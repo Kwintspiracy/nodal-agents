@@ -36,8 +36,8 @@
 // PowerShell for the process table, and `scripts/verify-vc-runtime-signatures.mjs`
 // (which drops PSModulePath itself, 169f1ec12) does not run through turbo.
 
-// NODAL_REAL_POSTGRES. ci.yml sets it on its Linux unit-test step, which runs
-// the tests through turbo (qa.yml sets it too, and runs vitest directly): there
+// NODAL_REAL_POSTGRES. ci.yml sets it on its Linux unit-test step and
+// ci-windows.yml on its own (#1263); both run the tests through turbo (qa.yml sets it too, and runs vitest directly): there
 // a real embedded cluster must start, and a test file whose probe fails is red, not
 // skipped (`apps/cli/src/tests/cluster-probe.ts`). A turbo task that dropped
 // it would turn that requirement back into a skip, without a word.
