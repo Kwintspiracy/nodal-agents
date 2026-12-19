@@ -13,6 +13,7 @@ import {
   rmdirSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -32,7 +33,7 @@ import {
   type PermissionWriteInterruption,
 } from './fixtures/interrupted-permission-write';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   NodalHomeNotPrivateError,
   NodalInstancesError,
@@ -519,7 +520,8 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
   /**
    * Run `change` on the working folder between its creation and the call
    * that makes it private (`before`), or right after that call (`after`):
-   * what another account that can write in the Nodal folder could do then.
+   * what another account that can write in the Nodal folder, or another
+   * start, could do then.
    */
   function meddle(when: 'before' | 'after', change: (work: string) => void): () => void {
     const exec = vi.mocked(execFileSync);
@@ -537,6 +539,17 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
     return () => exec.mockImplementation(real);
   }
 
+  /** Run `change` on the list file right before the call that sets the folder's list from it. */
+  function beforeRestore(change: (list: string) => void): () => void {
+    const exec = vi.mocked(execFileSync);
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation(((file: string, args: readonly string[], options: unknown) => {
+      if (/(^|[\\/])icacls\.exe$/i.test(file) && args[1] === '/restore') change(args[2]!);
+      return real(file, args, options as never);
+    }) as typeof execFileSync);
+    return () => exec.mockImplementation(real);
+  }
+
   function refusal(dir: string, putBack: () => void): NodalHomeNotPrivateError {
     try {
       openNodalHome({ NODALAI_HOME: dir }, user);
@@ -548,7 +561,21 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
     throw new Error('the opening was not refused');
   }
 
-  function expectRefusedNamingIt(err: NodalHomeNotPrivateError, dir: string, fault: string): void {
+  const workFolders = (dir: string): string[] =>
+    readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX));
+
+  /**
+   * The refusal of a working folder something else changed: named, nothing
+   * written in it, the Nodal folder's own list untouched. `outcome`: what
+   * became of the working folder, removed (it still had the form Nodal gives
+   * one) or left as it is, with what it is.
+   */
+  function expectRefusedNamingIt(
+    err: NodalHomeNotPrivateError,
+    dir: string,
+    fault: string,
+    outcome: 'it was removed' | 'it is no longer there' | { left: string },
+  ): void {
     expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
     expect(err.code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
     expect(err.message).toContain(
@@ -556,7 +583,10 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
     );
     expect(err.message).toContain(fault);
     expect(err.message).toContain(
-      'something other than this start changed it while Nodal was setting the permissions. Nothing was written in it; it was removed',
+      'something other than this start changed it while Nodal was setting the permissions. Nothing was written in it; ' +
+        (typeof outcome === 'string'
+          ? outcome
+          : `it was left as it is (it ${outcome.left}): remove it before starting again`),
     );
     expect(err.message).toContain(
       'Remove the one named above if it is still there, check which other accounts can write in the Nodal folder, then start again.',
@@ -566,7 +596,7 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
     expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
     // The Nodal folder's own list was not touched: still open.
     expect(folderSddl(dir)).not.toMatch(PRIVATE_FOLDER_SDDL);
-    expect(readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX))).toEqual([]);
+    expect(workFolders(dir)).toHaveLength(typeof outcome === 'string' ? 0 : 1);
   }
 
   /** A folder holding one file, to see that nothing reaches through a link to it. */
@@ -585,13 +615,15 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
 
   /**
    * A working folder a start that did not finish left: created in `dir`,
-   * holding its list file, then aged past the bound of a write (its
-   * modification time set back), so that no start in progress can be using it.
+   * filled by `fill` (by default its list file, as Nodal leaves it), then
+   * aged past the bound of a write (its modification time set back).
    */
-  function leftover(dir: string, fill: (left: string) => void = () => undefined): string {
+  function leftover(
+    dir: string,
+    fill: (left: string) => void = (l) => writeFileSync(join(l, 'list.txt'), 'x'),
+  ): string {
     const left = join(dir, `${WORK_FOLDER_PREFIX}AbC123`);
-    mkdirSync(left, { mode: 0o700 });
-    writeFileSync(join(left, 'list.txt'), 'x');
+    mkdirSync(left);
     fill(left);
     const past = new Date(Date.now() - 10 * 60_000);
     utimesSync(left, past, past);
@@ -608,20 +640,34 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
     throw new Error('the opening was not refused');
   }
 
+  /** A Nodal folder already private, with a working folder left in it. */
+  function privateHomeWith(fill?: (left: string) => void): { dir: string; left: string } {
+    const dir = join(user, 'home');
+    openNodalHome({ NODALAI_HOME: dir }, user);
+    return { dir, left: leftover(dir, fill) };
+  }
+
+  const LEFT_REFUSED = (left: string, why: string): string =>
+    `${left}, named as Nodal names its working folders and older than the bound of a write, ${why}. Nothing was changed in it: remove it, then start again`;
+
   it.skipIf(process.platform !== 'win32')(
-    'Windows: something put in it before it was made private: refused, named, nothing written',
+    'Windows: something put in it before it was made private: refused, named, nothing written, and what was put there left as it is',
     () => {
       const dir = openHome();
       const err = refusal(
         dir,
         meddle('before', (work) => writeFileSync(join(work, 'planted.txt'), 'x')),
       );
-      expectRefusedNamingIt(err, dir, 'is not empty (it holds planted.txt)');
+      expectRefusedNamingIt(err, dir, 'is not empty (it holds planted.txt)', {
+        left: 'holds what Nodal does not put in a working folder (planted.txt)',
+      });
+      const [work] = workFolders(dir);
+      expect(readFileSync(join(dir, work!, 'planted.txt'), 'utf-8')).toBe('x');
     },
   );
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: its list opened again after it was made private: refused, named, nothing written',
+    'Windows: its list opened again after it was made private: refused, named, nothing written, and the empty folder removed',
     () => {
       const dir = openHome();
       const err = refusal(
@@ -633,13 +679,18 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
           }),
         ),
       );
-      expectRefusedNamingIt(err, dir, 'is not private to the account running Nodal');
+      expectRefusedNamingIt(
+        err,
+        dir,
+        'is not private to the account running Nodal',
+        'it was removed',
+      );
     },
   );
 
   for (const kind of ['junction', 'dir'] as const) {
     it.skipIf(process.platform !== 'win32')(
-      `Windows: replaced by a ${kind === 'dir' ? 'directory link' : 'junction'} before it was made private: refused, and the link's target and what it holds are left as they were`,
+      `Windows: replaced by a ${kind === 'dir' ? 'directory link' : 'junction'} before it was made private: refused, the link left as it is, and its target and what it holds left as they were`,
       () => {
         const dir = openHome();
         const target = targetWithAFile(`target-${kind}`);
@@ -651,167 +702,203 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
             symlinkSync(target, work, kind);
           }),
         );
-        expectRefusedNamingIt(err, dir, 'is not a real folder (a link or a junction)');
+        expectRefusedNamingIt(err, dir, 'is not a real folder (a link or a junction)', {
+          left: 'is not a real folder (a link or a junction)',
+        });
         expectTargetUntouched(target, targetBefore);
       },
     );
   }
 
-  // Two starts can open the folder at once: the check comes before the start
-  // lock. The second one, run here inside the first one's write, must leave
-  // the first one's working folder alone, and both must finish.
+  // A start whose working folder disappears while it uses it (another start
+  // removed it: one suspended past the bound of a write) fails at its next
+  // step, saying so, and sets no list.
   it.skipIf(process.platform !== 'win32')(
-    'Windows: two openings at once: the second leaves the first one working folder alone, and both make the folder private',
+    'Windows: removed by something else after it was made private: refused, it is no longer there, and no list set',
     () => {
       const dir = openHome();
-      let second: PrivacyChange[] | null = null;
-      let firstWork = '';
-      let inner = false;
-      const putBack = meddle('after', (work) => {
-        if (inner) return;
-        inner = true;
-        firstWork = work;
-        _forgetPrivateFoldersForTests();
-        second = makeFolderPrivate(dir);
-        expect(existsSync(work)).toBe(true);
-      });
-      let first: PrivacyChange[];
-      try {
-        _forgetPrivateFoldersForTests();
-        first = makeFolderPrivate(dir);
-      } finally {
-        putBack();
-      }
-      expect(second).not.toBeNull();
-      expect(second!.map((c) => c.after === 'removed')).toEqual([false]);
-      expect(first.map((c) => c.path)).toEqual([dir]);
-      expect(firstWork).toContain(WORK_FOLDER_PREFIX);
-      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
-      expect(readdirSync(dir).filter((n) => n.startsWith(WORK_FOLDER_PREFIX))).toEqual([]);
+      const err = refusal(
+        dir,
+        meddle('after', (work) => rmdirSync(work)),
+      );
+      expectRefusedNamingIt(err, dir, 'is no longer there', 'it is no longer there');
     },
   );
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: one younger than the bound of a write, open to other accounts: left as it is, not judged, and the opening goes on',
+    'Windows: removed by something else with its list, right before the call that sets the folder list from it: that call fails, said, and no list set',
+    () => {
+      const dir = openHome();
+      const err = refusal(
+        dir,
+        beforeRestore((list) => {
+          unlinkSync(list);
+          rmdirSync(dirname(list));
+        }),
+      );
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect(err.code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
+      expect(err.message).toContain(`Could not finish making the folder ${dir} private`);
+      expect(folderSddl(dir)).not.toMatch(PRIVATE_FOLDER_SDDL);
+      expect(workFolders(dir)).toEqual([]);
+    },
+  );
+
+  // Two starts can open the folder at once: the check comes before the start
+  // lock. The second one, run here inside the first one's write, must leave
+  // the first one's working folder alone, and both must finish: before the
+  // first one made it private, and after.
+  for (const when of ['before', 'after'] as const) {
+    it.skipIf(process.platform !== 'win32')(
+      `Windows: two openings at once, the second ${when === 'before' ? 'before the first one working folder is made private' : 'after the first one working folder is made private'}: it leaves that folder alone, and both make the folder private`,
+      () => {
+        const dir = openHome();
+        let second: PrivacyChange[] | null = null;
+        let firstWork = '';
+        let inner = false;
+        const putBack = meddle(when, (work) => {
+          if (inner) return;
+          inner = true;
+          firstWork = work;
+          _forgetPrivateFoldersForTests();
+          second = makeFolderPrivate(dir);
+          expect(existsSync(work)).toBe(true);
+        });
+        let first: PrivacyChange[];
+        try {
+          _forgetPrivateFoldersForTests();
+          first = makeFolderPrivate(dir);
+        } finally {
+          putBack();
+        }
+        expect(second).not.toBeNull();
+        expect(second!.map((c) => c.after === 'removed')).toEqual([false]);
+        expect(first.map((c) => c.path)).toEqual([dir]);
+        expect(firstWork).toContain(WORK_FOLDER_PREFIX);
+        expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
+        expect(workFolders(dir)).toEqual([]);
+      },
+    );
+  }
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: one younger than the bound of a write, holding what Nodal does not put there: left as it is, not judged, and the opening goes on',
     () => {
       const dir = join(user, 'home');
       openNodalHome({ NODALAI_HOME: dir }, user);
       const young = join(dir, `${WORK_FOLDER_PREFIX}Young1`);
       mkdirSync(young);
-      widen(young, 0o755);
+      writeFileSync(join(young, 'other.txt'), 'x');
       _forgetPrivateFoldersForTests();
       const opened = openNodalHome({ NODALAI_HOME: dir }, user);
       expect(opened.madePrivate).toEqual([]);
-      expect(existsSync(young)).toBe(true);
+      expect(readdirSync(young)).toEqual(['other.txt']);
     },
   );
 
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: one a start that did not finish left, private: removed at the next opening, and said',
-    () => {
-      const dir = join(user, 'home');
-      openNodalHome({ NODALAI_HOME: dir }, user);
-      const left = leftover(dir);
-      _forgetPrivateFoldersForTests();
-      const warned: string[] = [];
-      const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
-        warned.push(String(m));
-      });
-      let opened: ReturnType<typeof openNodalHome>;
-      try {
-        opened = openNodalHome({ NODALAI_HOME: dir }, user);
-      } finally {
-        warn.mockRestore();
-      }
-      expect(opened.madePrivate.map((c) => [c.path, c.after])).toEqual([[left, 'removed']]);
-      expect(existsSync(left)).toBe(false);
-      expect(warned).toEqual([
-        `Nodal removed ${left}: a working folder a start of Nodal that did not finish left there (owned by this account, private, and older than any start in progress could still be using).`,
-      ]);
-    },
-  );
+  for (const [holds, fill] of [
+    ['its list file', undefined],
+    ['nothing (a start cut before it wrote its list)', () => undefined],
+  ] as const) {
+    it.skipIf(process.platform !== 'win32')(
+      `Windows: one a start left, holding ${holds}, whatever its permissions: removed at the next opening, and said`,
+      () => {
+        const { dir, left } = privateHomeWith(fill);
+        // Open to other accounts: what decides is what it holds, not its list.
+        widen(left, 0o755);
+        utimesSync(left, new Date(Date.now() - 10 * 60_000), new Date(Date.now() - 10 * 60_000));
+        _forgetPrivateFoldersForTests();
+        const warned: string[] = [];
+        const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
+          warned.push(String(m));
+        });
+        let opened: ReturnType<typeof openNodalHome>;
+        try {
+          opened = openNodalHome({ NODALAI_HOME: dir }, user);
+        } finally {
+          warn.mockRestore();
+        }
+        expect(opened.madePrivate.map((c) => [c.path, c.after])).toEqual([[left, 'removed']]);
+        expect(existsSync(left)).toBe(false);
+        expect(warned).toEqual([
+          `Nodal removed ${left}: a folder named as Nodal names its working folders, holding nothing or only the list file Nodal writes in one, and older than the bound of a write.`,
+        ]);
+      },
+    );
+  }
 
   for (const kind of ['junction', 'dir'] as const) {
     it.skipIf(process.platform !== 'win32')(
-      `Windows: one a start that did not finish left, holding a ${kind === 'dir' ? 'directory link' : 'junction'}: removed, and the link's target and what it holds are left as they were`,
+      `Windows: one a start left, holding a ${kind === 'dir' ? 'directory link' : 'junction'}: refused, named, left as it is, and the link's target and what it holds left as they were`,
       () => {
-        const dir = join(user, 'home');
-        openNodalHome({ NODALAI_HOME: dir }, user);
         const target = targetWithAFile(`reached-${kind}`);
         const targetBefore = folderSddl(target);
-        const left = leftover(dir, (l) => symlinkSync(target, join(l, 'link'), kind));
-        _forgetPrivateFoldersForTests();
-        const opened = openNodalHome({ NODALAI_HOME: dir }, user);
-        expect(opened.madePrivate.map((c) => [c.path, c.after])).toEqual([[left, 'removed']]);
-        expect(existsSync(left)).toBe(false);
+        const { dir, left } = privateHomeWith((l) => {
+          writeFileSync(join(l, 'list.txt'), 'x');
+          symlinkSync(target, join(l, 'link'), kind);
+        });
+        const err = openingError(dir);
+        expect(err.code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
+        expect(err.message).toContain(
+          LEFT_REFUSED(left, 'holds what Nodal does not put in a working folder (link)'),
+        );
+        expect(readdirSync(left).sort()).toEqual(['link', 'list.txt']);
         expectTargetUntouched(target, targetBefore);
       },
     );
   }
 
   it.skipIf(process.platform !== 'win32')(
-    'Windows: one a start that did not finish left, open to other accounts, in a folder already private: refused, naming it, nothing changed in it, nothing said to have been set',
+    'Windows: one a start left, whose list.txt is a junction: refused, named, left as it is, and the target left as it was',
     () => {
-      const dir = join(user, 'home');
-      openNodalHome({ NODALAI_HOME: dir }, user);
-      const left = leftover(dir, (l) => widen(l, 0o755));
+      const target = targetWithAFile('reached-by-list');
+      const targetBefore = folderSddl(target);
+      const { dir, left } = privateHomeWith((l) =>
+        symlinkSync(target, join(l, 'list.txt'), 'junction'),
+      );
+      const err = openingError(dir);
+      expect(err.code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
+      expect(err.message).toContain(
+        LEFT_REFUSED(
+          left,
+          'holds a list.txt that is not an ordinary file (a folder, a link or a junction)',
+        ),
+      );
+      expect(readdirSync(left)).toEqual(['list.txt']);
+      expectTargetUntouched(target, targetBefore);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: one a start left, holding a sub-folder, in a folder already private: refused, named, nothing changed in it, nothing said to have been set',
+    () => {
+      const { dir, left } = privateHomeWith((l) => mkdirSync(join(l, 'sub')));
       const err = openingError(dir);
       expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
       expect(err.code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
       expect(err.message).toContain(
-        `The folder ${dir} holds a working folder Nodal cannot use: ${left}, named as Nodal names its working folders and older than any start in progress could still be using, is not private`,
+        `The folder ${dir} holds a working folder Nodal cannot use: ` +
+          LEFT_REFUSED(left, 'holds what Nodal does not put in a working folder (sub)'),
       );
-      expect(err.message).toContain('Nothing was changed in it: remove it, then start again');
       expect(err.message).not.toContain('Before that');
       expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
-      expect(readFileSync(join(left, 'list.txt'), 'utf-8')).toBe('x');
+      expect(readdirSync(left)).toEqual(['sub']);
     },
   );
 
   // A refusal that comes after Nodal changed permissions carries what it changed.
   it.skipIf(process.platform !== 'win32')(
-    'Windows: one left there, refused after Nodal made the folder private: the refusal says what Nodal changed',
+    'Windows: one a start left, refused after Nodal made the folder private: the refusal says what Nodal changed',
     () => {
-      const dir = join(user, 'home');
-      openNodalHome({ NODALAI_HOME: dir }, user);
-      const left = leftover(dir, (l) => widen(l, 0o755));
+      const { dir, left } = privateHomeWith((l) => writeFileSync(join(l, 'other.txt'), 'x'));
       widen(dir, 0o755);
       const err = openingError(dir);
       expect(err.code).toBe('PRIVATE_FOLDER_WORK_FOLDER_REFUSED');
-      expect(err.message).toContain(`${left}, named as Nodal names its working folders`);
+      expect(err.message).toContain(
+        LEFT_REFUSED(left, 'holds what Nodal does not put in a working folder (other.txt)'),
+      );
       expect(err.message).toContain(
         `Before that: Nodal made ${dir} private to the account running it. Its permissions were: `,
-      );
-      expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
-    },
-  );
-
-  it.skipIf(process.platform !== 'win32')(
-    'Windows: one left there whose reading fails, after Nodal made the folder private: the refusal names it and says what Nodal changed',
-    () => {
-      const dir = join(user, 'home');
-      openNodalHome({ NODALAI_HOME: dir }, user);
-      const left = leftover(dir);
-      widen(dir, 0o755);
-      const exec = vi.mocked(execFileSync);
-      const real = exec.getMockImplementation()!;
-      exec.mockImplementation(((file: string, args: readonly string[], options: unknown) => {
-        const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
-        if (env?.['NODAL_PRIVATE_PATHS']?.split('\n')[0] === left) {
-          throw Object.assign(new Error('the reading failed'), { status: 1, stderr: 'refused' });
-        }
-        return real(file, args, options as never);
-      }) as typeof execFileSync);
-      let err: NodalHomeNotPrivateError;
-      try {
-        err = openingError(dir);
-      } finally {
-        exec.mockImplementation(real);
-      }
-      expect(err.code).toBe('PRIVATE_FOLDER_TOOL_FAILED');
-      expect(err.message).toContain(`reading the working folder ${left}:`);
-      expect(err.message).toContain(
-        `Before that: Nodal made ${dir} private to the account running it.`,
       );
       expect(folderSddl(dir)).toMatch(PRIVATE_FOLDER_SDDL);
     },
@@ -820,13 +907,11 @@ describe('the working folder of a write of permissions @cap:installer-et-demarre
   it.skipIf(process.platform === 'win32')(
     'elsewhere than Windows, where Nodal creates no working folder, a folder of that name is not judged, nor said',
     () => {
-      const dir = join(user, 'home');
-      openNodalHome({ NODALAI_HOME: dir }, user);
-      const left = leftover(dir, (l) => widen(l, 0o755));
+      const { dir, left } = privateHomeWith((l) => writeFileSync(join(l, 'other.txt'), 'x'));
       _forgetPrivateFoldersForTests();
       const opened = openNodalHome({ NODALAI_HOME: dir }, user);
       expect(opened.madePrivate).toEqual([]);
-      expect(existsSync(left)).toBe(true);
+      expect(readdirSync(left)).toEqual(['other.txt']);
     },
   );
 });

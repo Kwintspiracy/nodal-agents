@@ -590,8 +590,16 @@ describe('a file that carries a secret is written only into a private folder @ca
       expect(err.message).toContain('is not empty (it holds planted.txt)');
       expect(err.message).toContain('Nothing secret was written');
       expect(err.message).not.toContain(PRIVATE_FOLDER_ADVICE);
+      // What was put there is not Nodal's to remove: the working folder is
+      // left as it is, named.
+      expect(err.message).toContain(
+        'it was left as it is (it holds what Nodal does not put in a working folder (planted.txt))',
+      );
       expect(existsSync(target)).toBe(false);
-      expect(readdirSync(join(parent, 'new'))).toEqual([]);
+      const left = readdirSync(join(parent, 'new'));
+      expect(left).toHaveLength(1);
+      expect(left[0]!.startsWith(WORK_FOLDER_PREFIX)).toBe(true);
+      expect(readdirSync(join(parent, 'new', left[0]!))).toEqual(['planted.txt']);
     },
   );
 
