@@ -349,9 +349,13 @@ jobs:
       # The whole sequence of `update` on one install, as `update` runs it:
       # `up --detach`, `down`, `up --detach` AT ONCE (no wait added), the
       # pids and the logs read, `down`, the three ports. Before the first
-      # start the two logs are filled to just under the rotation threshold
-      # (20 MiB), so the second start rotates logs the first stack's services
-      # held until `down`.
+      # start the two logs are filled to ONE byte under the rotation threshold
+      # (20 MiB, `log-rotation.ts`, rotated at `size >= threshold`): the first
+      # start does not rotate them, and the header `openServiceLog` writes
+      # before each service starts puts them at or over it. The second start
+      # then tries the rotation for certain, on logs the first stack's
+      # services held until `down`: `rotated: … no` there means refused
+      # (`rotation-skipped` counts the warning), never "not tried".
       - name: The sequence of update, up down up down (job 1 only)
         id: sequence
         if: matrix.job == 1
@@ -366,13 +370,16 @@ jobs:
           node .github/measure/b-install.mjs "$home" 2>&1 | clean | tee "$out"
           mkdir -p "$home/logs"
           for name in runner web; do
-            head -c $((20 * 1024 * 1024 - 256)) /dev/zero | tr '\0' 'x' > "$home/logs/$name.log"
+            head -c $((20 * 1024 * 1024 - 1)) /dev/zero | tr '\0' 'x' > "$home/logs/$name.log"
           done
-          nodal() { (cd apps/cli && NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts "$@" --skip-renderer-install 2>&1 | clean); }
-          nodal_down() { (cd apps/cli && NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts down 2>&1 | clean); }
+          nodal() { (cd apps/cli && NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts "$@" --skip-renderer-install 2>&1 | clean; exit ${PIPESTATUS[0]}); }
+          nodal_down() { (cd apps/cli && NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts down 2>&1 | clean; exit ${PIPESTATUS[0]}); }
           echo "-- first up --detach" >> "$out"
           nodal up --detach >> "$out"; first=${PIPESTATUS[0]}
           sizes1=$(for n in runner web; do printf '%s=%s ' "$n" "$(stat -c %s "$home/logs/$n.log" 2>/dev/null || echo none)"; done)
+          threshold=$((20 * 1024 * 1024))
+          due=$(for n in runner web; do s=$(stat -c %s "$home/logs/$n.log" 2>/dev/null || echo 0); printf '%s=%s ' "$n" "$([ "$s" -ge "$threshold" ] && echo yes || echo no)"; done)
+          first_rotated=$(for n in runner web; do printf '%s=%s ' "$n" "$([ -f "$home/logs/$n.log.1" ] && echo yes || echo no)"; done)
           echo "-- down" >> "$out"
           nodal_down >> "$out"; down1=${PIPESTATUS[0]}
           echo "-- second up --detach, at once" >> "$out"
@@ -383,7 +390,7 @@ jobs:
           echo "-- down" >> "$out"
           nodal_down >> "$out"; down2=${PIPESTATUS[0]}
           pwsh -NoProfile -File .github/measure/b-ports.ps1 -NodalHome "$home" -Label SEQUENCE 2>&1 | clean >> "$out"
-          echo "sequence first-up=$first down=$down1 second-up=$second down=$down2 service-log-unavailable=$(grep -c SERVICE_LOG_UNAVAILABLE "$out") rotation-skipped=$(grep -c 'log rotation skipped' "$out") sizes-after-first-up: $sizes1 rotated: $rotated logs-read: $reads $(grep -E '^SEQUENCE SUMMARY' "$out") $(grep -E '^SEQUENCE PORTS' "$out")" | tee -a "$RUNNER_TEMP/measure-summary.txt"
+          echo "sequence first-up=$first down=$down1 second-up=$second down=$down2 service-log-unavailable=$(grep -c SERVICE_LOG_UNAVAILABLE "$out") rotation-skipped=$(grep -c 'log rotation skipped' "$out") sizes-after-first-up: $sizes1 rotated-by-first-up: $first_rotated rotation-due-at-second-up: $due rotated: $rotated logs-read: $reads $(grep -E '^SEQUENCE SUMMARY' "$out") $(grep -E '^SEQUENCE PORTS' "$out")" | tee -a "$RUNNER_TEMP/measure-summary.txt"
           echo "sequence" >> "$RUNNER_TEMP/whole.txt"
           exit 0
 
