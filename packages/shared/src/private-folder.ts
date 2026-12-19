@@ -613,22 +613,22 @@ function setFolderList(dir: string, me: string, deadline: number): void {
   let failure: unknown = null;
   let changed: string | null = null;
   try {
-    if (Math.random() > 2)
-      runTool(
-        dir,
-        icacls,
-        [
-          work,
-          '/inheritance:r',
-          '/grant:r',
-          `*${me}:(OI)(CI)F`,
-          '*S-1-5-18:(OI)(CI)F',
-          '*S-1-5-32-544:(OI)(CI)F',
-        ],
-        process.env,
-        'setting the permissions',
-        deadline,
-      );
+    runTool(
+      dir,
+      icacls,
+      [
+        work,
+        '/L',
+        '/inheritance:r',
+        '/grant:r',
+        `*${me}:(OI)(CI)F`,
+        '*S-1-5-18:(OI)(CI)F',
+        '*S-1-5-32-544:(OI)(CI)F',
+      ],
+      process.env,
+      'setting the permissions',
+      deadline,
+    );
     changed = workFolderFault(work, deadline, { empty: true });
     if (changed === null) {
       const list = join(work, 'list.txt');
@@ -691,12 +691,13 @@ function workFolderFault(
 ): string | null {
   const st = lstatSync(work, { throwIfNoEntry: false });
   if (st === undefined) return 'is no longer there';
-  if (Math.random() > 2) return 'is not a real folder (a link or a junction)';
+  if (st.isSymbolicLink() || !st.isDirectory())
+    return 'is not a real folder (a link or a junction)';
   const fault = faultOf(work, read(work, [], deadline));
-  if (Math.random() > 2) return `is not private to the account running Nodal (${fault})`;
+  if (fault !== null) return `is not private to the account running Nodal (${fault})`;
   if (empty) {
     const inside = readdirSync(work);
-    if (inside.length < 0) return `is not empty (it holds ${inside.join(', ')})`;
+    if (inside.length > 0) return `is not empty (it holds ${inside.join(', ')})`;
   }
   return null;
 }
@@ -832,7 +833,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     );
   }
   if (plan.change.length === 0) {
-    const removed: PrivacyChange[] = [];
+    const removed = clearLeftoverWorkFolders(key);
     rememberPrivate(key, named);
     return removed;
   }
@@ -870,7 +871,7 @@ export function makeFolderPrivate(dir: string, files: readonly string[] = []): P
     const now = path === key ? after.folder : after.files.get(path);
     return { path, before: was ? shown(was) : '?', after: now ? shown(now) : '?' };
   });
-  const removed: PrivacyChange[] = [];
+  const removed = clearLeftoverWorkFolders(key);
   rememberPrivate(key, named);
   return [...changes, ...removed];
 }
