@@ -18,8 +18,9 @@
 //     (paths with a space, `&`, `%`, `^`, `!` and parentheses), and its output
 //     reaches its log; directly and through a `.cmd` launcher (the dev layout's
 //     `tsx.CMD` / `next.CMD`);
-//   · the restart of `update` (`runDetachedUp`), with a stand-in `up --detach`
-//     found on PATH that starts its service through `startOutliving`;
+//   · the restart of `update` (`restartAfterUpdate`): a stand-in foreground
+//     `up` found on PATH, started by `startOutliving` from a stand-in
+//     `update` that then exits;
 //   · Postgres, started by `pg_ctl` through `launch` (postgres-launch.ts), with
 //     a stand-in pg_ctl that starts its server through cmd.exe as pg_ctl does.
 //
@@ -38,7 +39,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execa } from 'execa';
 import { afterEach, describe, expect, it } from 'vitest';
 import { launch } from '../lib/postgres-launch.ts';
-import { runDetachedUp } from '../commands/update.ts';
 import {
   consolesUnder,
   ON_WINDOWS,
@@ -53,6 +53,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_ROOT = join(HERE, '..', '..');
 const OUTLIVING_URL = pathToFileURL(join(HERE, '..', 'lib', 'outliving.ts')).href;
 const PROCESSES_URL = pathToFileURL(join(HERE, '..', 'lib', 'processes.ts')).href;
+const UPDATE_URL = pathToFileURL(join(HERE, '..', 'commands', 'update.ts')).href;
 
 /** A folder name holding every character cmd.exe gives a meaning to outside quotes. */
 const AWKWARD = 'nodal probe & 100% ^x !y (z)';
@@ -99,6 +100,29 @@ try {
   say('ERROR ' + String(e && e.stack));
   process.exit(1);
 }
+`;
+
+/**
+ * The stand-in foreground `up`: it says it runs, starts the service in its
+ * own console (what the real `up` starts is hidden by libuv, a matter of
+ * `up`, not of how `update` starts it), and ends with it.
+ */
+const UP_STAND_IN = `
+const { spawn } = require('node:child_process');
+const { appendFileSync } = require('node:fs');
+appendFileSync(process.env.NODAL_PROBE_STATUS, 'UP ' + process.pid + '\\n');
+console.log('UP READY ' + JSON.stringify(process.argv.slice(2)));
+const service = spawn(process.execPath, [process.env.NODAL_PROBE_SERVICE], { stdio: 'inherit' });
+service.on('exit', () => process.exit(0));
+`;
+
+/** The stand-in `update`, run as \`node --import tsx\`: its restart, then its own end. */
+const UPDATE_LAUNCHER = `
+import { appendFileSync } from 'node:fs';
+const { restartAfterUpdate, UPDATE_UP_LOG } = await import(process.env.NODAL_PROBE_UPDATE_URL);
+const failure = await restartAfterUpdate();
+appendFileSync(process.env.NODAL_PROBE_STATUS, 'RESTART ' + JSON.stringify({ failure, log: UPDATE_UP_LOG }) + '\\n');
+process.exit(failure === null ? 0 : 1);
 `;
 
 const dirs: string[] = [];
@@ -201,35 +225,80 @@ describe.runIf(PROBE && ON_WINDOWS)(
       }, 180_000);
     }
 
-    it('the restart of update: `up --detach` on PATH, run to its end, leaves the service with no console', async () => {
+    it('the restart of update: the foreground up found on PATH outlives update, with no console, its output in its log', async () => {
       const d = scratch();
       // The stand-in `nodal-agents` on PATH, a `.cmd` that names its own
-      // folder through `%~dp0`, as npm writes them. It runs from the CLI's
-      // folder, where `tsx` resolves.
+      // folder through `%~dp0`, as npm writes them. It runs a stand-in
+      // foreground `up`, which starts the service and stays until it ends.
       const bin = join(d, '..', 'bin');
       mkdirSync(bin);
-      writeFileSync(join(bin, 'launcher.mjs'), LAUNCHER);
-      writeFileSync(
-        join(bin, 'nodal-agents.cmd'),
-        `@cd /d "${CLI_ROOT}"\r\n@"${process.execPath}" --import tsx "%~dp0launcher.mjs" %*\r\n`,
-      );
-      const saved = { ...process.env };
+      writeFileSync(join(bin, 'up.cjs'), UP_STAND_IN);
+      writeFileSync(join(bin, 'nodal-agents.cmd'), `@"${process.execPath}" "%~dp0up.cjs" %*\r\n`);
+      writeFileSync(join(bin, 'update.mjs'), UPDATE_LAUNCHER);
       const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
-      Object.assign(process.env, launcherEnv(d, process.execPath, [join(d, 'service.cjs')]), {
-        NODAL_PROBE_EXPECT_ARGV: JSON.stringify(['up', '--detach']),
-        [pathKey]: `${bin};${process.env[pathKey] ?? ''}`,
-      });
+      const home = join(d, '..', 'home');
       const before = await read();
-      let restart;
-      try {
-        restart = await runDetachedUp();
-      } finally {
-        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
-        Object.assign(process.env, saved);
+      const run = await execa(process.execPath, ['--import', 'tsx', join(bin, 'update.mjs')], {
+        cwd: CLI_ROOT,
+        env: {
+          ...launcherEnv(d, process.execPath, []),
+          NODAL_PROBE_UPDATE_URL: UPDATE_URL,
+          NODAL_PROBE_SERVICE: join(d, 'service.cjs'),
+          NODALAI_HOME: home,
+          [pathKey]: `${bin};${process.env[pathKey] ?? ''}`,
+        },
+        windowsHide: true,
+        reject: false,
+        timeout: 90_000,
+      });
+      const status = readFileSync(join(d, 'status.txt'), 'utf8');
+      step(
+        `update: exited ${String(run.exitCode)}; status ${JSON.stringify(status)}; ${run.stderr.slice(0, 2000)}`,
+      );
+      expect(run.exitCode).toBe(0);
+      const restart = JSON.parse(/RESTART (.*)/.exec(status)?.[1] ?? 'null') as {
+        failure: string | null;
+        log: string;
+      } | null;
+      expect(restart?.failure).toBeNull();
+      await until(
+        'the restarted up says it runs',
+        () => /UP \d+/.test(readFileSync(join(d, 'status.txt'), 'utf8')),
+        20_000,
+      ).catch(() => undefined);
+      const up = Number(/UP (\d+)/.exec(readFileSync(join(d, 'status.txt'), 'utf8'))?.[1]);
+      expect(Number.isInteger(up) && up > 0).toBe(true);
+      await until(
+        'the service writes to the log of the restarted up',
+        () => {
+          try {
+            return readFileSync(restart!.log, 'utf8').includes('SERVICE READY');
+          } catch {
+            return false;
+          }
+        },
+        20_000,
+      ).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 2_000));
+      const after = await read();
+      const seen = consolesUnder(before, after, up);
+      const logged = readFileSync(restart!.log, 'utf8');
+      const upRow = after.procs.find((p) => p.pid === up);
+      step(
+        `update: up ${JSON.stringify(upRow)}, ${JSON.stringify(seen)}; log: ${JSON.stringify(logged)}`,
+      );
+      // The restarted up outlived update, nothing under it has a console of
+      // its own, no console window appeared, and what it said reached its log.
+      expect(upRow?.name.toLowerCase()).toBe('node.exe');
+      expect(seen.consoles).toEqual([]);
+      expect(seen.newWindows).toEqual([]);
+      expect(logged).toContain('UP READY ["up"]');
+      expect(logged).toContain('SERVICE READY []');
+      // The stand-in up ends with its service (25 s): wait for it.
+      for (let i = 0; i < 40; i++) {
+        if (!(await read()).procs.some((p) => p.pid === up)) break;
+        await new Promise((r) => setTimeout(r, 1_000));
       }
-      step(`update restart exited ${String(restart.exitCode)}, failed ${String(restart.failed)}`);
-      expect(restart.failed).toBe(false);
-      await afterLaunch(d, before, []);
     }, 180_000);
 
     it('Postgres through launch: what the server started by pg_ctl starts has no console of its own', async () => {

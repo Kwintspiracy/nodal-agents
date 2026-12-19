@@ -26,16 +26,53 @@ vi.mock('../lib/version.ts', () => ({
   getLatestVersion: vi.fn(),
 }));
 
+// The log folder of a scratch install, never the person's.
+const { logDir, launch } = vi.hoisted(() => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fs = require('node:fs') as typeof import('node:fs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const os = require('node:os') as typeof import('node:os');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const path = require('node:path') as typeof import('node:path');
+  return {
+    logDir: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nodal-update-')), 'logs'),
+    // How the next launch goes: started, or ended at once with this result.
+    launch: { ends: null as null | { failed: boolean; exitCode?: number; shortMessage?: string } },
+  };
+});
+vi.mock('../lib/config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/config.ts')>();
+  return { ...actual, LOG_DIR: logDir };
+});
+
+// What `startOutliving` is asked to start; how it starts is outliving.test.ts's.
+vi.mock('../lib/outliving.ts', () => ({
+  startOutliving: vi.fn(() => {
+    const ends = launch.ends;
+    const result = new Promise((resolve) => {
+      if (ends !== null) resolve(ends);
+    });
+    return Object.assign(result, {
+      once: (event: string, cb: () => void) => {
+        if (event === 'spawn' && ends === null) setTimeout(cb, 0);
+      },
+    });
+  }),
+}));
+
 // ── Imports (after mocks) ─────────────────────────────────────────────────────
 
 import { execa } from 'execa';
 import { runDown } from '../commands/down.ts';
 import { getInstalledVersion, getLatestVersion } from '../lib/version.ts';
-import { runUpdate } from '../commands/update.ts';
+import { runUpdate, UPDATE_UP_LOG } from '../commands/update.ts';
+import { startOutliving } from '../lib/outliving.ts';
+import { join } from 'node:path';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const mockExeca = vi.mocked(execa);
+const mockStartOutliving = vi.mocked(startOutliving);
 const mockRunDown = vi.mocked(runDown);
 const mockGetInstalled = vi.mocked(getInstalledVersion);
 const mockGetLatest = vi.mocked(getLatestVersion);
@@ -66,14 +103,11 @@ function captureConsole(): {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // Default: npm install resolves cleanly; detached spawn resolves.
-  mockExeca.mockResolvedValue({
-    stdout: '',
-    stderr: '',
-    exitCode: 0,
-    // Minimal ResultPromise shape for the detached spawn (unref is called on it).
-    unref: vi.fn(),
-  } as unknown as ReturnType<typeof execa>);
+  launch.ends = null;
+  // Default: npm install resolves cleanly; the restart starts (`launch.ends` null).
+  mockExeca.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 } as unknown as Awaited<
+    ReturnType<typeof execa>
+  >);
   mockRunDown.mockResolvedValue(undefined);
 });
 
@@ -114,79 +148,45 @@ describe('runUpdate — version-equal path', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('runUpdate — update path', () => {
-  it('calls down → npm install -g nodal-agents@latest → up --detach, in that order', async () => {
+  it('calls down → npm install -g nodal-agents@latest → a foreground up, in that order', async () => {
     mockGetInstalled.mockReturnValue('0.2.0');
     mockGetLatest.mockResolvedValue('0.3.0');
 
-    // Track invocation order globally via a shared sequence array.
-    const sequence: string[] = [];
-
-    mockRunDown.mockImplementation(async () => {
-      sequence.push('down');
-    });
-
-    mockExeca.mockImplementation((cmd: string, args?: readonly string[], _opts?: object) => {
-      const argList = (args ?? []) as string[];
-      if (cmd === 'npm' && argList.includes('install')) {
-        sequence.push('install');
-      } else if (cmd === 'nodal-agents' || (Array.isArray(args) && argList.includes('up'))) {
-        sequence.push('up');
-      }
-      return Promise.resolve({
-        stdout: '',
-        stderr: '',
-        exitCode: 0,
-        unref: vi.fn(),
-      }) as unknown as ReturnType<typeof execa>;
-    });
-
-    const { restore } = captureConsole();
+    const { lines, restore } = captureConsole();
     try {
       await runUpdate({});
     } finally {
       restore();
     }
 
-    // Verify down came before install.
-    const downIdx = sequence.indexOf('down');
-    const installIdx = sequence.indexOf('install');
-    expect(downIdx).toBeGreaterThanOrEqual(0);
-    expect(installIdx).toBeGreaterThan(downIdx);
+    // down, then npm install, then the restart: in that order.
+    const installAt = mockExeca.mock.calls.findIndex((c) => c[0] === 'npm');
+    expect(mockExeca.mock.calls[installAt]![1]).toEqual(['install', '-g', 'nodal-agents@latest']);
+    const order = [
+      mockRunDown.mock.invocationCallOrder[0]!,
+      mockExeca.mock.invocationCallOrder[installAt]!,
+      mockStartOutliving.mock.invocationCallOrder[0]!,
+    ];
+    expect(order).toEqual([...order].sort((x, y) => x - y));
 
-    // Verify the exact install call.
-    const installCall = mockExeca.mock.calls.find(
-      (c) =>
-        c[0] === 'npm' &&
-        Array.isArray(c[1]) &&
-        (c[1] as string[]).join(' ') === 'install -g nodal-agents@latest',
-    );
-    expect(installCall).toBeDefined();
-    expect(installCall![1]).toEqual(['install', '-g', 'nodal-agents@latest']);
-    expect(sequence.indexOf('up')).toBeGreaterThan(installIdx);
-
-    // The restart is `up --detach`, run to its end in the user's terminal:
-    // never a detached foreground `up` (#1274).
-    const upCall = mockExeca.mock.calls.find((c) => c[0] === 'nodal-agents');
-    expect(upCall?.[1]).toEqual(['up', '--detach']);
-    expect(upCall?.[2]).toMatchObject({ stdio: 'inherit', reject: false });
-    expect(upCall?.[2]).not.toHaveProperty('detached');
+    // The restart is a FOREGROUND `up` (it watches the stack), started to
+    // outlive this command, its output in the logs folder (#1274).
+    expect(mockStartOutliving.mock.calls).toHaveLength(1);
+    const start = mockStartOutliving.mock.calls[0]![0];
+    expect(start).toMatchObject({ file: 'nodal-agents', args: ['up'] });
+    expect(start.logFile).toBe(join(logDir, 'up.log'));
+    expect(UPDATE_UP_LOG).toBe(join(logDir, 'up.log'));
+    expect(start.env['PATH'] ?? start.env['Path']).toBe(process.env['PATH'] ?? process.env['Path']);
+    expect(mockExeca.mock.calls.some((c) => c[0] === 'nodal-agents')).toBe(false);
+    const output = lines.join('\n');
+    expect(output).toContain('Updated to 0.3.0');
+    expect(output).toContain(join(logDir, 'up.log'));
   });
 
-  it('a restart that fails is said and exits non-zero, never announced as started', async () => {
+  it('a restart that cannot start is said and exits non-zero, never announced as started', async () => {
     mockGetInstalled.mockReturnValue('0.2.0');
     mockGetLatest.mockResolvedValue('0.3.0');
-    mockExeca.mockImplementation(
-      (cmd: string) =>
-        (cmd === 'nodal-agents'
-          ? Promise.resolve({
-              failed: true,
-              exitCode: 1,
-              shortMessage: 'Command failed with exit code 1',
-            })
-          : Promise.resolve({ stdout: '', stderr: '', exitCode: 0 })) as unknown as ReturnType<
-          typeof execa
-        >,
-    );
+    launch.ends = { failed: true, shortMessage: 'spawn nodal-agents ENOENT' };
     const { lines, restore } = captureConsole();
     const exitCodes: number[] = [];
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
@@ -201,7 +201,9 @@ describe('runUpdate — update path', () => {
     }
     expect(exitCodes).toEqual([1]);
     const output = lines.join('\n');
-    expect(output).toContain('The updated services did not start: Command failed with exit code 1');
+    expect(output).toContain(
+      'The updated services could not be started: spawn nodal-agents ENOENT',
+    );
     expect(output).not.toContain('Updated to 0.3.0');
   });
 });
@@ -268,9 +270,8 @@ describe('runUpdate — --no-restart flag', () => {
       restore();
     }
 
-    // No call to execa with 'nodal-agents' (the detached up spawn).
-    const upCall = mockExeca.mock.calls.find((c) => c[0] === 'nodal-agents');
-    expect(upCall).toBeUndefined();
+    // No restart at all.
+    expect(mockStartOutliving).not.toHaveBeenCalled();
 
     // npm install should still have been called.
     const installCall = mockExeca.mock.calls.find(

@@ -1,5 +1,6 @@
 // outliving.ts — the ONE way Nodal starts a program that must outlive the
-// command that started it: the runner and the web of `up --detach` (#1274).
+// command that started it: the runner and the web of `up --detach`, and the
+// foreground `up` that `update` restarts (#1274).
 //
 // ## Windows: a hidden cmd.exe, never `detached`
 //
@@ -152,8 +153,8 @@ export function outlivingSpawn(
 /**
  * Starts `start` so that it outlives this process. The handle returned is
  * cmd.exe's on Windows (it ends with the program, with the program's exit
- * code, or with this process) and the program's own elsewhere; the program's
- * pid on Windows is read by `outlivingServicePids`.
+ * code, or with this process) and the program's own elsewhere. Launching only:
+ * a caller that records pids reads them itself (`up`, `outlivingServicePids`).
  */
 export function startOutliving(start: OutlivingStart): ResultPromise {
   const spawn = outlivingSpawn(start);
