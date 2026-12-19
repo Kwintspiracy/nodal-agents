@@ -21,7 +21,15 @@
 // of `ci.yml`).
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,9 +51,13 @@ const homes: string[] = [];
 afterAll(async () => {
   for (const home of homes) {
     const dataDir = join(home, 'pg-data');
-    if (livePostmasterPid(dataDir) !== null) {
+    const pid = livePostmasterPid(dataDir);
+    if (pid !== null) {
+      // MEASUREMENT (branch measure/1263-root-2 only): how long this stop
+      // takes, what it answered, and the state the kernel gives the pid after.
+      const at = Date.now();
       // Stopped by the account that started it: root cannot.
-      await execa(
+      const stop = await execa(
         'runuser',
         [
           '-u',
@@ -59,6 +71,29 @@ afterAll(async () => {
           `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); console.log(JSON.stringify(await stopCluster(${JSON.stringify(dataDir)}, 60000)));`,
         ],
         { cwd: cliDir, reject: false },
+      );
+      const statePath = `/proc/${pid}/stat`;
+      let kernelState = 'gone';
+      try {
+        kernelState =
+          readFileSync(statePath, 'utf8')
+            .replace(/^.*\) /, '')
+            .split(' ')[0] ?? '?';
+      } catch {
+        kernelState = 'gone';
+      }
+      let ppid = '?';
+      try {
+        ppid =
+          readFileSync(statePath, 'utf8')
+            .replace(/^.*\) /, '')
+            .split(' ')[1] ?? '?';
+      } catch {
+        ppid = 'gone';
+      }
+      console.log(
+        `ROOT_AFTERALL_STOP pid=${pid} ms=${Date.now() - at} kernelState=${kernelState} ppid=${ppid} ` +
+          `pid1=${readFileSync('/proc/1/comm', 'utf8').trim()} stdout=${stop.stdout} stderr=${stop.stderr}`,
       );
     }
     rmSync(home, { recursive: true, force: true });
