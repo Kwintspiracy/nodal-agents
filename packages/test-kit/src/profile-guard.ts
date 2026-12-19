@@ -39,7 +39,15 @@
 // démarrée ; le processus principal de vitest et ses `globalSetup`, qui
 // tournent avant le premier fichier.
 
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { sharedTmpdir } from './shared-tmpdir';
 
@@ -63,6 +71,35 @@ export interface IsolatedProfile {
 }
 
 type Remove = (dir: string) => void;
+
+// MEASURE ONLY (branch measure/test-profile-guard, never merged). With
+// NODAL_MEASURE_PROFILE=1, each removal says how long it took and whether the
+// broker's Node was in the profile, and, under Linux, which processes still
+// name the profile (command line or working directory) at that moment: there
+// a removal succeeds under a live process, and nothing else would say so.
+const MEASURING_RUN = process.env['NODAL_MEASURE_PROFILE'] === '1';
+
+function aliveIn(dir: string): string[] {
+  if (process.platform !== 'linux') return [];
+  const found: string[] = [];
+  for (const pid of readdirSync('/proc').filter((n) => /^\d+$/.test(n))) {
+    if (Number(pid) === process.pid) continue;
+    try {
+      const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim();
+      let cwd = '';
+      try {
+        cwd = readlinkSync(`/proc/${pid}/cwd`);
+      } catch {
+        cwd = '';
+      }
+      if (cmd.includes(dir) || cwd.startsWith(dir))
+        found.push(`pid=${pid} cwd=${cwd} cmd=${cmd.slice(0, 200)}`);
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
 
 const removeTree: Remove = (dir) =>
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -94,8 +131,19 @@ export function isolateProfile(
       // Le dossier temporaire redevient celui du passage avant le retrait : ce
       // qui tourne encore dans ce processus n'écrit pas dans un dossier retiré.
       for (const v of TEMP_VARIABLES) env[v] = shared;
+      const MEASURING = MEASURING_RUN && env === process.env;
+      const broker =
+        existsSync(join(dir, 'test-sandbox', 'broker-node')) ||
+        existsSync(join(dir, '.nodalai', 'sandbox', 'broker-node'));
+      if (MEASURING)
+        for (const a of aliveIn(dir)) process.stderr.write(`MEASURE-PROFILE alive ${a}\n`);
+      const started = Date.now();
       try {
         removeDir(dir);
+        if (MEASURING)
+          process.stderr.write(
+            `MEASURE-PROFILE removal ms=${Date.now() - started} broker=${broker}\n`,
+          );
       } catch (err) {
         throw new Error(
           `TEST_PROFILE_NOT_REMOVED: the test profile ${dir} could not be removed (${String(err)}). ` +
