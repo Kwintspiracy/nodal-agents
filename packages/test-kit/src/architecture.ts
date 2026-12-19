@@ -415,6 +415,31 @@ export function scanForEmbeddedDbClientNames(opts: ScanOptions): Violation[] {
 }
 
 /**
+ * Nothing Nodal starts is `detached` on Windows (#1274). There libuv makes a
+ * detached child a process with no console, and every console program it
+ * starts then opens a console WINDOW on the desktop. A program that must
+ * outlive its launcher is started by `startOutliving` (apps/cli outliving.ts);
+ * off Windows a child may lead its own process group.
+ *
+ * So `detached:` may only be `false` or the expression that is false on
+ * Windows: `platform !== 'win32'`, read from `process`, `this` or a parameter
+ * named `platform`. Any other value is reported: `true`, a variable, a
+ * condition written another way. Lines that are comments are not read.
+ * Not caught: an options object built elsewhere and spread in, or a key
+ * assembled at run time.
+ */
+export function scanForWindowsDetachedSpawns(opts: ScanOptions): Violation[] {
+  return scanForPattern(
+    { ...opts, extensions: opts.extensions ?? EXECUTABLE_SOURCE_EXTENSIONS },
+    {
+      pattern:
+        /\bdetached\s*:(?!\s*(?:false\b|(?:(?:process|this)\.)?platform\s*!==\s*['"]win32['"]))/,
+      rule: 'windows-detached-spawn',
+    },
+  ).filter((v) => !/^(?:\/\/|\/\*|\*)/.test(v.text));
+}
+
+/**
  * The MCP tool prefix (`my-server` → `my_server`) lives in ONE place:
  * `packages/shared/src/mcp-tool-prefix.ts` (#661).
  *

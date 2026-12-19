@@ -72,6 +72,7 @@ import { logLauncherEvent, LAUNCHER_LOG } from '../lib/launcher-log.ts';
 import {
   spawnRunner,
   spawnWeb,
+  outlivingServicePids,
   clearPids,
   readPids,
   recordServiceTree,
@@ -223,6 +224,8 @@ export interface StartedDatabase {
   running: { runner: SpawnResult | null; web: SpawnResult | null };
   /** `up`'s one teardown, also run by the stop signals listened to since the stage. */
   shutdown: (cause?: string, stopDeadline?: number) => Promise<void>;
+  /** Aborted once `shutdown` has begun: a start whose stop was asked never hands over. */
+  stopping: AbortSignal;
   startLock: StartLock;
 }
 
@@ -968,7 +971,12 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
             detail: 'the start ended before it launched the database',
           },
       });
-      const report = shutdownReport(PG_DATA_DIR, database, stopBudgetMs);
+      const report = shutdownReport(
+        PG_DATA_DIR,
+        database,
+        stopBudgetMs,
+        opts.detach === true ? 'detached' : 'foreground',
+      );
       // The budget is said with the state: a `still-running` here is the bound
       // reached, the one line left of it once the launcher is gone.
       logLauncherEvent('shutdown-database', `${report.log} start=${start}`);
@@ -977,13 +985,16 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
       for (const line of report.stderr) writeTolerant(process.stderr, `${line}\n`);
       clearPids();
       for (const line of report.stdout) console.log(chalk[line.tone](`  ${line.text}`));
-      // Exit 0 whatever the database was left as, on purpose: this stop was
-      // asked for (a signal, a service that ended), and a supervisor restarts
-      // `up` on a non-zero exit (`autostart.ts`: launchd `KeepAlive` with
-      // `SuccessfulExit` false, systemd `Restart=on-failure`). What was left is
-      // said by the report above, with `nodal-agents down`, which stops it.
-      // Once the lines above have reached stdout and stderr.
-      await exitAfterWrites(0);
+      // The exit code is the report's (`shutdownReport`): `up` exits 0 when it
+      // did what it was asked. In the foreground this stop was asked for (a
+      // signal, a service that ended): 0 whatever the database was left as,
+      // and a supervisor restarts `up` on a non-zero exit (`autostart.ts`:
+      // launchd `KeepAlive` with `SuccessfulExit` false, systemd
+      // `Restart=on-failure`). Detached, a stop comes before the hand-over:
+      // the start did not happen, 1. What was left is said by the report
+      // above, with `nodal-agents down`, which stops it. Once the lines above
+      // have reached stdout and stderr.
+      await exitAfterWrites(report.exitCode);
     })());
 
   for (const signal of stopSignalsOf(process.platform)) {
@@ -1126,31 +1137,125 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
       return stopDatabaseAndThrow(err);
     }
   }
-  return { config, databaseUrl, pg, probes, webUrl, runnerUrl, running, shutdown, startLock };
+  return {
+    config,
+    databaseUrl,
+    pg,
+    probes,
+    webUrl,
+    runnerUrl,
+    running,
+    shutdown,
+    stopping: stopRequest.signal,
+    startLock,
+  };
 }
 
-async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase): Promise<void> {
-  const { config, databaseUrl, pg, probes, webUrl, runnerUrl, running, shutdown, startLock } =
-    started;
+/**
+ * `up`'s services, once its database stage is over (`withStartedDatabase`):
+ * the runner and the web, their health, then the hand-over (detached) or the
+ * watch until a service ends (foreground). Exported for the tests, which pass
+ * a stage of their own.
+ */
+export async function startHoldingTheLock(
+  opts: RunUpOptions,
+  started: StartedDatabase,
+): Promise<void> {
+  const {
+    config,
+    databaseUrl,
+    pg,
+    probes,
+    webUrl,
+    runnerUrl,
+    running,
+    shutdown,
+    stopping,
+    startLock,
+  } = started;
+
+  /**
+   * A start that fails once a service is spawned. What was spawned is
+   * tree-killed, awaited, so no orphan node.exe survives to hold the port (the
+   * next `up` would fail at health check: the new runner can't bind on :3001
+   * because the old one is still alive behind a dead cmd.exe parent); then the
+   * database. A server that ended its start BECAUSE another program listens on
+   * the other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
+   * the pre-flight's refusal, word for word, naming who holds it now
+   * (`conflictSaidByServer`); any other exit is reported as itself. `hint`
+   * is said, once everything is stopped, for a failure that is not an exit.
+   */
+  const stopStartedAndThrow = async (err: unknown, hint?: string): Promise<never> => {
+    await Promise.allSettled(
+      [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
+    );
+    const database = await pg.stop(CLUSTER_STOP_BUDGET_MS);
+    clearPids();
+    if (err instanceof ServiceExitedError) {
+      const late = await conflictSaidByServer(err, config.ports);
+      if (late.length > 0) {
+        throw withDatabaseState(new Error(portConflictRefusal(late, CONFIG_FILE)), database);
+      }
+    } else if (hint !== undefined) {
+      console.error(chalk.yellow(hint));
+    }
+    throw withDatabaseState(err, database);
+  };
 
   // ── 5. Spawn runner ───────────────────────────────────────────────────────
+  // A spawn that throws (its log cannot be opened, a value cmd.exe cannot
+  // carry) goes through the same stop as any failure after it.
 
   const runnerEnv = buildEnvForRunner(config, databaseUrl);
   const runnerSpinner = ora('Starting runner…').start();
-  const runnerProcess = spawnRunner(runnerEnv, { detach: opts.detach });
+  let runnerProcess: SpawnResult;
+  try {
+    runnerProcess = spawnRunner(runnerEnv, { detach: opts.detach });
+  } catch (err) {
+    runnerSpinner.fail('Runner did not start');
+    return stopStartedAndThrow(err);
+  }
   running.runner = runnerProcess;
-  const runnerPid = runnerProcess.pid ?? 0;
-  runnerSpinner.succeed(chalk.green(`Runner started (pid ${runnerPid})`));
+  runnerSpinner.succeed(chalk.green('Runner started'));
 
   // ── 6. Spawn web ──────────────────────────────────────────────────────────
 
   const webEnv = buildEnvForWeb(config, databaseUrl);
   const webSpinnerLabel = opts.dev ? 'Starting web (dev — HMR)…' : 'Starting web…';
   const webSpinner = ora(webSpinnerLabel).start();
-  const webProcess = spawnWeb(webEnv, { dev: opts.dev, detach: opts.detach });
+  let webProcess: SpawnResult;
+  try {
+    webProcess = spawnWeb(webEnv, { dev: opts.dev, detach: opts.detach });
+  } catch (err) {
+    webSpinner.fail('Web did not start');
+    return stopStartedAndThrow(err);
+  }
   running.web = webProcess;
-  const webPid = webProcess.pid ?? 0;
-  webSpinner.succeed(chalk.green(`Web started (pid ${webPid})`));
+  webSpinner.succeed(chalk.green('Web started'));
+
+  // The pids recorded for `down`: the services themselves. Detached on
+  // Windows, the processes spawned are the cmd.exe that start them
+  // (`startOutliving`), read in the process table, both in each reading.
+  let runnerPid: number;
+  let webPid: number;
+  if (opts.detach) {
+    try {
+      const pids = await outlivingServicePids([
+        { service: 'runner', child: runnerProcess },
+        { service: 'web', child: webProcess },
+      ]);
+      runnerPid = pids.get('runner') ?? 0;
+      webPid = pids.get('web') ?? 0;
+    } catch (err) {
+      console.error(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
+      if (err instanceof ServiceExitedError) printLogTail(err.service, 20);
+      return stopStartedAndThrow(err);
+    }
+  } else {
+    runnerPid = runnerProcess.pid ?? 0;
+    webPid = webProcess.pid ?? 0;
+  }
+  console.log(chalk.gray(`  runner pid ${runnerPid}, web pid ${webPid}`));
 
   // Said once per pid, however many times the record is refreshed. Off Windows
   // there is no process table, so there is nothing to identify with and nothing
@@ -1282,36 +1387,15 @@ async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase)
       const name = svc === 'web page render' ? 'web' : svc;
       printLogTail(name, 20);
     }
-    // IMPORTANT: tree-kill BOTH children (and await) so no orphan node.exe
-    // survives to hold the port. Skipping this is what causes the next
-    // `nodal-agents up` to fail at health check: the new runner can't bind on
-    // :3001 because the old one is still alive behind a dead cmd.exe parent.
-    await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
-    const database = await pg.stop(CLUSTER_STOP_BUDGET_MS);
-    clearPids();
-    if (err instanceof ServiceExitedError) {
-      // A server that ended its start BECAUSE another program listens on the
-      // other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
-      // the pre-flight's refusal, word for word, naming who holds it now; our
-      // own processes are stopped above. Any other exit is reported as itself
-      // (`conflictSaidByServer`): said above, with the log tail.
-      const late = await conflictSaidByServer(err, config.ports);
-      if (late.length > 0) {
-        throw withDatabaseState(new Error(portConflictRefusal(late, CONFIG_FILE)), database);
-      }
-      throw withDatabaseState(err, database);
-    }
     // The first run on a fresh machine is slow (Postgres binary fetched at
     // runtime, a large module graph loaded off a cold disk cache). A retry runs
     // warm — binary cached, modules loaded — and usually comes up fast.
-    console.error(
-      chalk.yellow(
-        '\n  First run on a fresh machine can take a while to warm up.\n' +
-          '  → Run `nodal-agents up` again — it starts much faster the second time.\n' +
-          '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
-      ),
+    return stopStartedAndThrow(
+      err,
+      '\n  First run on a fresh machine can take a while to warm up.\n' +
+        '  → Run `nodal-agents up` again — it starts much faster the second time.\n' +
+        '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
     );
-    throw withDatabaseState(err, database);
   }
 
   // ── 7.5 Non-blocking version notice ──────────────────────────────────────
@@ -1402,11 +1486,14 @@ async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase)
   // so a detached start that comes back to the prompt is a start that WORKED —
   // the failure path further up already tore the children down and threw.
   //
-  // And we return BEFORE registering the shutdown handlers below: those exist
-  // to kill the services when the foreground CLI dies, which is precisely what
-  // must not happen here.
+  // The stop signals are listened to since the database stage, so a signal up
+  // to here runs `shutdown`, which stops everything and exits 1 (a start that
+  // did not happen, `shutdownReport`). A start whose stop has begun never hands
+  // over: `shutdown` is awaited, and it ends the process with its own code.
+  // Read once the page renderer's wait is over, the last wait before the exit.
   if (opts.detach) {
     await rendererStart;
+    if (stopping.aborted) return shutdown();
     logLauncherEvent('detached', `web=${webUrl} runner=${runnerUrl}`);
     console.log(chalk.gray('  Detached — the terminal is yours again.'));
     console.log(chalk.gray('  nodal-agents logs runner   follow a service'));
@@ -1416,7 +1503,8 @@ async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase)
     // the launcher can still tell them anything (issue #111, point 3).
     console.log(chalk.gray(`  ${LAUNCHER_LOG}   what the launcher saw`));
     console.log('');
-    // The runner and the web were spawned detached and unref'd; Postgres was
+    // The runner and the web were started by `startOutliving` and unref'd (on
+    // Windows the cmd.exe that started them ends with this process); Postgres was
     // started by pg_ctl and is no child of this launcher. `nodal-agents down`
     // stops it by its data directory (#835). Nothing else holds the loop except
     // the fire-and-forget version check above, whose 3s timer would otherwise

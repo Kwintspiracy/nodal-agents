@@ -120,13 +120,20 @@ describe('a service that exits during the start @cap:installer-et-demarrer/moteu
     ]);
   });
 
-  it('a server ended by a signal carries no twin reason, and is said as an exit without a code', async () => {
+  it('a server ended by a signal carries no twin reason, and is said with its signal, no exit code invented', async () => {
     const child = execa(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { reject: false });
     const watch = exitedDuringStart(child, 'web');
     child.kill('SIGKILL'); // through the handle (#841)
     const err = await watch.promise.catch((e: unknown) => e);
-    expect(err).toMatchObject({ service: 'web', exitCode: null, twinReason: null });
-    expect((err as Error).message).toBe('web exited during the start (exit code none)');
+    expect(err).toMatchObject({
+      service: 'web',
+      exitCode: null,
+      signal: 'SIGKILL',
+      twinReason: null,
+    });
+    expect((err as Error).message).toBe(
+      'web exited during the start (ended by SIGKILL, no exit code)',
+    );
   });
 });
 

@@ -225,7 +225,7 @@ jobs:
         run: node scripts/measure/test-profile-guard/summary.mjs sandbox-windows
 
   # ── `console-windows` (#1274, PR #1315) ─────────────────────────────────────
-  # Its file comes with #1315. On a tree without it, the job says so and stops.
+  # The file is in the tree since #1315 merged into this branch.
   console-windows:
     name: measure console-windows
     runs-on: windows-2025-vs2026
@@ -234,33 +234,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Is the console file in this tree
-        id: has
-        shell: bash
-        run: |
-          if [ -f apps/cli/src/tests/console-window-windows.test.ts ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "MEASURE console-windows not run: apps/cli/src/tests/console-window-windows.test.ts is not in this tree (PR #1315 not merged into it)"
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: pnpm/action-setup@v4
-        if: steps.has.outputs.present == 'true'
 
       - uses: actions/setup-node@v5
-        if: steps.has.outputs.present == 'true'
         with:
           node-version: '24'
 
       - name: Install dependencies
-        if: steps.has.outputs.present == 'true'
         continue-on-error: true
         timeout-minutes: 15
         run: pnpm install --frozen-lockfile
 
       - name: Consoles hosted by conhost, not handed to a terminal
-        if: steps.has.outputs.present == 'true'
         continue-on-error: true
         timeout-minutes: 1
         run: |
@@ -268,7 +253,6 @@ jobs:
           reg add 'HKCU\Console\%%Startup' /v DelegationTerminal /t REG_SZ /d '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' /f
 
       - name: Lot console-windows
-        if: steps.has.outputs.present == 'true'
         continue-on-error: true
         timeout-minutes: 30
         env:
@@ -281,7 +265,6 @@ jobs:
         run: node scripts/measure/test-profile-guard/run-lot.mjs console-windows
 
       - name: Every case of the console file ran
-        if: steps.has.outputs.present == 'true'
         continue-on-error: true
         timeout-minutes: 2
         run: >
@@ -289,7 +272,7 @@ jobs:
           apps/cli/src/tests/console-window-windows.test.ts
 
       - name: Summary console-windows
-        if: always() && steps.has.outputs.present == 'true'
+        if: always()
         continue-on-error: true
         timeout-minutes: 2
         run: node scripts/measure/test-profile-guard/summary.mjs console-windows
