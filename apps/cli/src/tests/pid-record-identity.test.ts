@@ -33,12 +33,15 @@ const home = await vi.hoisted(async () => {
 
 vi.mock('execa', () => ({ execa: vi.fn() }));
 
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
 import {
   clearPids,
+  killProcessTree,
   pidsOwnedByRecord,
+  sweepRecordedChildren,
   readPids,
   recordServiceTree,
   recordedRoot,
@@ -391,6 +394,98 @@ describe('what `up` may call its own before it probes the ports (#844) @cap:inst
   });
 });
 
+describe('the sweep stops only the recorded children a recorded root reaches (#844) @cap:installer-et-demarrer/moteur', () => {
+  // A pid file exactly as 0.9.11 writes it (`writePids`: JSON.stringify(pids,
+  // null, 2)), whose children are table rows {pid, ppid, startedAt, name}: the
+  // record of the installs that exist today. Two children must be alive for
+  // the sweep to consider them: this test process and its parent, never
+  // signalled (execa is mocked, `taskkill` only recorded).
+  const OURS = process.pid;
+  const ADOPTED = process.ppid;
+  const OURS_TICK = '638100000000000004';
+  const OLDER_THAN_WEB = '638000000000000000';
+  const ROOTS = [
+    { pid: RUNNER, ppid: 1, startedAt: RUNNER_TICK, name: 'node.exe' },
+    { pid: WEB, ppid: 1, startedAt: WEB_TICK, name: 'cmd.exe' },
+  ];
+  const CHILDREN = [
+    { pid: OURS, ppid: WEB, startedAt: OURS_TICK, name: 'node.exe' },
+    // Written down by 0.9.11, whose walk followed numbers alone: older than
+    // the web it names, so created by an earlier holder of that number.
+    { pid: ADOPTED, ppid: WEB, startedAt: OLDER_THAN_WEB, name: 'winlogon.exe' },
+  ];
+
+  function writeRecordAs0911(record: object): void {
+    writeFileSync(join(home, 'pids', 'processes.json'), JSON.stringify(record, null, 2), 'utf-8');
+  }
+  /** The live table: both children as recorded, so only parentage can refuse one. */
+  const liveRows = CHILDREN.map((c) => `${c.pid}|${c.ppid}|${c.startedAt}|${c.name}`);
+  const taskkills = (): string[][] =>
+    mockExeca.mock.calls.filter((c) => c[0] === 'taskkill').map((c) => [...(c[1] as string[])]);
+  const said = (): string =>
+    vi
+      .mocked(process.stderr.write)
+      .mock.calls.map((c) => String(c[0]))
+      .join('');
+
+  it('stops the child a recorded root reaches, and refuses the adopted one with one line', async () => {
+    setPlatform('win32');
+    tableAnswers(liveRows);
+    writeRecordAs0911({ runner: RUNNER, web: WEB, roots: ROOTS, children: CHILDREN });
+
+    const killed = await sweepRecordedChildren(readPids(), new Set());
+
+    expect(killed).toEqual([OURS]);
+    expect(taskkills()).toEqual([['/F', '/PID', String(OURS)]]);
+    expect(said()).toContain(`KILL_REFUSED code=NOT_A_DESCENDANT pid=${ADOPTED}`);
+    expect(said()).not.toContain(`NOT_A_DESCENDANT pid=${OURS}`);
+  });
+
+  it('a file written before #100 has no roots: no child is stopped, each is refused and said', async () => {
+    setPlatform('win32');
+    tableAnswers(liveRows);
+    writeRecordAs0911({ runner: RUNNER, web: WEB, children: CHILDREN });
+
+    const killed = await sweepRecordedChildren(readPids(), new Set());
+
+    expect(killed).toEqual([]);
+    expect(taskkills()).toEqual([]);
+    expect(said()).toContain(`KILL_REFUSED code=NOT_A_DESCENDANT pid=${OURS}`);
+    expect(said()).toContain(`KILL_REFUSED code=NOT_A_DESCENDANT pid=${ADOPTED}`);
+  });
+
+  it('what `up` owns follows the same split: the adopted child is not ours', () => {
+    const owned = pidsOwnedByRecord(
+      { runner: RUNNER, web: WEB, roots: ROOTS, children: CHILDREN },
+      new Map(),
+    );
+
+    expect(owned.has(OURS)).toBe(true);
+    expect(owned.has(ADOPTED)).toBe(false);
+  });
+});
+
+describe('a service `up` started that has exited is still walked, from the date its start recorded (#844) @cap:installer-et-demarrer/moteur', () => {
+  it('the workers it left are stopped when `up` stops', async () => {
+    // The start records the runner with its creation tick, then the runner
+    // falls, leaving a worker created after the last record. `up`'s stop kills
+    // through the handle; the table no longer lists the runner.
+    setPlatform('win32');
+    tableAnswers(spawnTimeRows);
+    await recordServiceTree({ runner: RUNNER, web: WEB });
+    const worker = `${process.pid}|${RUNNER}|638100000000000007|node.exe`;
+    tableAnswers([worker, `${WEB}|1|${WEB_TICK}|cmd.exe`]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killProcessTree({ pid: RUNNER } as unknown as Parameters<typeof killProcessTree>[0]);
+
+    const killed = mockExeca.mock.calls
+      .filter((c) => c[0] === 'taskkill')
+      .map((c) => [...(c[1] as string[])]);
+    expect(killed).toEqual([['/F', '/PID', String(process.pid)]]);
+  });
+});
+
 describe('keeping the record of a stack down could not stop @cap:installer-et-demarrer/moteur', () => {
   it('retains only the pids still running, with their identity', async () => {
     setPlatform('win32');
@@ -404,7 +499,11 @@ describe('keeping the record of a stack down could not stop @cap:installer-et-de
     const kept = readPids();
     expect(kept?.runner).toBeUndefined();
     expect(kept?.web).toBe(WEB);
-    expect(kept?.roots?.map((r) => r.pid)).toEqual([WEB]);
+    // Both identities stay: the children recorded under the runner are reached
+    // from its identity, and only from it (#844). The runner is no longer named
+    // as a service, so nothing will try to stop it.
+    expect(kept?.roots?.map((r) => r.pid)).toEqual([RUNNER, WEB]);
+    expect(kept?.children?.map((c) => c.pid)).toEqual([CHILD]);
   });
 });
 

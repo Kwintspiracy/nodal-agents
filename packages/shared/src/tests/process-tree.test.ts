@@ -1,8 +1,8 @@
 // process-tree.test.ts — the one parentage rule (#844), on synthetic tables:
-// a child names its parent's pid AND was created no earlier than it.
+// a child names its parent's number AND was created while its parent held it.
 
 import { describe, expect, it } from 'vitest';
-import { creationInstant, descendantsOf, descends, type ProcessLink } from '../process-tree';
+import { createdBy, creationInstant, descendantsOf, type ProcessLink } from '../process-tree';
 
 interface Row extends ProcessLink {
   readonly name: string;
@@ -14,46 +14,68 @@ function table(...rows: Row[]): Map<number, Row> {
 
 const pids = (rows: readonly Row[]): number[] => rows.map((r) => r.pid).sort((a, b) => a - b);
 
-describe('descends @cap:installer-et-demarrer/moteur', () => {
+describe('createdBy: the span a process held its number @cap:installer-et-demarrer/moteur', () => {
+  // The parent has exited and nobody holds its number: the span has no far side.
+  const NOBODY = table();
+  const parent = { pid: 10, startedAt: 100 };
+
   it('keeps a real child, created after its parent', () => {
-    expect(descends({ pid: 10, startedAt: 100 }, { pid: 20, ppid: 10, startedAt: 150 })).toBe(true);
+    expect(createdBy(parent, { pid: 20, ppid: 10, startedAt: 150 }, NOBODY)).toBe(true);
   });
 
   it('keeps a child created at the same instant as its parent', () => {
-    expect(descends({ pid: 10, startedAt: 100 }, { pid: 20, ppid: 10, startedAt: 100 })).toBe(true);
+    expect(createdBy(parent, { pid: 20, ppid: 10, startedAt: 100 }, NOBODY)).toBe(true);
   });
 
-  it('refuses a "parent" created after the child: a later holder of the number', () => {
-    expect(descends({ pid: 10, startedAt: 200 }, { pid: 20, ppid: 10, startedAt: 150 })).toBe(
-      false,
-    );
+  it('refuses a row created before the process it names: an earlier holder created it', () => {
+    expect(
+      createdBy({ pid: 10, startedAt: 200 }, { pid: 20, ppid: 10, startedAt: 150 }, NOBODY),
+    ).toBe(false);
   });
 
-  it('refuses a link with no date on the parent side', () => {
-    expect(descends({ pid: 10 }, { pid: 20, ppid: 10, startedAt: 150 })).toBe(false);
-  });
-
-  it('refuses a link with no date on the child side', () => {
-    expect(descends({ pid: 10, startedAt: 100 }, { pid: 20, ppid: 10 })).toBe(false);
+  it('refuses a link with no date on the parent side, or on the child side', () => {
+    expect(createdBy({ pid: 10 }, { pid: 20, ppid: 10, startedAt: 150 }, NOBODY)).toBe(false);
+    expect(createdBy(parent, { pid: 20, ppid: 10 }, NOBODY)).toBe(false);
   });
 
   it('refuses a child that names another pid, and a row that names itself', () => {
-    expect(descends({ pid: 10, startedAt: 100 }, { pid: 20, ppid: 11, startedAt: 150 })).toBe(
-      false,
-    );
-    expect(descends({ pid: 10, startedAt: 100 }, { pid: 10, ppid: 10, startedAt: 150 })).toBe(
-      false,
-    );
+    expect(createdBy(parent, { pid: 20, ppid: 11, startedAt: 150 }, NOBODY)).toBe(false);
+    expect(createdBy(parent, { pid: 10, ppid: 10, startedAt: 150 }, NOBODY)).toBe(false);
+  });
+
+  it('a process still in the table is its own current holder: the span stays open', () => {
+    const t = table({ pid: 10, ppid: 1, startedAt: 100, name: 'node.exe' });
+    expect(createdBy(parent, { pid: 20, ppid: 10, startedAt: 9_000 }, t)).toBe(true);
+  });
+
+  it('a number now held by ANOTHER process: only the rows created between the two dates', () => {
+    const t = table({ pid: 10, ppid: 1, startedAt: 500, name: 'chrome.exe' });
+    expect(createdBy(parent, { pid: 20, ppid: 10, startedAt: 300 }, t)).toBe(true);
+    expect(createdBy(parent, { pid: 21, ppid: 10, startedAt: 700 }, t)).toBe(false);
+    // Created at the new holder's own instant: the new holder's child, not ours.
+    expect(createdBy(parent, { pid: 22, ppid: 10, startedAt: 500 }, t)).toBe(false);
+  });
+
+  it('a current holder with no readable date closes the span at an unknown instant: nothing is shown inside', () => {
+    const t = table({ pid: 10, ppid: 1, name: 'unknown' });
+    expect(createdBy(parent, { pid: 20, ppid: 10, startedAt: 300 }, t)).toBe(false);
+  });
+
+  it('a current holder OLDER than the process the caller names: that process never held the number', () => {
+    const t = table({ pid: 10, ppid: 1, startedAt: 50, name: 'svchost.exe' });
+    expect(createdBy(parent, { pid: 20, ppid: 10, startedAt: 300 }, t)).toBe(false);
   });
 
   it('compares Windows ticks exactly, past what a JavaScript number holds', () => {
     // 18 digits: two ticks one apart read as the SAME number once converted,
     // so a Number comparison would let the older row through as a child.
-    const parent = { pid: 10, startedAt: '639330066586561081' };
+    const ticksParent = { pid: 10, startedAt: '639330066586561081' };
     const child = { pid: 20, ppid: 10, startedAt: '639330066586561080' };
-    expect(Number(parent.startedAt)).toBe(Number(child.startedAt));
-    expect(descends(parent, child)).toBe(false);
-    expect(descends(parent, { ...child, startedAt: '639330066586561081' })).toBe(true);
+    expect(Number(ticksParent.startedAt)).toBe(Number(child.startedAt));
+    expect(createdBy(ticksParent, child, NOBODY)).toBe(false);
+    expect(createdBy(ticksParent, { ...child, startedAt: '639330066586561081' }, NOBODY)).toBe(
+      true,
+    );
   });
 });
 
@@ -141,6 +163,22 @@ describe('descendantsOf @cap:installer-et-demarrer/moteur', () => {
     );
     expect(pids(descendantsOf(t, { pid: 10, startedAt: 1_000 }))).toEqual([20, 21]);
     expect(descendantsOf(t, { pid: 10 })).toEqual([]);
+  });
+
+  it("walks from a process whose number another one holds now: its own family, not the new holder's", () => {
+    // 10 was ours (created at 1_000) and has exited; chrome took the number at
+    // 5_000. 20 is ours, and 21 under it was created after chrome: it names 20,
+    // not 10, so it stays ours. 30 and 31 are chrome's.
+    const t = table(
+      { pid: 10, ppid: 1, startedAt: 5_000, name: 'chrome.exe' },
+      { pid: 20, ppid: 10, startedAt: 2_000, name: 'node.exe' },
+      { pid: 21, ppid: 20, startedAt: 6_000, name: 'node.exe' },
+      { pid: 30, ppid: 10, startedAt: 5_500, name: 'chrome.exe' },
+      { pid: 31, ppid: 30, startedAt: 5_600, name: 'chrome.exe' },
+    );
+    expect(pids(descendantsOf(t, { pid: 10, startedAt: 1_000 }))).toEqual([20, 21]);
+    // Walked as the table's own row, the number is chrome's: chrome's family.
+    expect(pids(descendantsOf(t, 10))).toEqual([30, 31]);
   });
 
   it('skips an undated row without losing the dated rows beside it', () => {

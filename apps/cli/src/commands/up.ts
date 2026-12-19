@@ -408,7 +408,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const pgTable = await postgresProcessesForDataDir();
   const ownedPgPids = new Set<number>(pgTable.owned);
 
-  const leftovers = await sweepRecordedChildren(known?.children ?? [], ownedPgPids);
+  const leftovers = await sweepRecordedChildren(known, ownedPgPids);
   if (leftovers.length > 0) {
     console.log(
       chalk.gray(`  Cleaned up ${leftovers.length} process(es) left by the previous session`),
@@ -912,7 +912,7 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
         start: pgStart,
         deadline: stopDeadline,
         stopServices: async () => {
-          const recorded = readPids()?.children ?? [];
+          const recorded = readPids();
           await Promise.allSettled(
             [running.runner, running.web]
               .filter((c): c is SpawnResult => c !== null)

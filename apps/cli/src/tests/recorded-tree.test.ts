@@ -23,6 +23,7 @@ import {
   sweepRecordedChildren,
   isPidAlive,
   lastSnapshotFailure,
+  type PidFile,
   type ProcessRecord,
 } from '../lib/processes.ts';
 
@@ -98,6 +99,17 @@ describe('processSnapshotWin', () => {
   });
 });
 
+/**
+ * A record as `recordServiceTree` writes it: this test process stands in for
+ * the service root, and `children` hang from it. The sweep only considers a
+ * child a recorded root reaches (#844), so the root has to be on record too.
+ */
+function recordOf(snapshot: Map<number, ProcessRecord>, ...children: ProcessRecord[]): PidFile {
+  const root = snapshot.get(process.pid);
+  expect(root, 'the test process is not in the table').toBeDefined();
+  return { roots: [root!], children };
+}
+
 describe('sweepRecordedChildren', () => {
   it.skipIf(!canReadProcessTable)(
     'kills a recorded process that is still the same process',
@@ -108,7 +120,7 @@ describe('sweepRecordedChildren', () => {
         const rec = snapshot.get(child.pid!);
         expect(rec).toBeDefined();
 
-        const killed = await sweepRecordedChildren([rec!]);
+        const killed = await sweepRecordedChildren(recordOf(snapshot, rec!));
         expect(killed, 'the surviving worker was not swept').toContain(child.pid);
         expect(await until(() => !isPidAlive(child.pid!), 10_000)).toBe(true);
       } finally {
@@ -135,8 +147,11 @@ describe('sweepRecordedChildren', () => {
         const real = snapshot.get(bystander.pid!);
         expect(real).toBeDefined();
 
-        const stale: ProcessRecord = { ...real!, startedAt: '1' };
-        const killed = await sweepRecordedChildren([stale]);
+        // One tick earlier: still after this test process (the recorded root),
+        // so the record reaches it, and only the identity check can refuse it.
+        const stale: ProcessRecord = { ...real!, startedAt: String(BigInt(real!.startedAt) - 1n) };
+        expect(BigInt(stale.startedAt) >= BigInt(snapshot.get(process.pid)!.startedAt)).toBe(true);
+        const killed = await sweepRecordedChildren(recordOf(snapshot, stale));
 
         expect(killed, 'a recycled pid was killed').not.toContain(bystander.pid);
         expect(isPidAlive(bystander.pid!), 'the bystander process was killed').toBe(true);
@@ -149,7 +164,8 @@ describe('sweepRecordedChildren', () => {
 
   it('does nothing, and never throws, on an empty record', async () => {
     // A pid file written before this feature existed has no `children` key.
-    expect(await sweepRecordedChildren([])).toEqual([]);
+    expect(await sweepRecordedChildren({})).toEqual([]);
+    expect(await sweepRecordedChildren(null)).toEqual([]);
   });
 
   it.skipIf(!canReadProcessTable)(
@@ -162,7 +178,7 @@ describe('sweepRecordedChildren', () => {
       child.kill();
       expect(await until(() => !isPidAlive(child.pid!), 10_000)).toBe(true);
 
-      expect(await sweepRecordedChildren([rec!])).toEqual([]);
+      expect(await sweepRecordedChildren(recordOf(snapshot, rec!))).toEqual([]);
     },
     WMI_BUDGET_MS,
   );
@@ -181,7 +197,9 @@ describe('sweepRecordedChildren', () => {
         const real = snapshot.get(bystander.pid!);
         expect(real).toBeDefined();
 
-        const killed = await sweepRecordedChildren([{ ...real!, name: 'chrome.exe' }]);
+        const killed = await sweepRecordedChildren(
+          recordOf(snapshot, { ...real!, name: 'chrome.exe' }),
+        );
 
         expect(killed, 'a pid carrying another executable was killed').not.toContain(bystander.pid);
         expect(isPidAlive(bystander.pid!), 'the bystander process was killed').toBe(true);
@@ -211,7 +229,7 @@ describe('sweepRecordedChildren', () => {
         expect(real).toBeDefined();
 
         const killed = await sweepRecordedChildren(
-          [{ ...real!, name: 'postgres.exe' }],
+          recordOf(snapshot, { ...real!, name: 'postgres.exe' }),
           new Set<number>(),
         );
 

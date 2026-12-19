@@ -53,6 +53,10 @@ interface Row {
 const ROOT = 999_001;
 const TICK_RECORDED = '638000000000000000';
 const TICK_OTHER = '638999999999999999';
+/** Between the recorded root and the process that later took its number. */
+const TICK_BETWEEN = '638500000000000000';
+/** After the process that took the root's number. */
+const TICK_AFTER_OTHER = '639000000000000000';
 
 /** A member that must really be alive, or the sweep skips it before execa. */
 const LIVE_MEMBER = process.pid;
@@ -168,12 +172,31 @@ describe('killPidTree — the root is not signalled unproven @cap:installer-et-d
     expect(said).not.toContain('KILL_REFUSED');
   });
 
-  it('spares a recycled root and still kills the members the same reading vouched for', async () => {
+  it('spares a recycled root, and the children of the process that took its number', async () => {
     // The number is alive, and it is somebody else's: recorded as node.exe,
-    // the table now reports chrome.exe.
+    // the table now reports chrome.exe, created later. The member was created
+    // after chrome: chrome's child, not ours. This case used to expect the
+    // member KILLED, on the strength of its parent number alone (#844).
     tableReturns([
-      { pid: ROOT, ppid: 4, ticks: TICK_RECORDED, name: 'chrome.exe' },
-      { pid: LIVE_MEMBER, ppid: ROOT, ticks: TICK_RECORDED, name: 'node.exe' },
+      { pid: ROOT, ppid: 4, ticks: TICK_OTHER, name: 'chrome.exe' },
+      { pid: LIVE_MEMBER, ppid: ROOT, ticks: TICK_AFTER_OTHER, name: 'chrome.exe' },
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(
+      ROOT,
+      new Set(),
+      await proofOf({ pid: ROOT, name: 'node.exe', startedAt: TICK_RECORDED }),
+    );
+
+    expect(taskkills()).toEqual([]);
+    expect(stderrLines.join('')).toContain('KILL_REFUSED code=BINARY_CHANGED');
+  });
+
+  it('spares a recycled root, and still kills the child OUR root left before the number was taken', async () => {
+    tableReturns([
+      { pid: ROOT, ppid: 4, ticks: TICK_OTHER, name: 'chrome.exe' },
+      { pid: LIVE_MEMBER, ppid: ROOT, ticks: TICK_BETWEEN, name: 'node.exe' },
     ]);
 
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
@@ -185,7 +208,6 @@ describe('killPidTree — the root is not signalled unproven @cap:installer-et-d
 
     // The root: never, under any form — neither `/T` nor alone.
     expect(taskkills().some((args) => args.includes(String(ROOT)))).toBe(false);
-    // The member: observed as a descendant in THIS reading, so it is killed.
     expect(taskkills()).toEqual([['/F', '/PID', String(LIVE_MEMBER)]]);
     expect(stderrLines.join('')).toContain('KILL_REFUSED code=BINARY_CHANGED');
   });
@@ -221,7 +243,7 @@ describe('killPidTree — the root is not signalled unproven @cap:installer-et-d
     expect(stderrLines.join('')).not.toContain('KILL_REFUSED');
   });
 
-  it('spares a root whose RECORD is a bare number, proving nothing', async () => {
+  it('spares a root whose RECORD is a bare number, proving nothing, and walks nothing from it', async () => {
     // A `processes.json` written before #100 carries pids and no identity.
     // `confirmRecordedPid` answers IDENTITY_NOT_RECORDED, and the number is
     // then signalled anyway unless that verdict is spent — which is the hole
@@ -234,8 +256,10 @@ describe('killPidTree — the root is not signalled unproven @cap:installer-et-d
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
     await killPidTree(ROOT, new Set(), await proofOf({ pid: ROOT }));
 
-    expect(taskkills().some((args) => args.includes(String(ROOT)))).toBe(false);
-    expect(taskkills()).toEqual([['/F', '/PID', String(LIVE_MEMBER)]]);
+    // No date, so no member either (#844): the row the reading shows for the
+    // number is whoever holds it now, and its children are its own. This case
+    // used to expect the member killed.
+    expect(taskkills()).toEqual([]);
     expect(stderrLines.join('')).toContain('KILL_REFUSED code=IDENTITY_NOT_RECORDED');
   });
 
@@ -572,12 +596,51 @@ describe("killPidTree — the members are the root's own, by the parentage rule 
     expect(taskkills()).toEqual([]);
   });
 
-  it('walks nothing from a handle whose process the table no longer lists: no date, no descent', async () => {
+  it('walks nothing from a handle with no recorded date whose process the table no longer lists, and says so', async () => {
+    // The one path with no date: a service that exited before any reading
+    // dated it (before the first `recordServiceTree`, or with the table down
+    // then). Its worker stays running, and the line says why.
     tableReturns([{ pid: LIVE_MEMBER, ppid: ROOT, ticks: YOUNGER, name: 'node.exe' }]);
 
     // kill-by-pid: execa is mocked in this file, nothing is signalled.
-    await killPidTree(ROOT, new Set());
+    await killPidTree(ROOT, new Set(), { handle: { pid: ROOT } });
 
     expect(taskkills()).toEqual([]);
+    expect(stderrLines.join('')).toContain(`KILL_UNCONFIRMED code=ROOT_UNDATED pid=${ROOT}`);
+  });
+
+  it('walks a handle whose process has exited from the date its start recorded', async () => {
+    // A service `up` started falls, leaving its workers; then `up` stops. The
+    // handle no longer has a row, and the date the start recorded for it is
+    // what its workers are still found by. The older process is not one.
+    tableSequence([
+      [{ pid: LIVE_MEMBER, ppid: ROOT, ticks: YOUNGER, name: 'node.exe' }],
+      [{ pid: LIVE_MEMBER, ppid: ROOT, ticks: YOUNGER, name: 'node.exe' }],
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set(), { handle: RECORD });
+
+    expect(taskkills()).toEqual([['/F', '/PID', String(LIVE_MEMBER)]]);
+    expect(stderrLines.join('')).not.toContain('ROOT_UNDATED');
+  });
+
+  it('walks a live handle from its own row, whatever date a record carries', async () => {
+    // The handle holds its number: the row IS its process. A stale date on
+    // record (an older run's process with the same number) must not shut the
+    // handle's own worker out.
+    tableReturns([
+      { pid: ROOT, ppid: 4, ticks: TICK_OTHER, name: 'node.exe' },
+      { pid: LIVE_MEMBER, ppid: ROOT, ticks: TICK_AFTER_OTHER, name: 'node.exe' },
+    ]);
+
+    // kill-by-pid: execa is mocked in this file, nothing is signalled.
+    await killPidTree(ROOT, new Set(), { handle: RECORD });
+
+    // A handle names no identity to confirm: its root alone, then its members.
+    expect(taskkills()).toEqual([
+      ['/F', '/PID', String(ROOT)],
+      ['/F', '/PID', String(LIVE_MEMBER)],
+    ]);
   });
 });
