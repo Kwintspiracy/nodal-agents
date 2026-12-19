@@ -351,7 +351,7 @@ jobs:
   # #291 (run 35517309819, cache froid) → budget 7.
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
 
@@ -387,6 +387,25 @@ jobs:
       - name: No Bench Studio in the web build
         timeout-minutes: 2
         run: node scripts/check-no-bench-studio.mjs apps/web/.next
+
+      # A foreground `up` stopped by SIGINT or SIGTERM stops the runner, the
+      # web and the database it started (#1263). The file needs the web built
+      # above and a real cluster; without NODAL_FOREGROUND_UP it skips, so the
+      # next step makes a skipped case red (--no-skip).
+      - name: Foreground up stopped by a signal
+        timeout-minutes: 6
+        env:
+          NODAL_FOREGROUND_UP: '1'
+        run: >
+          pnpm --filter nodal-agents exec vitest run src/tests/up-stop-signals.pg.test.ts
+          --maxWorkers=1 --reporter=verbose --reporter=json
+          --outputFile=${{ runner.temp }}/up-stop-signals.json
+
+      - name: Every case of the signal file ran
+        timeout-minutes: 1
+        run: >
+          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/up-stop-signals.json
+          apps/cli/src/tests/up-stop-signals.pg.test.ts
 
   # ── Pack smoke test ─────────────────────────────────────────────────────────
   # SUPPLY-001 (audit 2026-08-07). `pnpm build` builds the WORKSPACE; it says
