@@ -15,7 +15,13 @@
 // run 50441519109): the report is then the only verdict, and a report is read
 // whole or not at all.
 //
-// Usage: node scripts/expect-tests-ran.mjs <report.json> <test file>...
+// With `--no-skip`, it also makes the job red when a case of a named file
+// did not run (skipped, pending, todo: any status other than passed or
+// failed), naming each one. A job that exists to run some cases in a given
+// setting proves nothing for a case that skipped there, and a file where one
+// case passed still hides the others.
+//
+// Usage: node scripts/expect-tests-ran.mjs [--no-skip] <report.json> <test file>...
 
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -26,11 +32,8 @@ import { pathToFileURL } from 'node:url';
  * the names can be written relative to the package that ran them.
  */
 export function filesThatRanNothing(report, files) {
-  const results = Array.isArray(report?.testResults) ? report.testResults : [];
-  const norm = (p) => String(p).replace(/\\/g, '/');
   return files.flatMap((file) => {
-    const want = norm(file).replace(/^\.\//, '');
-    const found = results.filter((r) => norm(r.name).endsWith(`/${want}`) || norm(r.name) === want);
+    const found = resultsFor(report, file);
     if (found.length === 0) return [`${file}: not in the report`];
     const statuses = found.flatMap((r) => (r.assertionResults ?? []).map((a) => a.status));
     const passed = statuses.filter((s) => s === 'passed').length;
@@ -42,6 +45,29 @@ export function filesThatRanNothing(report, files) {
       .join(', ');
     return [`${file}: no test passed (${said || 'no test'})`];
   });
+}
+
+/** The results of `report` for the named `file`, matched by the end of its path. */
+function resultsFor(report, file) {
+  const results = Array.isArray(report?.testResults) ? report.testResults : [];
+  const norm = (p) => String(p).replace(/\\/g, '/');
+  const want = norm(file).replace(/^\.\//, '');
+  return results.filter((r) => norm(r.name).endsWith(`/${want}`) || norm(r.name) === want);
+}
+
+/**
+ * Every case of the named files that did not run: any status other than
+ * passed or failed (skipped, pending, todo), with its file and its name. A
+ * file the report does not hold is left to `filesThatRanNothing`.
+ */
+export function casesThatDidNotRun(report, files) {
+  return files.flatMap((file) =>
+    resultsFor(report, file).flatMap((r) =>
+      (r.assertionResults ?? [])
+        .filter((a) => a.status !== 'passed' && a.status !== 'failed')
+        .map((a) => `${file}: ${a.status} "${a.fullName ?? a.title}"`),
+    ),
+  );
 }
 
 /**
@@ -58,14 +84,17 @@ export function whatFailed(report) {
 }
 
 function main() {
-  const [reportPath, ...files] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const noSkip = args[0] === '--no-skip';
+  const [reportPath, ...files] = noSkip ? args.slice(1) : args;
   if (!reportPath || files.length === 0) {
-    console.error('Usage: expect-tests-ran.mjs <report.json> <test file>...');
+    console.error('Usage: expect-tests-ran.mjs [--no-skip] <report.json> <test file>...');
     process.exit(2);
   }
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
   const failed = whatFailed(report);
   const missing = filesThatRanNothing(report, files);
+  const notRun = noSkip ? casesThatDidNotRun(report, files) : [];
   if (failed.length > 0) {
     console.error(`${failed.length} failed in the report:`);
     for (const f of failed) console.error(`  ${f}`);
@@ -74,9 +103,15 @@ function main() {
     console.error('These test files ran no test, so the job proves nothing for them:');
     for (const m of missing) console.error(`  ${m}`);
   }
-  if (failed.length > 0 || missing.length > 0) process.exit(1);
+  if (notRun.length > 0) {
+    console.error('These cases did not run, so the job proves nothing for them:');
+    for (const c of notRun) console.error(`  ${c}`);
+  }
+  if (failed.length > 0 || missing.length > 0 || notRun.length > 0) process.exit(1);
   console.log(
-    `Every named test file passed at least one test, and none failed (${files.length} files).`,
+    noSkip
+      ? `Every case of the named test files ran, and none failed (${files.length} files).`
+      : `Every named test file passed at least one test, and none failed (${files.length} files).`,
   );
 }
 
