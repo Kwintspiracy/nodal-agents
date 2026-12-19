@@ -1,0 +1,13 @@
+diff --git a/packages/shared/src/private-folder.ts b/packages/shared/src/private-folder.ts
+index 3c34abb7f..feb425fef 100644
+--- a/packages/shared/src/private-folder.ts
++++ b/packages/shared/src/private-folder.ts
+@@ -523,7 +523,7 @@ export interface Reading {
+ const READ_SCRIPT = [
+   "$ErrorActionPreference = 'Stop'",
+   "$me = & $env:NODAL_WHOAMI /user /fo csv /nh; if ($LASTEXITCODE -ne 0) { throw ('whoami.exe exited with code ' + $LASTEXITCODE + ': ' + $me) }; $me",
+-  'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { "-" } }',
++  'foreach ($p in ($env:NODAL_PRIVATE_PATHS -split "`n")) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).GetSecurityDescriptorSddlForm('All') } else { "-" } }',
+ ].join('; ');
+ 
+ /**

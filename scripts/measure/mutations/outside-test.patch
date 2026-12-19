@@ -1,0 +1,14 @@
+diff --git a/packages/db/src/tests/master-key-guard.test.ts b/packages/db/src/tests/master-key-guard.test.ts
+index 8d99f98e3..a151876a4 100644
+--- a/packages/db/src/tests/master-key-guard.test.ts
++++ b/packages/db/src/tests/master-key-guard.test.ts
+@@ -375,3 +375,9 @@ describe('assertMasterKeyRestorable: the stored secrets decide whether a key bel
+     expect(readFileSync(path, 'utf-8')).toBe('not-a-key');
+   });
+ });
++
++describe('measure 1217, outside every test', () => {
++  it('passes, and leaves a rejection nobody catches', () => {
++    void Promise.reject(new Error('left behind by the measure'));
++  });
++});

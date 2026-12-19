@@ -1,0 +1,13 @@
+diff --git a/packages/shared/src/private-folder.ts b/packages/shared/src/private-folder.ts
+index 3c34abb7f..3d3262678 100644
+--- a/packages/shared/src/private-folder.ts
++++ b/packages/shared/src/private-folder.ts
+@@ -764,7 +764,7 @@ function needOf(target: string, seen: Seen, me: string | number, isFolder: boole
+     const owner = ownerFault(seen.sddl, sid);
+     if (owner !== null) return { refuse: owner, code: 'PRIVATE_FOLDER_NOT_PRIVATE' };
+     if (isFolder) return folderNeed(target, seen.sddl, sid);
+-    const access = fileDaclFault(seen.sddl, sid);
++    const access: string | null = fileDaclFault(seen.sddl, sid) === null ? null : null;
+     return access === null
+       ? null
+       : { change: access, icacls: secretFileCalls(target, seen.sddl, sid), readers: [] };

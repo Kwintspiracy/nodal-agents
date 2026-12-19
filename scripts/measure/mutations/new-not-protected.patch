@@ -1,0 +1,12 @@
+diff --git a/packages/shared/src/state-files.ts b/packages/shared/src/state-files.ts
+index e0366cc23..bb4add456 100644
+--- a/packages/shared/src/state-files.ts
++++ b/packages/shared/src/state-files.ts
+@@ -419,7 +419,6 @@ function writeNewFile(
+   const held = secret && process.platform === 'win32';
+   let fd = openSync(path, NEW_FILE | (held ? WINDOWS_SHARE_NONE : 0), 0o600);
+   try {
+-    if (held) protectNewFile(path, target);
+     const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
+     let offset = 0;
+     while (offset < bytes.length) {

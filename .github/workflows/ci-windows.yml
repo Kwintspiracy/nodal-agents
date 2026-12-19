@@ -1,33 +1,25 @@
 name: CI Windows
 
-# THROWAWAY BRANCH for #1217, never merged: the Linux measure, printed, every
-# job green by construction. It plays every job that ci.yml plays on a pull
-# request (checks, the six unit shards, build, pack-smoke for both npm, the
-# e2e smoke, the Windows sandbox job), plus private-names.yml's check, on the
-# tree the PR's CI will test: fix/safe-state-files at b367b9adb merged with
-# main at ef39b747f (tree f6e77295998f04a7795bf35c781f3e14cf3b7a26). The gate's
-# standard-account job is not here: it waits for #1294.
-#
-# Jobs COPIED from ci.yml as the PR carries it (green on main: run
-# 50445865937, at 31bae701b); only these are added:
-#   - right after checkout, "Back to the PR's tree": the measure's own files
-#     (this workflow's replacement, scripts/measure) are taken out and the PR's
-#     ci-windows.yml put back, in a local commit the runner never pushes; the
-#     step fails unless the tree is then exactly f6e77295…, so the checks that
-#     read the repository (budgets, shards guard, hygiene, format, names) read
-#     the PR's tree and nothing of the measure;
-#   - each step that checks something carries `continue-on-error`; the ones
-#     that end on their own run through tee-run.mjs, which prints and keeps the
-#     output and exits with the command's own code (the step's outcome is the
-#     real one); the two that leave a stack or a packed product running
-#     (boot-stack, smoke-pack) run as they are;
-#   - the uploads run always, not only on failure (a failed step no longer
-#     fails the job);
-#   - private-names: no secret is a failure here (the PR's job says "nothing
-#     was checked" and passes), and the range is this tree against main;
-#   - a last step, always run, prints every step's outcome and what the logs
-#     and reports hold (gate-summary.mjs), and exits 0.
-# Each job's bound is ci.yml's + 3 (the two added steps).
+# THROWAWAY BRANCH for #1217, never merged: measure 2 and its five mutation
+# legs, printed, every job green by construction. The tree: fix/safe-state-files
+# at b367b9adb merged with main, #1294's checker and launcher as they stand at
+# 1dc93a748 (scripts/expect-tests-ran.mjs, scripts/run-recording-exit.mjs and
+# their test), and the wiring of --exit-code-file in scripts/permission-gate.mjs
+# and scripts/run-tests-as-standard-account.ps1. Jobs COPIED from measure 1 bis
+# (run 50482251858, every job green): the gate's two jobs and the unit shard
+# that holds packages/shared (its architecture test imports
+# scripts/permission-gate.mjs). Only these are added:
+#   - a matrix `leg`: `measure` runs the tree as it is; each other leg first
+#     applies scripts/measure/mutations/<leg>.patch with `git apply` and prints
+#     `git diff --stat`, so the mutation is shown in place;
+#   - each step that measures carries `continue-on-error` and runs through
+#     scripts/measure/tee-run.mjs, which prints and keeps the output and exits
+#     with the command's own code: the step's outcome is the real one;
+#   - scripts/measure/leg-verdict.mjs, the inverted step: it exits 0 only
+#     when the job went red for the leg's expected reason (or, for `measure`,
+#     stayed green with no failed case), printing the lines it found;
+#   - a last step, always run, prints every step's outcome and what the reports
+#     hold (scripts/measure/gate-summary.mjs), and exits 0.
 
 on:
   workflow_dispatch:
@@ -36,23 +28,16 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 53
+  constrained-language:
+    name: constrained-language (${{ matrix.leg }})
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [measure, red-first, outside-test, read-as-change]
     steps:
       - uses: actions/checkout@v5
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$RUNNER_TEMP/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
 
       - uses: pnpm/action-setup@v4
 
@@ -61,143 +46,155 @@ jobs:
           node-version: '24'
           cache: 'pnpm'
 
-      - uses: actions/cache@v4
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Put the mutation in place (${{ matrix.leg }})
+        id: mutate
+        if: matrix.leg != 'measure'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          git apply "scripts/measure/mutations/${{ matrix.leg }}.patch"
+          git diff --stat
+
+      - name: Put PowerShell in constrained language mode, for the machine
+        id: lockdown
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /t REG_SZ /d 4 /f
+
+      - name: Check that a new Windows PowerShell starts in constrained language mode
+        id: mode
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs mode.log node scripts/expect-powershell-language-mode.mjs ConstrainedLanguage
+
+      - name: The permission reader and writer, in constrained language mode
+        id: gate_run
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs gate-run.log node scripts/permission-gate.mjs run constrained-language-reports -t "^(?!.*held through \.NET)"
+
+      - name: Each of those files ran its tests, and each run exited 0
+        id: gate_check
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs gate-check.log node scripts/permission-gate.mjs check constrained-language-reports
+
+      - name: Take PowerShell out of constrained language mode
+        id: unlock
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f
+
+      - name: The leg's verdict (inverted for a mutation)
+        id: leg
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/measure/leg-verdict.mjs ${{ matrix.leg }} ${{ steps.gate_check.outcome }} --log run=gate-run.log --log check=gate-check.log
+
+      - name: Summary (printed; green whatever it finds)
+        if: always()
+        timeout-minutes: 2
+        shell: cmd
+        run: >-
+          node scripts/measure/gate-summary.mjs
+          --outcome "mutation=${{ steps.mutate.outcome }}"
+          --outcome "lockdown=${{ steps.lockdown.outcome }}"
+          --outcome "mode=${{ steps.mode.outcome }}"
+          --outcome "gate run=${{ steps.gate_run.outcome }}"
+          --outcome "gate check=${{ steps.gate_check.outcome }}"
+          --outcome "unlock=${{ steps.unlock.outcome }}"
+          --outcome "leg ${{ matrix.leg }}=${{ steps.leg.outcome }}"
+          --vitest-json constrained-language-reports
+          --log mode.log --log gate-run.log --log gate-check.log
+          & exit /b 0
+
+  standard-account:
+    name: standard-account (${{ matrix.leg }})
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [measure, new-not-protected, existing-not-relisted]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
         with:
-          path: .turbo/cache
-          key: turbo-${{ runner.os }}-checks-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-checks-
+          node-version: '24'
+          cache: 'pnpm'
 
       - name: Install dependencies
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
-        id: typecheck
+      - name: Put the mutation in place (${{ matrix.leg }})
+        id: mutate
+        if: matrix.leg != 'measure'
         continue-on-error: true
-        timeout-minutes: 8
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/typecheck.log" pnpm typecheck
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          git apply "scripts/measure/mutations/${{ matrix.leg }}.patch"
+          git diff --stat
 
-      - name: Lint
-        id: lint
+      - name: The permission reader and writer, as standard accounts
+        id: std
         continue-on-error: true
-        timeout-minutes: 4
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/lint.log" pnpm lint
+        timeout-minutes: 28
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs std.log powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-tests-as-standard-account.ps1 -Minutes 12
 
-      - name: Format check
-        id: format
+      - name: The leg's verdict (inverted for a mutation)
+        id: leg
+        if: always()
         continue-on-error: true
-        timeout-minutes: 3
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/format.log" pnpm format:check
-
-      - name: Secret scan
-        id: secrets
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/secrets.log" pnpm secrets:check
-
-      - name: Commit hygiene
-        id: hygiene
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/hygiene.log" pnpm hygiene:check
-
-      - name: Architecture check
-        id: deps
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/deps.log" pnpm deps:check
-
-      - name: Capacités du produit
-        id: capacites
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/capacites.log" pnpm capacites:check
-
-      - name: CI budgets
-        id: budgets
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/budgets.log" pnpm ci:budgets
-
-      - name: Script tests
-        id: scripts
-        continue-on-error: true
-        timeout-minutes: 3
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/scripts.log" pnpm test:scripts
-
-      - name: Banc d'essai
-        id: bench
-        continue-on-error: true
-        timeout-minutes: 3
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/bench.log" pnpm bench
-
-      - name: Dependency audit (advisory)
-        timeout-minutes: 3
-        continue-on-error: true
-        run: pnpm audit --audit-level=high || true
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/measure/leg-verdict.mjs ${{ matrix.leg }} ${{ steps.std.outcome }} --log std=std.log
 
       - name: Summary (printed; green whatever it finds)
         if: always()
         timeout-minutes: 2
+        shell: cmd
         run: >-
-          node "$RUNNER_TEMP/gate-summary.mjs"
-          --outcome "typecheck=${{ steps.typecheck.outcome }}"
-          --outcome "lint=${{ steps.lint.outcome }}"
-          --outcome "format=${{ steps.format.outcome }}"
-          --outcome "secrets=${{ steps.secrets.outcome }}"
-          --outcome "hygiene=${{ steps.hygiene.outcome }}"
-          --outcome "deps=${{ steps.deps.outcome }}"
-          --outcome "capacites=${{ steps.capacites.outcome }}"
-          --outcome "budgets=${{ steps.budgets.outcome }}"
-          --outcome "test:scripts=${{ steps.scripts.outcome }}"
-          --outcome "bench=${{ steps.bench.outcome }}"
-          --log "$RUNNER_TEMP/typecheck.log"
-          --log "$RUNNER_TEMP/lint.log"
-          --log "$RUNNER_TEMP/format.log"
-          --log "$RUNNER_TEMP/secrets.log"
-          --log "$RUNNER_TEMP/hygiene.log"
-          --log "$RUNNER_TEMP/deps.log"
-          --log "$RUNNER_TEMP/capacites.log"
-          --log "$RUNNER_TEMP/budgets.log"
-          --log "$RUNNER_TEMP/scripts.log"
-          --log "$RUNNER_TEMP/bench.log"
-          || true
+          node scripts/measure/gate-summary.mjs
+          --outcome "mutation=${{ steps.mutate.outcome }}"
+          --outcome "standard accounts=${{ steps.std.outcome }}"
+          --outcome "leg ${{ matrix.leg }}=${{ steps.leg.outcome }}"
+          --vitest-json "${{ runner.temp }}\standard-account\reports"
+          --vitest-json "${{ runner.temp }}\standard-account\second-account-writer.json"
+          --vitest-json "${{ runner.temp }}\standard-account\second-account-reader.json"
+          --log std.log
+          & exit /b 0
 
   test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    name: test (${{ matrix.shard }})
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         include:
-          - shard: web-1
-            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/web -- --shard=1/2
-          - shard: web-2
-            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/web -- --shard=2/2
-          - shard: runner-1
-            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/runner -- --shard=1/2
-          - shard: runner-2
-            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/runner -- --shard=2/2
-          - shard: packages-1
-            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/tools --filter=@nodal-agents/bench
           - shard: packages-2
             run: pnpm exec turbo run test --continue=dependencies-successful --filter=!@nodal-agents/web --filter=!@nodal-agents/runner --filter=!@nodal-agents/tools --filter=!@nodal-agents/bench
-    name: test (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@v5
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$RUNNER_TEMP/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
 
       - uses: pnpm/action-setup@v4
 
@@ -223,11 +220,6 @@ jobs:
           path: .cache/page-renderer
           key: page-renderer-${{ runner.os }}-${{ hashFiles('packages/page-render/src/pin.ts') }}
 
-      - name: Let Chrome's sandbox use user namespaces
-        if: startsWith(matrix.shard, 'packages')
-        timeout-minutes: 1
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
       - name: Install the page renderer
         if: startsWith(matrix.shard, 'packages')
         timeout-minutes: 3
@@ -238,392 +230,29 @@ jobs:
       - name: Unit tests (${{ matrix.shard }})
         id: shard
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 30
         env:
           NODAL_VITEST_REPORT_DIR: ${{ runner.temp }}/vitest-reports
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
-          NODAL_REAL_POSTGRES: '1'
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/shard.log" ${{ matrix.run }}
+        shell: cmd
+        run: node scripts/measure/tee-run.mjs shard.log ${{ matrix.run }}
 
-      - name: Upload test reports
+      - name: The verdict
+        id: leg
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: vitest-reports-${{ matrix.shard }}
-          path: ${{ runner.temp }}/vitest-reports
-          if-no-files-found: warn
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: cmd
+        run: node scripts/measure/leg-verdict.mjs measure ${{ steps.shard.outcome }} --log shard=shard.log
 
       - name: Summary (printed; green whatever it finds)
         if: always()
         timeout-minutes: 2
+        shell: cmd
         run: >-
-          node "$RUNNER_TEMP/gate-summary.mjs"
+          node scripts/measure/gate-summary.mjs
           --outcome "${{ matrix.shard }}=${{ steps.shard.outcome }}"
-          --run-reports "$RUNNER_TEMP/vitest-reports"
-          --log "$RUNNER_TEMP/shard.log"
-          || true
-
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 28
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$RUNNER_TEMP/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - uses: actions/cache@v4
-        with:
-          path: .turbo/cache
-          key: turbo-${{ runner.os }}-build-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-build-
-
-      - name: Install dependencies
-        timeout-minutes: 10
-        run: pnpm install --frozen-lockfile
-
-      - name: Build
-        id: build
-        continue-on-error: true
-        timeout-minutes: 8
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/build.log" pnpm build
-
-      - name: No Bench Studio in the web build
-        id: nobench
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/nobench.log" node scripts/check-no-bench-studio.mjs apps/web/.next
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        run: >-
-          node "$RUNNER_TEMP/gate-summary.mjs"
-          --outcome "build=${{ steps.build.outcome }}"
-          --outcome "no bench studio=${{ steps.nobench.outcome }}"
-          --log "$RUNNER_TEMP/build.log"
-          --log "$RUNNER_TEMP/nobench.log"
-          || true
-
-  pack-smoke:
-    name: pack-smoke (npm ${{ matrix.npm }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 34
-    strategy:
-      fail-fast: false
-      matrix:
-        npm: [lts, latest]
-    env:
-      NPM_FLOOR: '11.6.0'
-      NODAL_SMOKE_NPM: ${{ matrix.npm == 'latest' && 'latest' || '' }}
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$RUNNER_TEMP/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        timeout-minutes: 10
-        run: pnpm install --frozen-lockfile
-
-      - name: The npm under test is at or above the floor
-        id: floor
-        continue-on-error: true
-        timeout-minutes: 2
-        run: node scripts/check-npm-floor.mjs "$NPM_FLOOR"
-
-      - name: Pack, install clean without git, boot
-        id: smoke
-        continue-on-error: true
-        timeout-minutes: 14
-        run: node scripts/smoke-pack.mjs
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        run: >-
-          node "$RUNNER_TEMP/gate-summary.mjs"
-          --outcome "npm floor=${{ steps.floor.outcome }}"
-          --outcome "pack smoke=${{ steps.smoke.outcome }}"
-          || true
-
-  e2e-smoke:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 76
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$RUNNER_TEMP/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        timeout-minutes: 10
-        run: pnpm install --frozen-lockfile
-
-      - name: Resolve the Playwright version
-        id: playwright
-        timeout-minutes: 2
-        run: echo "version=$(pnpm --filter @nodal-agents/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-
-      - name: Install Playwright browsers
-        timeout-minutes: 15
-        run: node scripts/install-playwright.mjs
-
-      - uses: actions/cache/restore@v4
-        with:
-          path: .turbo/cache
-          key: turbo-${{ runner.os }}-build-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-build-
-
-      - name: Build the web app
-        id: web-build
-        continue-on-error: true
-        timeout-minutes: 8
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/web-build.log" pnpm turbo run build --filter=@nodal-agents/web
-
-      - name: Boot the stack
-        id: boot
-        continue-on-error: true
-        timeout-minutes: 10
-        run: node scripts/boot-stack.mjs --log "$RUNNER_TEMP/stack.log"
-
-      - name: Six journeys — boot/navigation, the autonomy tab, delegation outcomes, memory, the runs list, a narrow row
-        id: journeys
-        continue-on-error: true
-        timeout-minutes: 10
-        run: >
-          node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/journeys.log"
-          pnpm --filter @nodal-agents/web exec playwright test
-          tests/e2e/smoke.spec.ts
-          tests/e2e/autonomy-approvals.spec.ts
-          tests/e2e/delegation-outcome.spec.ts
-          tests/e2e/memory-kept.spec.ts
-          tests/e2e/activity-runs.spec.ts
-          tests/e2e/edrow-narrow.spec.ts
-
-      - name: The running stack answers alike on both loopback addresses
-        id: loopbacks
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          NODAL_RUNNING_STACK: '1'
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/loopbacks.log" pnpm --filter nodal-agents exec vitest run src/tests/stack-both-loopbacks.real.test.ts --reporter=verbose
-
-      - name: The real dashboard answers only once it holds both loopback addresses
-        id: dashboard
-        if: ${{ !cancelled() && steps.web-build.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          NODAL_REAL_WEB_BUILD: '1'
-        run: node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/dashboard.log" pnpm --filter nodal-agents exec vitest run src/tests/loopback-twin-first-answer.real.test.ts --reporter=verbose
-
-      - name: Upload the report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-report
-          path: apps/web/playwright-report/
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Upload the stack log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: stack-log
-          path: ${{ runner.temp }}/stack.log
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        run: >-
-          node "$RUNNER_TEMP/gate-summary.mjs"
-          --outcome "web build=${{ steps.web-build.outcome }}"
-          --outcome "boot=${{ steps.boot.outcome }}"
-          --outcome "journeys=${{ steps.journeys.outcome }}"
-          --outcome "both loopbacks=${{ steps.loopbacks.outcome }}"
-          --outcome "real dashboard=${{ steps.dashboard.outcome }}"
-          --log "$RUNNER_TEMP/web-build.log"
-          --log "$RUNNER_TEMP/journeys.log"
-          --log "$RUNNER_TEMP/loopbacks.log"
-          --log "$RUNNER_TEMP/dashboard.log"
-          || true
-
-  sandbox-windows:
-    runs-on: windows-11-arm
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          set -euo pipefail
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$temp/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '26'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        timeout-minutes: 15
-        run: pnpm install --frozen-lockfile
-
-      - name: MXC isolation tier must be base-container
-        id: tier
-        continue-on-error: true
-        timeout-minutes: 2
-        working-directory: packages/sandbox
-        run: >-
-          node --input-type=module -e "const m = await import('@microsoft/mxc-sdk/v1');
-          const s = m.getPlatformSupport(); console.log(JSON.stringify(s));
-          if (s.isolationTier !== 'base-container') { console.error('expected base-container, got ' + s.isolationTier); process.exit(1); }"
-
-      - name: Sandbox suites
-        id: suites
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          NODAL_REAL_MXC_REQUIRED: '1'
-        shell: cmd
-        run: >-
-          node "%RUNNER_TEMP%\tee-run.mjs" "%RUNNER_TEMP%\sandbox.log"
-          pnpm exec vitest run
-          packages/sandbox
-          packages/tools/src/tests/sandbox-confinement-windows.test.ts
-          packages/tools/src/tests/sandbox-engine.test.ts
-          packages/tools/src/tests/sandbox-report.test.ts
-          packages/tools/src/tests/sandbox-weakness-confined-windows.test.ts
-          apps/runner/src/tests/verification/sandbox-three-paths.test.ts
-          apps/runner/src/tests/sandbox/nodal-port-from-sandbox.test.ts
-          apps/runner/src/tests/sandbox/runtime-block-sandbox-limits-windows.test.ts
-          apps/web/src/lib/__tests__/project-git-sandboxed.test.ts
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        shell: cmd
-        run: >-
-          node "%RUNNER_TEMP%\gate-summary.mjs"
-          --outcome "tier=${{ steps.tier.outcome }}"
-          --outcome "sandbox suites=${{ steps.suites.outcome }}"
-          --log "%RUNNER_TEMP%\sandbox.log"
+          --outcome "verdict=${{ steps.leg.outcome }}"
+          --run-reports "${{ runner.temp }}\vitest-reports"
+          --log shard.log
           & exit /b 0
-
-  private-names:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 13
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Back to the PR's tree
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          cp scripts/measure/tee-run.mjs scripts/measure/gate-summary.mjs "$RUNNER_TEMP/"
-          cp scripts/measure/ci-windows.pr.yml .github/workflows/ci-windows.yml
-          git rm -q -r scripts/measure
-          git add .github/workflows/ci-windows.yml
-          git -c user.name=measure -c user.email=measure@invalid.example commit -q -m "measure: back to the PR's tree"
-          test "$(git rev-parse 'HEAD^{tree}')" = f6e77295998f04a7795bf35c781f3e14cf3b7a26
-          echo "tree $(git rev-parse 'HEAD^{tree}')"
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          package-manager-cache: false
-
-      - name: Check the tree for private names
-        id: names
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          NODAL_PRIVATE_NAMES_CONTENT: ${{ secrets.NODAL_PRIVATE_NAMES }}
-        run: |
-          if [ -z "$NODAL_PRIVATE_NAMES_CONTENT" ]; then
-            echo "Private names: no NODAL_PRIVATE_NAMES secret in this run; nothing was checked."
-            exit 1
-          fi
-          node "$RUNNER_TEMP/tee-run.mjs" "$RUNNER_TEMP/names.log" node scripts/check-private-names.mjs --git-range "origin/main...HEAD"
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        run: >-
-          node "$RUNNER_TEMP/gate-summary.mjs"
-          --outcome "private names=${{ steps.names.outcome }}"
-          --log "$RUNNER_TEMP/names.log"
-          || true

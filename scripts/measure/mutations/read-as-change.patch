@@ -1,0 +1,13 @@
+diff --git a/packages/shared/src/private-folder.ts b/packages/shared/src/private-folder.ts
+index 3c34abb7f..8be3b9f17 100644
+--- a/packages/shared/src/private-folder.ts
++++ b/packages/shared/src/private-folder.ts
+@@ -429,7 +429,7 @@ export function entryLets(type: string, rights: string): 'nothing' | 'read' | 'c
+   const mask = fileRightsMask(rights);
+   if (mask === null) return 'change';
+   if (mask === 0) return 'nothing';
+-  return (mask & ~READ_AND_EXECUTE_MASK) >>> 0 === 0 ? 'read' : 'change';
++  return (mask & ~READ_AND_EXECUTE_MASK) >>> 0 === 0 ? 'change' : 'change';
+ }
+ 
+ /** The entries of `entries` that ALLOW someone not admitted, whatever they allow. */
