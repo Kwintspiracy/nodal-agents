@@ -110,7 +110,11 @@ export interface StopDeps {
   reread: (pids: number[]) => Promise<Map<number, string>>;
 }
 
-/** What became of the processes read. One that ended on its own is in neither list. */
+/**
+ * What became of the processes read. One that ended on its own is in neither
+ * list; on Unix only while its number names nothing (see the header: a number
+ * taken up receives the signal, and counts as stopped).
+ */
 export interface StopResult {
   /** The processes the signal reached. */
   stopped: number[];

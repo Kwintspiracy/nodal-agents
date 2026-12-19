@@ -78,21 +78,28 @@ describe('the reader of the processes a test child left, chosen by what the mach
  *     it pins the number while open and throws once released, so it is the
  *     only system where a hold released too early shows; on Unix the hold
  *     holds nothing;
- *   - the SIGNAL of Unix: only SIGKILL surely ends a process; on Windows Node
- *     ends it forcefully for SIGKILL, SIGTERM, SIGINT and SIGQUIT (its
- *     `process.kill` documentation).
+ *   - the SIGNAL of Unix: only SIGKILL surely ends a process. On Windows,
+ *     Node's documentation (page `process`, "Signal events") says: "Sending
+ *     `SIGINT`, `SIGTERM`, and `SIGKILL` will cause the unconditional
+ *     termination of the target process".
  *
- * | Behaviour                              | Windows (`process-watch.ts`)                       | Unix (`process-watch.ts`)                 | The double            |
+ * The Unix column says what the code asks. Every answer there is about the
+ * NUMBER, asked again at each call, never about a process: a number taken up
+ * by another process answers for that one (the limit written in the header of
+ * `processes-left.ts`), and what a process that ended but was not yet reaped by
+ * its parent answers is not measured.
+ *
+ * | Behaviour                              | Windows (`process-watch.ts`)                       | Unix (`process-watch.ts`): what is asked  | The double            |
  * |----------------------------------------|----------------------------------------------------|-------------------------------------------|-----------------------|
- * | hold on a number naming nothing        | a dead hold: `alive` false, `kill` false (l.135-142) | a hold whose `alive` is false (l.120-127) | both: `alive` false, `kill` false |
+ * | hold on a number naming nothing        | a dead hold, and it stays dead: `alive` false, `kill` false (l.135-142) | a hold on the number; `alive` asks it again at each call (l.120-127) | Windows: a dead hold stays dead |
  * | hold refused for another reason        | throws `watchProcess(pid): OpenProcess error N` (l.144) | never throws                          | Windows: `failHold`, its text |
- * | `alive()` while held                   | the exit code of the held process (l.155-163)      | `kill(pid, 0)`, EPERM counts (l.101-108)  | both: the identity held still runs |
- * | `alive()` after the process ended      | false; the number stays pinned while held          | false while the number is not taken up, then true for the process that took it | Windows: false; `reuse` throws on a held number |
+ * | `alive()` while held                   | the exit code of the held process (l.155-163)      | `kill(pid, 0)` on the number, EPERM counts (l.101-108) | both: the identity held still runs |
+ * | `alive()` after the process ended      | false; the number stays pinned while held          | `kill(pid, 0)` on the number: true again if the number was taken up; a process ended but not reaped: not measured | Windows: false; `reuse` throws on a held number |
  * | `alive()` that throws                  | `GetExitCodeProcess` failed: throws `watchProcess(pid): GetExitCodeProcess error N` (l.158-161) | never throws          | Windows: `failAlive`, its text |
- * | `kill()`                               | through `alive()`, then the signal; `true` when sent (l.150-154, 174-183) | the same (l.126)       | both: through `alive()`, `true` when sent |
- * | process ends between `alive` and signal | ESRCH, `false` (l.181); measured: ten of ten on a CI Windows runner, a held child that ended, `process.kill(pid, 'SIGKILL')` → `kill ESRCH` (run 50424826668) | ESRCH, `false` (l.181) | both: `endBeforeSignal`, `false` |
+ * | `kill()`                               | through `alive()`, then the signal; `true` when sent (l.150-154, 174-183) | the same, on the number (l.126) | both: through `alive()`, `true` when sent |
+ * | process ends between `alive` and signal | ESRCH, `false` (l.181); measured: ten of ten on a CI Windows runner, a held child that ended, `process.kill(pid, 'SIGKILL')` → `kill ESRCH` (run 50424826668) | ESRCH, `false` (l.181) when the number names nothing; a number taken up receives the signal, `true` | Windows (measured): `endBeforeSignal`, `false` |
  * | `kill()` that throws                   | any error but ESRCH, rethrown (l.182)              | the same                                  | both: `failKill`, `kill EPERM` |
- * | the signal                             | `process.kill(pid, signal)` (l.177): SIGKILL ends it forcefully (Node's `process.kill` documentation) | delivered; a process may ignore SIGTERM | Unix: only SIGKILL ends a process; another signal leaves and the process runs on |
+ * | the signal                             | `process.kill(pid, signal)` (l.177); SIGKILL terminates the process unconditionally ("Signal events", above) | delivered to the number; a process may ignore SIGTERM | Unix: only SIGKILL ends a process; another signal leaves and the process runs on |
  * | `alive()` / `kill()` after `release()` | throw `watchProcess(pid): read after release` (l.156, 153) | still answer (`release` does nothing) | Windows: they throw   |
  * | `release()` twice                      | the second does nothing (l.166)                    | does nothing                              | both: the second does nothing |
  * | `release()` that throws                | never (`CloseHandle`'s answer is not read, l.168)  | never                                     | neither: `failRelease`, to prove the guard of `stopConfirmed` |
