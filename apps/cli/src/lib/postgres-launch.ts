@@ -56,9 +56,12 @@
 // hands the folder of its binaries to the system shell, Nodal ASKS that shell
 // how it reads the folder, the way Postgres hands it over, with the launch's
 // environment, and refuses a name it gives back otherwise, naming it
-// (`refuseFolderTheShellRewrites`). No pattern is kept beside the question:
-// what a shell rewrites depends on the shell, its settings and the
-// environment, and only the shell knows.
+// (`refuseFolderTheShellRewrites`). No pattern decides what the shell
+// rewrites: that depends on the shell, its settings and the environment, and
+// only the shell knows. One thing is checked before asking: a name that would
+// make the shell run a command is refused without being handed to it
+// (`shellWouldRunFrom`), and every form it looks for is one the shell always
+// rewrites, so it never refuses a name the question would accept.
 //   · Windows: `<COMSPEC> /c` with the line `pgwin32_popen` builds, at the
 //     creation AND at every start (pg_ctl, and the postmaster itself). What
 //     `cmd` rewrites depends on the environment and on the machine's settings
@@ -392,6 +395,38 @@ export function posixShellQuestionLine(bin: string): string {
   return `printf '%s\\n' "${canonicalBinPath(bin, 'linux')}"`;
 }
 
+/**
+ * Whether handing `bin` to the shell of `platform`, the way the question (and
+ * Postgres) does, could make that shell run a command. A name that would make
+ * the shell run a command is refused without being handed to it; for every
+ * other name, the shell is asked. Each form below is one the shell always
+ * substitutes, so such a name is one the question would refuse anyway: this
+ * check never refuses a name the shell leaves as it is.
+ *   · POSIX, inside double quotes: a backquote and `$(` (command
+ *     substitution, `$((…))` included), `${` (in bash, `${…@P}` expands a
+ *     value as a prompt, which runs the commands it then contains), and `"`
+ *     (it ends the quoted text).
+ *   · Windows, `cmd /c`: a `%NAME%` whose NAME is defined in `env`, any case.
+ *     `%` is expanded before `cmd` splits the line, so a value carrying a
+ *     quote or a `&` becomes part of the command.
+ */
+export function shellWouldRunFrom(
+  bin: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (platform !== 'win32') return /`|\$\(|\$\{|"/.test(bin);
+  const defined = new Set(
+    Object.entries(env)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k.toUpperCase()),
+  );
+  const parts = bin.split('%');
+  // parts[i] lies between the i-th and the (i+1)-th `%`: every pair of
+  // consecutive `%` is looked at, whichever way cmd pairs them.
+  return parts.slice(1, -1).some((name) => defined.has(name.toUpperCase()));
+}
+
 export interface ShellQuestionDeps {
   spawner?: Spawner;
   nodePath?: string;
@@ -439,13 +474,22 @@ function shellQuestion(
  * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
  * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
  * Throws when the shell gives the path back otherwise, and when it cannot be
- * asked (no fallback).
+ * asked (no fallback). A name that would make the shell run a command
+ * (`shellWouldRunFrom`) is refused the same way, and the shell is not started.
  */
 export async function refuseFolderTheShellRewrites(
   bin: string,
   env: NodeJS.ProcessEnv,
   deps: ShellQuestionDeps = {},
 ): Promise<void> {
+  const rewritten = (): Error =>
+    new Error(
+      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+        "would rewrite that folder's name; Postgres hands it to that shell " +
+        (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
+        'Install nodal-agents in a folder whose name the shell leaves as it is.',
+    );
+  if (shellWouldRunFrom(bin, process.platform, env)) throw rewritten();
   const q = shellQuestion(process.platform, bin, env, deps.nodePath ?? process.execPath);
   const r = await launch(
     {
@@ -475,14 +519,7 @@ export async function refuseFolderTheShellRewrites(
     );
   }
   const returned = r.stdout.replace(/\r?\n$/, '');
-  if (r.exitCode !== 0 || returned !== q.asked) {
-    throw new Error(
-      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
-        "would rewrite that folder's name; Postgres hands it to that shell " +
-        (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
-        'Install nodal-agents in a folder whose name the shell leaves as it is.',
-    );
-  }
+  if (r.exitCode !== 0 || returned !== q.asked) throw rewritten();
 }
 
 /**

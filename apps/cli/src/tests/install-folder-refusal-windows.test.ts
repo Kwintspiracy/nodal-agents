@@ -172,6 +172,20 @@ describe.runIf(PROBE && ON_WINDOWS)(
       expect(livePostmasterPid(again.dataDir)).toBeNull();
     }, 300_000);
 
+    // `%` is expanded before cmd splits the line: a value carrying a quote
+    // ends the quoted path, and what follows in the name becomes a command.
+    // Such a name is refused without being handed to the shell; the question
+    // runs in the folder of the binaries, where the command would leave its
+    // witness.
+    it('a name that would make the shell run a command: refused, and the command never runs', async () => {
+      const { bin, home } = await installIn(`a%${VAR}%&mkdir witness&b`);
+      process.env[VAR] = 'q"q';
+      const { dataDir, result } = await startFrom(home);
+      await expect(result).rejects.toThrow(refusal(bin));
+      expect(existsSync(join(bin, 'witness'))).toBe(false);
+      expect(existsSync(dataDir)).toBe(false);
+    }, 300_000);
+
     it('`%CD%`, which cmd always defines: refused at the creation', async () => {
       const { bin, home } = await installIn('a%CD%b');
       const { dataDir, result } = await startFrom(home);
