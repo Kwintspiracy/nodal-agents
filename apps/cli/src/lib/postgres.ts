@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';
+import { processNotGone } from '@nodal-agents/shared/process-state';
 import { renameWithRetry } from '@nodal-agents/shared/rename-with-retry';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
@@ -187,12 +188,13 @@ export function livePostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
 /**
  * Has this pid NOT been established as gone?
  *
- * The honest reading of the name, and the difference matters. `process.kill(pid,
- * 0)` sends no signal and throws ESRCH when nothing holds that number, which is
- * the only conclusive answer it gives. EPERM means alive and owned by another
- * user. Any OTHER error establishes nothing, and this returns true there —
- * "not proven gone", which is the conservative side for a lockfile we must not
- * delete out from under a live server.
+ * The honest reading of the name, and the difference matters. The reading is
+ * the shared one (`processState`, @nodal-agents/shared/process-state): gone
+ * when nothing holds the number OR when what holds it is a zombie, an exited
+ * process its parent has not reaped (a stop used to poll one until its budget
+ * ran out, run 50450827307). A reading that establishes nothing returns true
+ * here — "not proven gone", which is the conservative side for a lockfile we
+ * must not delete out from under a live server.
  *
  * It is not a licence to kill anything: every caller that acts on a pid still
  * has to get past the directory proof and the start-time match.
@@ -201,12 +203,7 @@ export function livePostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
  * through `livePostmasterPid` and re-reading the lockfile underneath it.
  */
 export function isPidRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
+  return processNotGone(pid);
 }
 
 /**

@@ -21,8 +21,8 @@
 //
 // Skipped on a MEASURED answer, never on a system's name, with the answer in
 // the title: a machine that does not start a real cluster (asked by starting
-// one, `embedded-postgres-available.ts`; CI Windows today, #1260; where the
-// CI requires a real cluster, NODAL_REAL_POSTGRES=1 on Linux, a failed start
+// one, `embedded-postgres-available.ts`; where the CI requires a real
+// cluster, NODAL_REAL_POSTGRES=1 on Linux and on Windows, a failed start
 // is an error at load, never a skip), or that has
 // no IPv6 loopback (asked by listening on ::1, `ipv6LoopbackNotice`, the
 // product's own measure). The probe's cluster is not this case's: the case

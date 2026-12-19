@@ -29,7 +29,7 @@ import {
 } from '@nodal-agents/sandbox';
 import { unsupportedByTier } from '@nodal-agents/test-kit';
 import type { SandboxReport } from '../builtin/shell-engine';
-import { mustDie, readCounter, watchRegistry } from '@nodal-agents/test-kit';
+import { mustDie, readCounter, readJsonObject, watchRegistry } from '@nodal-agents/test-kit';
 import { runCommandTool } from '../builtin/run-command';
 import { resolvePythonInterpreter } from '../builtin/run-skill-script';
 import type { ToolContext } from '../types';
@@ -275,9 +275,12 @@ describe.skipIf(!isWindows || tierUnsupported)(
     // dès qu'il écoute ; la commande ATTEND ce fichier (`waitfor.cjs`) avant
     // de finir, sans quoi un processus lent à démarrer ne prouverait rien.
     const lifetimeFiles = async (): Promise<void> => {
+      // Le serveur crée son fichier vide, puis y écrit son pid et son port
+      // 300 ms plus tard : le pire instant d'un `writeFileSync`, rendu certain
+      // (#1278).
       await writeFile(
         join(ws, 'server.cjs'),
-        "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(0, '127.0.0.1', function () { fs.writeFileSync(process.argv[2], JSON.stringify({ pid: process.pid, port: this.address().port })); });\n",
+        "const fs = require('fs'); require('http').createServer((q, s) => s.end('pong ' + process.pid)).listen(0, '127.0.0.1', function () { const port = this.address().port; fs.writeFileSync(process.argv[2], ''); setTimeout(() => fs.writeFileSync(process.argv[2], JSON.stringify({ pid: process.pid, port })), 300); });\n",
       );
       await writeFile(
         join(ws, 'waitfor.cjs'),
@@ -289,17 +292,10 @@ describe.skipIf(!isWindows || tierUnsupported)(
       );
     };
     const waitFor = (info: string): string => `"${node}" "${join(ws, 'waitfor.cjs')}" "${info}"`;
-    const readInfo = async (info: string): Promise<{ pid: number; port: number }> => {
-      // `writeFileSync` vide le fichier avant d'y écrire : la commande qui
-      // attend son EXISTENCE peut le lire vide. On relit, borné.
-      let text = '';
-      for (let i = 0; i < 100; i++) {
-        text = await readFile(info, 'utf8');
-        if (text.trim() !== '') break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      return JSON.parse(text) as { pid: number; port: number };
-    };
+    // `writeFileSync` crée le fichier avant d'y écrire : la commande qui
+    // attend son EXISTENCE peut le laisser vide. Relu, borné, jusqu'à un objet
+    // JSON complet (#1278).
+    type ServerInfo = { pid: number; port: number };
 
     /** Les trois façons de laisser un serveur tourner, sous cmd.exe. */
     const backgroundForms: { name: string; command: (info: string) => string }[] = [
@@ -335,7 +331,7 @@ describe.skipIf(!isWindows || tierUnsupported)(
         const info = join(ws, `${jobId}.json`);
         const first = await run(`${command(info)} && ${waitFor(info)}`, 180, { jobId });
         expect(first.exitCode, first.stderr).toBe(0);
-        const { pid } = await readInfo(info);
+        const { pid } = readJsonObject<ServerInfo>(info);
         const server = await watches.hold(pid);
         expect(server.alive(), `${name}: the server outlives its command`).toBe(true);
         expect(await closeJobProcessScope(jobId)).toBe(true);
@@ -352,8 +348,8 @@ describe.skipIf(!isWindows || tierUnsupported)(
         `start "" /b "${node}" "${join(ws, 'server.cjs')}" "${info}" && ${waitFor(info)}`;
       await run(start(infoA), 60, { jobId: 'job-sbx-a' });
       await run(start(infoB), 60, { jobId: 'job-sbx-b' });
-      const a = await watches.hold((await readInfo(infoA)).pid);
-      const b = await watches.hold((await readInfo(infoB)).pid);
+      const a = await watches.hold(readJsonObject<ServerInfo>(infoA).pid);
+      const b = await watches.hold(readJsonObject<ServerInfo>(infoB).pid);
       await closeJobProcessScope('job-sbx-a');
       await mustDie(a, 'server of job A', 'closeJobProcessScope(A)');
       // L'autre job vit encore : son serveur tenu n'est pas mort.

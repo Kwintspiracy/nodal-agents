@@ -8,6 +8,7 @@ import {
 import { createWriteStream, openSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'node:url';
+import { processNotGone } from '@nodal-agents/shared/process-state';
 import { PID_DIR, LOG_DIR, CONFIG_DIR } from './config.ts';
 import { rotateLogIfNeeded } from './log-rotation.ts';
 import { installProof } from './install-proof.ts';
@@ -811,18 +812,14 @@ export async function killPidTree(
 }
 
 /**
- * Probe whether a PID is currently alive. `process.kill(pid, 0)` sends no
- * signal — it only checks existence, throwing ESRCH when the process is gone.
- * On Windows, EPERM means the process exists but we lack rights to signal it,
- * which still counts as "alive" for our purposes.
+ * Probe whether a PID is currently alive: not established as gone, by the
+ * shared reading (`processState`, @nodal-agents/shared/process-state). A zombie
+ * (exited, not reaped) is gone; EPERM (exists, another account's) is alive; a
+ * reading that establishes nothing is alive too. It used to read as gone, so a
+ * wait could report dead a process it had not seen end.
  */
 export function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
+  return processNotGone(pid);
 }
 
 /**
