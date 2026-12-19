@@ -75,7 +75,7 @@ jobs:
         run: |
           set +e +o pipefail
           clean() { sed -E 's/\x1b\[[0-9;]*m//g'; }
-          for f in apps/cli/src/tests/detach.test.ts apps/cli/src/tests/outliving.test.ts apps/cli/src/tests/spawn-env.test.ts apps/cli/src/tests/update.test.ts packages/shared/src/tests/architecture.test.ts packages/test-kit/src/tests/architecture.test.ts; do
+          for f in apps/cli/src/tests/detach.test.ts apps/cli/src/tests/outliving.test.ts apps/cli/src/tests/spawn-env.test.ts apps/cli/src/tests/update.test.ts apps/cli/src/tests/service-log.test.ts apps/cli/src/tests/process-tree.test.ts packages/shared/src/tests/architecture.test.ts packages/test-kit/src/tests/architecture.test.ts; do
             name=$(echo "$f" | cut -d/ -f2)-$(basename "$f" .test.ts)
             out="$RUNNER_TEMP/file-$name.txt"
             timeout 300 pnpm exec vitest run "$f" --maxWorkers=2 --reporter=verbose 2>&1 | clean > "$out"
@@ -117,8 +117,9 @@ jobs:
     name: windows (rounds of job ${{ matrix.job }})
     # Install 10 + CLI deps 15 + console host 1 + console rounds 30 + CLI
     # files 10 + (job 1: web 25 + held log 8 + up 12 + tree 3 + down 6 +
-    # after 3 + mutation 15) + left 2 + summary 2 + setup, rounded up.
-    timeout-minutes: 150
+    # after 3 + sequence 20 + mutation 15) + left 2 + summary 2 + setup,
+    # rounded up.
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v5
 
@@ -188,7 +189,7 @@ jobs:
           set +e +o pipefail
           clean() { sed -E 's/\x1b\[[0-9;]*m//g'; }
           round="j${{ matrix.job }}"
-          for f in detach outliving spawn-env update; do
+          for f in detach outliving spawn-env update service-log process-tree; do
             out="$RUNNER_TEMP/file-$round-$f.txt"
             timeout 300 pnpm exec vitest run "src/tests/$f.test.ts" --maxWorkers=1 --reporter=verbose 2>&1 | clean > "$out"
             code=${PIPESTATUS[0]}
@@ -345,6 +346,47 @@ jobs:
           } catch { "NOT READ: $($_.Exception.Message)" }
           exit 0
 
+      # The whole sequence of `update` on one install, as `update` runs it:
+      # `up --detach`, `down`, `up --detach` AT ONCE (no wait added), the
+      # pids and the logs read, `down`, the three ports. Before the first
+      # start the two logs are filled to just under the rotation threshold
+      # (20 MiB), so the second start rotates logs the first stack's services
+      # held until `down`.
+      - name: The sequence of update, up down up down (job 1 only)
+        id: sequence
+        if: matrix.job == 1
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set +e +o pipefail
+          clean() { sed -E 's/\x1b\[[0-9;]*m//g'; }
+          home="$RUNNER_TEMP/nodal-upd-seq"
+          out="$RUNNER_TEMP/file-sequence.txt"
+          node .github/measure/b-install.mjs "$home" 2>&1 | clean | tee "$out"
+          mkdir -p "$home/logs"
+          for name in runner web; do
+            head -c $((20 * 1024 * 1024 - 256)) /dev/zero | tr '\0' 'x' > "$home/logs/$name.log"
+          done
+          nodal() { (cd apps/cli && NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts "$@" --skip-renderer-install 2>&1 | clean); }
+          nodal_down() { (cd apps/cli && NODALAI_HOME="$home" NODALAI_NO_BROWSER=1 USERPROFILE="$home/user" HOME="$home/user" timeout 300 node --import tsx src/index.ts down 2>&1 | clean); }
+          echo "-- first up --detach" >> "$out"
+          nodal up --detach >> "$out"; first=${PIPESTATUS[0]}
+          sizes1=$(for n in runner web; do printf '%s=%s ' "$n" "$(stat -c %s "$home/logs/$n.log" 2>/dev/null || echo none)"; done)
+          echo "-- down" >> "$out"
+          nodal_down >> "$out"; down1=${PIPESTATUS[0]}
+          echo "-- second up --detach, at once" >> "$out"
+          nodal up --detach >> "$out"; second=${PIPESTATUS[0]}
+          pwsh -NoProfile -File .github/measure/b-tree.ps1 -NodalHome "$home" -Label SEQUENCE 2>&1 | clean >> "$out"
+          reads=$(for n in runner web; do if tail -n 1 "$home/logs/$n.log" >/dev/null 2>&1; then printf '%s=read ' "$n"; else printf '%s=refused ' "$n"; fi; done)
+          rotated=$(for n in runner web; do printf '%s=%s ' "$n" "$([ -f "$home/logs/$n.log.1" ] && echo yes || echo no)"; done)
+          echo "-- down" >> "$out"
+          nodal_down >> "$out"; down2=${PIPESTATUS[0]}
+          pwsh -NoProfile -File .github/measure/b-ports.ps1 -NodalHome "$home" -Label SEQUENCE 2>&1 | clean >> "$out"
+          echo "sequence first-up=$first down=$down1 second-up=$second down=$down2 service-log-unavailable=$(grep -c SERVICE_LOG_UNAVAILABLE "$out") rotation-skipped=$(grep -c 'log rotation skipped' "$out") sizes-after-first-up: $sizes1 rotated: $rotated logs-read: $reads $(grep -E '^SEQUENCE SUMMARY' "$out") $(grep -E '^SEQUENCE PORTS' "$out")" | tee -a "$RUNNER_TEMP/measure-summary.txt"
+          echo "sequence" >> "$RUNNER_TEMP/whole.txt"
+          exit 0
+
       # The form before B, put back in the two files for one run, then
       # restored. Expected red: the output is what is read.
       - name: MUTATION, the form before B (job 1 only)
@@ -400,7 +442,7 @@ jobs:
         run: |
           # And whatever listens on a port of the two measure homes.
           $owners = @()
-          foreach ($h in @("$env:RUNNER_TEMP\nodal-upd-home", "$env:RUNNER_TEMP\nodal-upd-held")) {
+          foreach ($h in @("$env:RUNNER_TEMP\nodal-upd-home", "$env:RUNNER_TEMP\nodal-upd-held", "$env:RUNNER_TEMP\nodal-upd-seq")) {
             try {
               $ports = (Get-Content -Raw (Join-Path $h 'config.json') | ConvertFrom-Json).ports
               foreach ($port in @($ports.postgres, $ports.runner, $ports.web)) {
@@ -425,12 +467,12 @@ jobs:
         shell: bash
         run: |
           set +e +o pipefail
-          echo "install=${{ steps.install.outcome }} deps=${{ steps.deps.outcome }} conhost=${{ steps.conhost.outcome }} console=${{ steps.console.outcome }} files=${{ steps.files.outcome }} web-build=${{ steps.web-build.outcome }} held-log=${{ steps.held-log.outcome }} up-detach=${{ steps.up-detach.outcome }} up-tree=${{ steps.up-tree.outcome }} down=${{ steps.down.outcome }} after-down=${{ steps.after-down.outcome }} mutation=${{ steps.mutation.outcome }} left=${{ steps.left.outcome }}"
+          echo "install=${{ steps.install.outcome }} deps=${{ steps.deps.outcome }} conhost=${{ steps.conhost.outcome }} console=${{ steps.console.outcome }} files=${{ steps.files.outcome }} web-build=${{ steps.web-build.outcome }} held-log=${{ steps.held-log.outcome }} up-detach=${{ steps.up-detach.outcome }} up-tree=${{ steps.up-tree.outcome }} down=${{ steps.down.outcome }} after-down=${{ steps.after-down.outcome }} sequence=${{ steps.sequence.outcome }} mutation=${{ steps.mutation.outcome }} left=${{ steps.left.outcome }}"
           sum="$RUNNER_TEMP/measure-summary.txt"
           if [ ! -f "$sum" ]; then echo 'no summary file'; exit 0; fi
           cat "$sum"
           echo "======== per file, over this job's rounds"
-          for f in console detach outliving spawn-env update; do
+          for f in console detach outliving spawn-env update service-log process-tree; do
             g=$(grep -c "^j[0-9r]* $f green " "$sum")
             r=$(grep -c "^j[0-9r]* $f red " "$sum")
             echo "TALLY $f green=$g red=$r"
