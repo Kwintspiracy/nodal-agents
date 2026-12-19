@@ -6,9 +6,9 @@
 // @nodal-agents/test-kit — one scanner, every package, no local copies to drift.
 
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import {
   scanForAgentSlugs,
@@ -552,5 +552,116 @@ describe('a direct call of a config changer mentions the config it is given @cap
     }
     // The scan reads the files that call a changer: if it read none, it proves nothing.
     expect(calls).toBeGreaterThanOrEqual(4);
+  });
+});
+
+// ── The permission gate (#1217) ──────────────────────────────────────────────
+//
+// Two CI Windows jobs run the test files that set permissions for real in a
+// setting the full suite never meets (PowerShell's constrained language mode;
+// an ordinary account, not the runner's elevated Administrator). They read the
+// ONE list of those files in scripts/permission-gate.mjs. A file that sets
+// permissions for real and is not listed would never be run there: this scan
+// reads every test file of the repository for a call that reaches the writer
+// (the opening of the Nodal folder, a secret write, icacls.exe asked to change
+// a list) and fails on one that is neither in the gate nor named, with its
+// reason, as not in it.
+//
+// WHAT IT SEES: the text of a test file. A call made through a helper of
+// another name, defined in a file that is not a test, is not seen.
+
+const REPO_ROOT = join(srcDir, '..', '..', '..');
+
+/** A call that sets permissions for real when it runs on Windows. */
+const SETS_PERMISSIONS =
+  /\b(?:makeFolderPrivate|openNodalHome|openNodalHomeFolder|makeNodalHomePrivate|protectNewSecretFile|createMasterKeyFile|createNodalConfigFile|updateNodalConfigFile|ensureConfigDir|createConfig|updateConfig|getMasterKey)\s*\(|carriesSecret:\s*true|icacls[\s\S]{0,200}?\/(?:grant|inheritance|reset|deny|setowner|remove)\b/;
+
+const TEST_FILE = /\.test\.(?:ts|tsx|mts|mjs|js)$/;
+const NOT_SOURCE = new Set(['node_modules', 'dist', '.next', '.turbo', '.claude', 'coverage']);
+
+function testFilesUnder(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (NOT_SOURCE.has(entry.name)) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...testFilesUnder(path));
+    else if (TEST_FILE.test(entry.name)) out.push(path);
+  }
+  return out;
+}
+
+interface PermissionGateModule {
+  readonly PERMISSION_GATE: readonly { dir: string; files: readonly string[] }[];
+  readonly SECOND_ACCOUNT_GATE: { dir: string; writer: string; reader: string };
+  readonly NOT_IN_THE_GATE: Readonly<Record<string, string>>;
+}
+
+async function permissionGate(): Promise<{
+  listed: Set<string>;
+  reader: string;
+  notInIt: Readonly<Record<string, string>>;
+}> {
+  const gate = (await import(
+    pathToFileURL(join(REPO_ROOT, 'scripts', 'permission-gate.mjs')).href
+  )) as PermissionGateModule;
+  const listed = new Set<string>();
+  for (const { dir, files } of gate.PERMISSION_GATE) {
+    for (const f of files) listed.add(`${dir}/${f}`);
+  }
+  const second = gate.SECOND_ACCOUNT_GATE;
+  listed.add(`${second.dir}/${second.writer}`);
+  return { listed, reader: `${second.dir}/${second.reader}`, notInIt: gate.NOT_IN_THE_GATE };
+}
+
+describe('every test file that sets permissions for real is in the permission gate @cap:installer-et-demarrer/moteur', () => {
+  it('scripts/permission-gate.mjs lists each of them, or names it as not in it with its reason', async () => {
+    const { listed, reader, notInIt } = await permissionGate();
+    const relative = (p: string): string =>
+      p
+        .slice(REPO_ROOT.length + 1)
+        .split(sep)
+        .join('/');
+    const found = ['apps', 'packages', 'scripts']
+      .flatMap((d) => testFilesUnder(join(REPO_ROOT, d)))
+      .filter((p) => SETS_PERMISSIONS.test(readFileSync(p, 'utf-8')))
+      .map(relative)
+      .sort();
+    const unlisted = found.filter((f) => !listed.has(f) && f !== reader && !(f in notInIt));
+    expect(unlisted, 'set permissions for real but are not in scripts/permission-gate.mjs').toEqual(
+      [],
+    );
+    // Each entry names a file that exists and that the scan finds: a stale
+    // entry would make a job red with "not in the report", or hide a removal.
+    // The second account's reader sets nothing: it only has to exist.
+    expect(existsSync(join(REPO_ROOT, reader)), reader).toBe(true);
+    const stale = [...listed, ...Object.keys(notInIt)].filter(
+      (f) => !existsSync(join(REPO_ROOT, f)) || !found.includes(f),
+    );
+    expect(stale, 'named in scripts/permission-gate.mjs but not found setting permissions').toEqual(
+      [],
+    );
+    // The scan reads the files of the repository: if it found few, it proves nothing.
+    expect(found.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('the scan sees each form a call that sets permissions takes', () => {
+    for (const text of [
+      'openNodalHome({ NODALAI_HOME: dir }, user);',
+      'makeFolderPrivate (dir)',
+      "const SPEC = { carriesSecret: true, kind: 'keeps-last-good' };",
+      "execFileSync('icacls.exe', [dir, '/inheritance:r']);",
+      "run(icacls, [\n  folder,\n  '/grant:r', `*${sid}:F`,\n]);",
+      'await cfg.updateConfig((c) => c);',
+    ]) {
+      expect(SETS_PERMISSIONS.test(text), text).toBe(true);
+    }
+    for (const text of [
+      'assertPrivateFolder(dir)',
+      'carriesSecret: false',
+      'const openNodalHomeLater = 1;',
+      "execFileSync('icacls.exe', [dir]);",
+    ]) {
+      expect(SETS_PERMISSIONS.test(text), text).toBe(false);
+    }
   });
 });

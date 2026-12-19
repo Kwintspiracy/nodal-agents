@@ -1,0 +1,165 @@
+// second-account.test.ts — the proof with a second account, the WRITER half
+// (#1217). Its reader half is second-account-reader.test.ts.
+//
+// Run only by the `standard-account` job of ci-windows.yml, through
+// scripts/run-tests-as-standard-account.ps1: it creates two ordinary accounts
+// and a local group holding the second one, starts this file as the first
+// account and the reader as the second, at the same time, and hands both the
+// shared folder and the group (NODAL_SECOND_ACCOUNT_DIR,
+// NODAL_SECOND_ACCOUNT_GROUP). Anywhere else, both files skip: they need two
+// real accounts, and set permissions for real.
+//
+// The case it replays was measured on a real installation where a third-party
+// tool had set a read entry for its own group on the folders of the profile:
+// the folder of Nodal stays readable by that group (Nodal leaves an entry
+// someone set, and says it), and every file that carries a secret must stay
+// closed to it. Measured on CI Windows (#1217) as well: a handle opened before
+// a file's list is set keeps reading what is written later, so a new secret
+// file is held with share mode 0 until its own list is set.
+//
+// The two halves meet through files in the shared folder:
+//   writer: `before` (the files of a 0.9.11 installation are there)
+//   reader: `before-read` (it read them: the premise holds)
+//   writer: `ready` (Nodal opened the folder), then writes the config again
+//           and again, then `done`
+//   either: `writer-failed` / `reader-failed`, with the reason, stops the other.
+
+import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { NodalHomeNotPrivateError, openNodalHome } from '../nodal-instances';
+import { lastGoodCopyPath, replaceStateFile, type StateFileSpec } from '../state-files';
+
+const SHARED = process.env['NODAL_SECOND_ACCOUNT_DIR'];
+const GROUP = process.env['NODAL_SECOND_ACCOUNT_GROUP'];
+const RUNS_HERE = process.platform === 'win32' && SHARED !== undefined && GROUP !== undefined;
+
+/** How many times the config is written while the reader tries to open it. */
+const WRITES = 20;
+
+const CONFIG_SPEC: StateFileSpec<{ n: number; s: string }> = {
+  label: 'The test config',
+  parse: (text) => JSON.parse(text) as { n: number; s: string },
+  kind: 'keeps-last-good',
+  carriesSecret: true,
+  recovery: 'Recover it the test way.',
+};
+
+function windowsTool(name: string): string {
+  return join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', name);
+}
+
+function icacls(...args: string[]): void {
+  execFileSync(windowsTool('icacls.exe'), args, { stdio: 'ignore', windowsHide: true });
+}
+
+function sddlOf(path: string): string {
+  return execFileSync(
+    join(windowsTool('WindowsPowerShell'), 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:SDDL_OF).Sddl'],
+    { encoding: 'utf-8', windowsHide: true, env: { ...process.env, SDDL_OF: path } },
+  ).trim();
+}
+
+function signal(name: string, text = ''): void {
+  writeFileSync(join(SHARED!, name), text);
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Wait for the reader's `name`, bounded; its failure stops the wait. */
+async function readerSaid(name: string, seconds: number): Promise<void> {
+  const end = Date.now() + seconds * 1000;
+  while (!existsSync(join(SHARED!, name))) {
+    const failed = join(SHARED!, 'reader-failed');
+    if (existsSync(failed)) throw new Error(`the reader failed: ${readFileSync(failed, 'utf-8')}`);
+    if (Date.now() > end) throw new Error(`the reader did not say "${name}" within ${seconds} s`);
+    await sleep(50);
+  }
+}
+
+describe.runIf(RUNS_HERE)(
+  'a second account, the writer: a folder another account may read keeps every secret file closed to it @cap:installer-et-demarrer/moteur',
+  () => {
+    const userHome = (): string => mkdtempSync(join(tmpdir(), 'nodal-user-'));
+
+    it('a read entry set on the folder: Nodal starts and says it; the secret files of 0.9.11 and every new one get their own list', async () => {
+      try {
+        const home = join(SHARED!, 'home');
+        mkdirSync(home);
+        const config = join(home, 'config.json');
+        const key = join(home, 'secrets.key');
+        writeFileSync(config, JSON.stringify({ n: 0, s: 'OLD-CONFIG' }));
+        writeFileSync(key, 'OLD-KEY');
+        // An entry set on the file itself for the group: what the two calls
+        // leave in place (measured), so /reset must come first.
+        icacls(key, '/grant', `*${GROUP}:R`);
+        // The entry the third-party tool set: read, handed down.
+        icacls(home, '/grant', `*${GROUP}:(OI)(CI)RX`);
+        signal('before');
+        await readerSaid('before-read', 240);
+
+        const opened = openNodalHome({ NODALAI_HOME: home }, userHome());
+        expect(opened.readableBy).toEqual([expect.objectContaining({ folder: home, who: GROUP })]);
+        // The folder keeps the entry, said; the secret files carry their own list.
+        expect(sddlOf(home)).toContain(`;;;${GROUP})`);
+        for (const f of [config, key]) {
+          const sddl = sddlOf(f);
+          expect(sddl, f).toMatch(/D:PAI?\(/);
+          expect(sddl, f).not.toContain(GROUP);
+          expect(sddl, f).not.toMatch(/\(A;[A-Z]*ID/);
+        }
+        // An ordinary file: what the group may read, the premise of the denials.
+        writeFileSync(join(home, 'notes.txt'), 'ORDINARY');
+        signal('ready');
+
+        for (let n = 1; n <= WRITES; n += 1) {
+          replaceStateFile(config, JSON.stringify({ n, s: `SECRET-${n}` }), CONFIG_SPEC);
+        }
+        expect(JSON.parse(readFileSync(config, 'utf-8'))).toEqual({
+          n: WRITES,
+          s: `SECRET-${WRITES}`,
+        });
+        for (const f of [config, lastGoodCopyPath(config)]) {
+          const sddl = sddlOf(f);
+          expect(sddl, f).toMatch(/D:PAI?\(/);
+          expect(sddl, f).not.toContain(GROUP);
+        }
+        signal('done');
+      } catch (err) {
+        signal('writer-failed', err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    }, 600_000);
+
+    it('a modify entry set on the folder: Nodal refuses before writing anything', () => {
+      const home = join(SHARED!, 'home-changeable');
+      mkdirSync(home);
+      const config = join(home, 'config.json');
+      writeFileSync(config, JSON.stringify({ n: 0, s: 'OLD-CONFIG' }));
+      icacls(home, '/grant', `*${GROUP}:(OI)(CI)M`);
+      const before = { home: sddlOf(home), config: sddlOf(config) };
+      let err: unknown = null;
+      try {
+        openNodalHome({ NODALAI_HOME: home }, userHome());
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
+      expect((err as Error).message).toContain(GROUP);
+      expect({ home: sddlOf(home), config: sddlOf(config) }).toEqual(before);
+      expect(readdirSync(home)).toEqual(['config.json']);
+      expect(readFileSync(config, 'utf-8')).toBe(JSON.stringify({ n: 0, s: 'OLD-CONFIG' }));
+    }, 120_000);
+  },
+);

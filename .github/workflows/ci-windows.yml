@@ -235,7 +235,7 @@ jobs:
   # retirer (mesuré, run 50409525320). Mesures du job : voir la PR #1217.
   constrained-language:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -260,23 +260,25 @@ jobs:
         shell: cmd
         run: node scripts/expect-powershell-language-mode.mjs ConstrainedLanguage
 
-      # Every test file that runs the permission reader and writer: the opening
-      # of the Nodal folder, the secret writes, the program each call runs.
-      # Left out by name: the three tests that hold a file open through .NET to
-      # test the retry of a write (state-files.test.ts, the reason in their
-      # title); that retry runs no PowerShell.
+      # Every test file that sets permissions for real: the one list in
+      # scripts/permission-gate.mjs, read by this job and by standard-account
+      # (an architecture test of packages/shared keeps it complete). Left out
+      # by name: the three tests that hold a file open through .NET to test the
+      # retry of a write (state-files.test.ts, the reason in their title); that
+      # retry runs no PowerShell. The step says only whether vitest started:
+      # the next one judges the reports.
       - name: The permission reader and writer, in constrained language mode
-        timeout-minutes: 12
+        timeout-minutes: 15
         shell: cmd
-        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts src/tests/state-files.test.ts src/tests/windows-powershell.test.ts -t "^(?!.*held through \.NET)" --reporter=default --reporter=json --outputFile=constrained-language-report.json
+        run: node scripts/permission-gate.mjs run constrained-language-reports -t "^(?!.*held through \.NET)"
 
       # A title filter that keeps no test leaves vitest green with every test
       # skipped (measured, run 50427616584): the job is red unless each file
-      # above passed at least one test.
+      # passed at least one test, and none failed.
       - name: Each of those files ran its tests
-        timeout-minutes: 1
+        timeout-minutes: 2
         shell: cmd
-        run: node scripts/expect-tests-ran.mjs packages/shared/constrained-language-report.json src/tests/nodal-instances.test.ts src/tests/state-files.test.ts src/tests/windows-powershell.test.ts
+        run: node scripts/permission-gate.mjs check constrained-language-reports
 
       - name: Take PowerShell out of constrained language mode
         if: always()
@@ -289,17 +291,19 @@ jobs:
   # des droits y passaient avec des privilèges qu'un compte ordinaire n'a pas,
   # et l'écriture s'en servait (icacls.exe `/restore` refusé, 1300, sous un
   # compte standard ; mesuré, run 50441519109). Nodal tourne sous des comptes
-  # ordinaires : ce job crée un compte standard, vérifie que son jeton en est
-  # un (aucun privilège qui passe une liste d'accès, intégrité Medium,
-  # Administrateurs non actif : sinon ROUGE, aucun test lancé), y lance les
-  # fichiers de tests qui posent des droits pour de vrai, et juge sur le
-  # rapport JSON : un processus lancé avec -Credential ne rend aucun code de
-  # sortie (même mesure). Les autres fichiers qui lisent les droits ne les
-  # posent jamais sous un compte standard (son dossier temporaire est déjà
-  # privé, même mesure) : ils ne prouveraient rien de plus ici.
+  # ordinaires : ce job crée deux comptes standard et un groupe local qui ne
+  # tient que le second, vérifie que leurs jetons en sont (aucun privilège qui
+  # passe une liste d'accès, intégrité Medium, Administrateurs non actif :
+  # sinon ROUGE, aucun test lancé), lance sous le premier les fichiers de
+  # tests qui posent des droits pour de vrai (la liste unique de
+  # scripts/permission-gate.mjs), puis la preuve à deux comptes : le premier
+  # écrit les fichiers secrets d'un dossier où le groupe a une entrée de
+  # lecture, le second essaie de les lire pendant et après. Verdict sur les
+  # rapports JSON : un processus lancé avec -Credential ne rend aucun code de
+  # sortie (même mesure).
   standard-account:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -316,7 +320,7 @@ jobs:
 
       # Under cmd: a powershell step would take what the script's programs
       # write on stderr for errors.
-      - name: The permission reader and writer, as a standard account
-        timeout-minutes: 20
+      - name: The permission reader and writer, as standard accounts
+        timeout-minutes: 28
         shell: cmd
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-tests-as-standard-account.ps1 -Package packages/shared -Files "src/tests/nodal-instances.test.ts,src/tests/state-files.test.ts,src/tests/windows-powershell.test.ts"
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-tests-as-standard-account.ps1 -Minutes 12
