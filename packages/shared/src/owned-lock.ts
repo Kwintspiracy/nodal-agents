@@ -127,8 +127,14 @@ function validPid(pid: number): boolean {
 
 /**
  * The birth mark of `pid`, blocking until it is read; null when this system
- * cannot give it now (another platform, no permission, a process that ended).
- * Null is never a match nor a mismatch for the caller.
+ * cannot give it now (another platform, no permission, no process with this
+ * number). Null is never a match nor a mismatch for the caller.
+ *
+ * A mark names the process the number names at the moment of the reading.
+ * Once a process has ended, its number may name nothing, or name another
+ * process, which has another mark; how soon the system forgets an ended
+ * process is not promised either. Whether a process runs is asked of
+ * `isPidRunning`, never inferred from a mark.
  */
 export function birthMarkSync(pid: number): string | null {
   if (!validPid(pid)) return null;

@@ -30,6 +30,9 @@ import {
   unregisterTestCluster,
   withPostgresClusterStart,
   type TestClusterEntry,
+  waitForDeath,
+  watchProcess,
+  type ProcessWatch,
 } from '@nodal-agents/test-kit';
 import { runDown } from '../commands/down.ts';
 import { PG_DATA_DIR } from '../lib/config.ts';
@@ -40,7 +43,7 @@ import {
   startEmbeddedPostgres,
 } from '../lib/postgres.ts';
 import { findFreePort } from '../lib/ports.ts';
-import { readPids, recordServiceTree, waitForPidDead } from '../lib/processes.ts';
+import { readPids, recordServiceTree } from '../lib/processes.ts';
 import { processTable } from './process-table-available.ts';
 
 const PASSWORD = 'nodalai-down-fresh-pw';
@@ -82,6 +85,16 @@ if (!setup.ok) {
 }
 
 const spawned: ChildProcess[] = [];
+// What `down` stopped is read on the process the case holds, never on its
+// number (#1284): once it has ended, its number may already name another
+// process, which a reading by number would take for it, still running.
+const held: ProcessWatch[] = [];
+
+async function hold(pid: number): Promise<ProcessWatch> {
+  const watch = await watchProcess(pid);
+  held.push(watch);
+  return watch;
+}
 
 afterAll(async () => {
   for (const child of spawned.splice(0)) {
@@ -90,6 +103,7 @@ afterAll(async () => {
     // when its pid may already belong to a stranger.
     child.kill('SIGKILL');
   }
+  for (const watch of held.splice(0)) watch.release();
   if (clusterStarted && livePostmasterPid(PG_DATA_DIR) !== null) {
     await runDown().catch(() => undefined);
   }
@@ -110,10 +124,13 @@ describe('down after a fresh start stops Postgres, runner and web @cap:installer
       };
       const runner = spawnIdle();
       const web = spawnIdle();
+      const runnerHeld = await hold(runner.pid!);
+      const webHeld = await hold(web.pid!);
       await recordServiceTree({ runner: runner.pid!, web: web.pid! });
 
       const pgPid = livePostmasterPid(PG_DATA_DIR);
       expect(pgPid, 'the cluster is up before down runs').not.toBeNull();
+      const pgHeld = await hold(pgPid!);
       // Postgres is identified by its data dir, confirmed by the table.
       if (process.platform === 'win32') {
         const reading = await postgresProcessesForDataDir();
@@ -128,9 +145,9 @@ describe('down after a fresh start stops Postgres, runner and web @cap:installer
         out.mockRestore();
       }
 
-      expect(await waitForPidDead(runner.pid!, 15_000)).toBe(true);
-      expect(await waitForPidDead(web.pid!, 15_000)).toBe(true);
-      expect(await waitForPidDead(pgPid!, 30_000)).toBe(true);
+      expect((await waitForDeath(runnerHeld, 15_000)).dead).toBe(true);
+      expect((await waitForDeath(webHeld, 15_000)).dead).toBe(true);
+      expect((await waitForDeath(pgHeld, 30_000)).dead).toBe(true);
       expect(livePostmasterPid(PG_DATA_DIR)).toBeNull();
       expect(readPids()).toEqual({});
     },
