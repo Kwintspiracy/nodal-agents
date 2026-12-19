@@ -85,10 +85,10 @@ describe('up in the foreground, stopped @cap:installer-et-demarrer/moteur', () =
     expect(err).toContain('cannot be read: EACCES');
     expect(err).toContain('could not be written: EACCES');
     expect(err).toContain(
-      'What this process started was stopped, but X still lists the processes of this run.',
+      'Nodal asked what this process started to stop, but X still lists the processes of this run.',
     );
-    expect(err).not.toMatch(/every process|Everything was stopped/i);
-    expect(done.at(-1)).not.toMatch(/every process|Everything was stopped/i);
+    expect(err).not.toMatch(/every process|was stopped|were stopped/i);
+    expect(done.at(-1)).not.toMatch(/every process|was stopped|were stopped/i);
     expect(code).toBe(0);
   });
 
@@ -118,13 +118,13 @@ describe('up in the foreground, stopped @cap:installer-et-demarrer/moteur', () =
     expect(done.slice(0, 4)).toEqual(['read', 'held stopped', 'swept 4242', 'database stopped']);
     expect(done.slice(4)).toEqual([
       'logged: the record of the processes was not cleared: The record of the processes at X ' +
-        'could not be written: ENOSPC What this process started was stopped, but X still ' +
+        'could not be written: ENOSPC Nodal asked what this process started to stop, but X still ' +
         'lists the processes of this run. Delete it once none of them is running.',
     ]);
     const err = errors.join('\n');
     expect(err).toContain('could not be written: ENOSPC');
     expect(err).toContain(
-      'The record of the processes was not cleared. What this process started was stopped, but X still lists the processes of this run.',
+      'The record of the processes was not cleared. Nodal asked what this process started to stop, but X still lists the processes of this run.',
     );
     expect(printed.join('\n')).not.toContain('Goodbye');
     expect(code).toBe(0);
@@ -163,7 +163,7 @@ describe('up in the foreground, stopped: the exit code the process ends with @ca
     expect(stderr).toContain('The record of the processes was not cleared.');
     expect(code).toBe(0);
     expect(readFileSync(join(home, 'logs', 'launcher.log'), 'utf-8')).toMatch(
-      / record-not-cleared the record of the processes was not cleared: The record of the processes at X could not be written: EACCES What this process started was stopped, but X still lists the processes of this run\./,
+      / record-not-cleared the record of the processes was not cleared: The record of the processes at X could not be written: EACCES Nodal asked what this process started to stop, but X still lists the processes of this run\./,
     );
   }, 60_000);
 
