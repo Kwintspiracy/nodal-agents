@@ -27,6 +27,7 @@ import {
   runPgCtlStop,
   runsAsRoot,
   startCluster,
+  startStoppedError,
   type ClusterBinaries,
   type LaunchOutcome,
 } from './postgres-launch.ts';
@@ -639,7 +640,13 @@ export function describeStopResult(r: StopResult): string {
 export function withDatabaseState(err: unknown, r: StopResult): Error {
   const error = err instanceof Error ? err : new Error(String(err));
   error.message = `${error.message}\n  ${describeStopResult(r)}`;
+  (error as Error & { databaseState?: StopResult }).databaseState = r;
   return error;
+}
+
+/** The state `withDatabaseState` added to an error, or null when it added none. */
+export function databaseStateOf(err: unknown): StopResult | null {
+  return (err as { databaseState?: StopResult } | null)?.databaseState ?? null;
 }
 
 /** What `stopCluster` asks of the world, injectable so its rule runs without a cluster. */
@@ -648,17 +655,13 @@ export interface StopDeps {
   ownership?: (dataDir: string) => Promise<{ owned: ReadonlySet<number>; claim: ClaimVerdict }>;
   isRunning?: (pid: number) => boolean;
   isRoot?: () => boolean;
-  /** One `pg_ctl stop`, with pg_ctl's own `-t` and Nodal's bound. */
-  runStop?: (dataDir: string, timeoutS: number, boundMs: number) => Promise<LaunchOutcome>;
+  /** One `pg_ctl stop -W`: the request, sent under its own bound. */
+  runStop?: (dataDir: string) => Promise<LaunchOutcome>;
 }
 
-const realStop = async (
-  dataDir: string,
-  timeoutS: number,
-  boundMs: number,
-): Promise<LaunchOutcome> => {
+const realStop = async (dataDir: string): Promise<LaunchOutcome> => {
   const bins: ClusterBinaries = await clusterBinaries();
-  return runPgCtlStop(bins, launchEnv(dataDir), timeoutS, boundMs);
+  return runPgCtlStop(bins, launchEnv(dataDir));
 };
 
 /**
@@ -693,12 +696,12 @@ const describeIdentity = (c: LockfileClaim): string =>
  * the state again, and says what it found. No fallback: there is no second
  * way to stop it here.
  *
- * `budgetMs` is Nodal's clock on the whole call (readings, pg_ctl, the reading
- * after). pg_ctl gets `-t` STRICTLY above what remains when it is launched, so
- * that the two cannot tie: pg_ctl answering non-zero before Nodal's bound is
- * pg_ctl refusing (`refused`, with its code and words); Nodal's bound coming
- * first ends pg_ctl through its handle (the stop request has already gone to
- * the postmaster) and the state is read again.
+ * The request and the wait are two steps. `pg_ctl stop -W` sends the
+ * fast-shutdown request and returns, under its own bound
+ * (`PG_CTL_STOP_REQUEST_BOUND_MS`): a postmaster proven this install's gets
+ * the request whatever is left of `budgetMs`, zero included. `budgetMs` bounds
+ * the wait for its exit, read here, from the call's start: past it the result
+ * is `still-running`, the request already sent.
  */
 export async function stopCluster(
   dataDir: string,
@@ -814,10 +817,9 @@ export async function stopCluster(
     };
   }
 
-  const remaining = Math.max(0, deadline - Date.now());
   let outcome: LaunchOutcome;
   try {
-    outcome = await runStop(dataDir, Math.floor(remaining / 1000) + 1, remaining);
+    outcome = await runStop(dataDir);
   } catch (err) {
     process.stderr.write(`PG_CTL_NOT_FOUND dataDir=${dataDir}\n`);
     return {
@@ -838,12 +840,12 @@ export async function stopCluster(
   }
   // After EVERY return of pg_ctl, the state read again gives the result, never
   // pg_ctl's code or words alone:
-  //   exit 0 or Nodal's bound, then gone            → stopped
+  //   exit 0 or pg_ctl's bound, then gone           → stopped
   //   non-zero before the bound, then gone          → absent: something else
   //     stopped it between the readings and pg_ctl (#1281: "PID file does not
   //     exist", "No server running"); its words are kept in the detail
   //   non-zero before the bound, still there        → refused PG_CTL_REFUSED
-  //   exit 0 or Nodal's bound, still there          → read again until the
+  //   exit 0 or pg_ctl's bound, still there         → read again until the
   //     budget runs out: stopped, or still-running
   //   a reading that fails                          → unknown, stop requested
   const refusedBeforeTheBound = !outcome.boundReached && outcome.exitCode !== 0;
@@ -1163,12 +1165,20 @@ async function createCluster(
   dataDir: string,
   password: string,
   env: NodeJS.ProcessEnv,
+  stopRequest: AbortSignal | null,
 ): Promise<void> {
   const staging = creatingName(dataDir);
-  // Nothing is cleaned up here when initdb fails: a creation that is killed
-  // runs no cleanup either, and the next start removes what either left
-  // (removeUnfinishedCreations). One path for both.
-  await initCluster({ bins, dataDir: staging, user: PG_USER, password, env });
+  // Nothing is cleaned up here when initdb fails or is ended by a stop: a
+  // creation that is killed runs no cleanup either, and the next start
+  // removes what any of them left (removeUnfinishedCreations). One path.
+  await initCluster({
+    bins,
+    dataDir: staging,
+    user: PG_USER,
+    password,
+    env,
+    ...(stopRequest !== null ? { end: stopRequest } : {}),
+  });
   try {
     // A scanner or an indexer holding the new folder for a moment (Windows)
     // is waited out, within a bound; past it, the error is said below.
@@ -1225,6 +1235,32 @@ export function startFailureHint(message: string): string {
 }
 
 /**
+ * What `up` gives a start it asks to stop (`AbortController.abort(reason)`):
+ * when the stop must be over, counted from the signal that asked for it.
+ */
+export interface StopRequest {
+  deadline: number;
+}
+
+/** When a stop asked through `request` must be over; a full budget from now when none was. */
+function stopDeadline(request: AbortSignal | null): number {
+  const reason: unknown = request?.aborted === true ? request.reason : undefined;
+  const deadline = (reason as Partial<StopRequest> | undefined)?.deadline;
+  return typeof deadline === 'number' ? deadline : Date.now() + CLUSTER_STOP_BUDGET_MS;
+}
+
+/** A signal that fires at the stop's deadline, once `request` has fired. */
+function atStopDeadline(request: AbortSignal): AbortSignal {
+  const at = new AbortController();
+  const arm = (): void => {
+    setTimeout(() => at.abort(), Math.max(0, stopDeadline(request) - Date.now())).unref();
+  };
+  if (request.aborted) arm();
+  else request.addEventListener('abort', arm, { once: true });
+  return at.signal;
+}
+
+/**
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
@@ -1242,7 +1278,21 @@ export function startFailureHint(message: string): string {
  * Nothing is refused before the first launch: a start as root reaches initdb,
  * which refuses it (#1277).
  * Any failure after a launch stops the cluster (`stopCluster`) and adds the
- * state it was left in to the original text.
+ * state it was left in to the original text (`withDatabaseState`).
+ *
+ * A stop asked through `stopRequest` (a signal reached `up`) ends the start,
+ * and the start stops what it launched, by that same path, within the
+ * request's deadline (`StopRequest`):
+ *   · initdb is ended at once, through its handle: no server runs in its
+ *     folder, which the next start removes (`removeUnfinishedCreations`);
+ *   · `pg_ctl start` is waited for, up to the deadline: once it has returned,
+ *     the postmaster it launched has claimed its folder and `stopCluster`
+ *     finds it. Ended earlier, pg_ctl could leave a postmaster that had not
+ *     claimed it yet, which no reading would find;
+ *   · a start that has returned from pg_ctl stops its postmaster by its
+ *     identity before handing anything back.
+ * Each ends in an EMBEDDED_POSTGRES_START_STOPPED error, carrying the state
+ * of the database when a launch happened (`databaseStateOf`).
  */
 export async function startEmbeddedPostgres(
   dataDir: string = PG_DATA_DIR,
@@ -1257,7 +1307,12 @@ export async function startEmbeddedPostgres(
   // (review pass 2 of #114). Still overridable, so a test can start a cluster
   // without writing into the user's own `~/.nodalai/logs/`.
   logDirectory: string = postgresLogDirFor(dataDir),
+  stopRequest: AbortSignal | null = null,
 ): Promise<PostgresHandle> {
+  const stopAsked = (): boolean => stopRequest?.aborted === true;
+  // What a stop of this start may take: what remains of the request's
+  // deadline once one was made, the full budget otherwise.
+  const stopBudget = (): number => Math.max(0, stopDeadline(stopRequest) - Date.now());
   const bins = await clusterBinaries();
   const env = launchEnv(dataDir);
   // A cluster already exists when the data directory has its PG_VERSION: this
@@ -1274,7 +1329,7 @@ export async function startEmbeddedPostgres(
       // files but no cluster stops the start, deleting nothing.
       removeUnfinishedCreations(dataDir);
       clearForCreation(dataDir);
-      await createCluster(bins, dataDir, password, env);
+      await createCluster(bins, dataDir, password, env, stopRequest);
     }
     // The cluster keeps its OWN log from here on (issue #111). Written after
     // initdb — the data directory does not exist before it — and before every
@@ -1282,8 +1337,16 @@ export async function startEmbeddedPostgres(
     applyPostgresLoggingConfig(dataDir, logDirectory);
     // A stale postmaster.pid (its pid is dead) stops Postgres from starting.
     clearStalePostmasterPid(dataDir);
+    if (stopAsked()) throw startStoppedError('the database was about to start; it was not started');
     started = true;
-    await startCluster({ bins, dataDir, port, logDirectory, env });
+    await startCluster({
+      bins,
+      dataDir,
+      port,
+      logDirectory,
+      env,
+      ...(stopRequest !== null ? { end: atStopDeadline(stopRequest) } : {}),
+    });
     identity = startedIdentity(dataDir);
   } catch (err) {
     const message = err instanceof Error && err.message ? err.message : String(err);
@@ -1295,8 +1358,7 @@ export async function startEmbeddedPostgres(
     // stopped, and the text says what it was left as. Intention: whatever runs
     // in the folder. The postmaster could not be identified, and this start
     // holds the start lock, so no other start can have put one there.
-    if (started)
-      throw withDatabaseState(failed, await stopCluster(dataDir, CLUSTER_STOP_BUDGET_MS));
+    if (started) throw withDatabaseState(failed, await stopCluster(dataDir, stopBudget()));
     throw failed;
   }
 
@@ -1309,7 +1371,7 @@ export async function startEmbeddedPostgres(
       'replaced';
   } catch (err) {
     // Intention: the cluster this start began.
-    throw withDatabaseState(err, await stopCluster(dataDir, CLUSTER_STOP_BUDGET_MS, {}, identity));
+    throw withDatabaseState(err, await stopCluster(dataDir, stopBudget(), {}, identity));
   }
 
   // Create the database if it doesn't exist.
@@ -1340,6 +1402,13 @@ export async function startEmbeddedPostgres(
     );
   } finally {
     await client.end().catch(() => {});
+  }
+
+  if (stopAsked()) {
+    throw withDatabaseState(
+      startStoppedError('the database was starting; it was started, then stopped'),
+      await stopCluster(dataDir, stopBudget(), {}, identity),
+    );
   }
 
   return {
