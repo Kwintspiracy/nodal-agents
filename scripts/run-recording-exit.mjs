@@ -27,26 +27,30 @@
 // BEFORE the command starts: exit 1, the command never runs, and a file an
 // earlier launch left on that path keeps what it said.
 //
-// An earlier file. Two ways leave the file of an earlier launch in place, a
-// `0` included: a stop received before the launcher's first lines (below),
-// and a file that exists but cannot be written (measured on Windows: a
-// read-only file gives EPERM, a file another program holds open without
-// sharing it for writing gives EBUSY). The launcher cannot warn anyone in
-// either case: the job it exists for cannot read its exit code, and goes on
-// to the check. The caller answers both: it gives the launcher a path nobody
-// has written, or removes the file before the launch and stops if it cannot.
+// An earlier file. Whenever the launcher ends before it has written the file,
+// the file of an earlier launch on the same path is still there, a `0`
+// included. For example: Node could not load this script; a stop received
+// before the launcher's first lines (below); a usage error (no command: exit
+// 2, nothing written); a file that exists but cannot be written (measured on
+// Windows: a read-only file gives EPERM, a file another program holds open
+// without sharing it for writing gives EBUSY). The launcher cannot warn
+// anyone: the job it exists for cannot read its exit code, and goes on to the
+// check. The caller answers every such case the same way: it gives the
+// launcher a path nobody has written, or removes the file before the launch
+// and stops if it cannot.
 //
 // A stop asked of the launcher is its command's to answer. The launcher
 // listens for SIGINT, SIGTERM and SIGHUP from its first lines, before the file
 // is written and the command started. From then on a stop that reaches it as
 // a signal (which ones, by system, below) never ends it before its command:
 // it waits for the command's end, writes how it ended (`signal SIGTERM`, or
-// the code it chose to exit with) and exits with its code. It adds no delay of its own: a command that ignores the stop keeps the
-// launcher waiting as long as it runs, and ending it is up to whoever asked
-// for the stop, by asking again or by SIGKILL (below). A stop received before
-// those first lines ends the launcher by Node's default action, before
-// anything: the command never runs and the file is not touched ("An earlier
-// file", above).
+// the code it chose to exit with) and exits with its code. It adds no delay
+// of its own: a command that ignores the stop keeps the launcher waiting as
+// long as it runs, and ending it is up to whoever asked for the stop, by
+// asking again or by SIGKILL (below). A stop received before those first
+// lines ends the launcher by Node's default action, before anything: the
+// command never runs and the file is not touched ("An earlier file",
+// above).
 //
 // What reaches the launcher, and what it does with it, differs by system:
 //   · POSIX: the three signals, whatever sends them (a terminal, `kill`, a
@@ -72,9 +76,9 @@
 //     whose name is known on Windows (such as 'SIGHUP') does the same." No
 //     handler runs: the launcher is cut like by SIGKILL, below. Measured with
 //     Node 26 and on the Windows runner (Node 24), for the three names it
-//     listens for: each `kill()` returns true and ends it;
-//     the end is reported as SIGINT and SIGTERM by their names, and as SIGKILL
-//     for SIGHUP (scripts/tests/expect-tests-ran.test.mjs).
+//     listens for: each `kill()` returns true and ends it; the end is
+//     reported as SIGINT and SIGTERM by their names, and as SIGKILL for
+//     SIGHUP (scripts/tests/expect-tests-ran.test.mjs).
 // What cannot be handled at all: SIGKILL, which no process can catch. A
 // launcher killed that way leaves `started` in the file, which the reader
 // takes as red; on POSIX its command is not stopped and runs on, orphaned,
