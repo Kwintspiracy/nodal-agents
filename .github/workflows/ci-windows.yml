@@ -1,12 +1,16 @@
 name: CI Windows
 
-# THROWAWAY BRANCH for #1217, never merged: measure 1 of the permission gate,
-# printed, every job green by construction. The gate's two jobs
-# (`constrained-language`, `standard-account`), ten times each, and the Windows
-# unit shard `packages-2` once, at the head of fix/safe-state-files as it stands
-# before #1294 (its control scripts as the branch carries them today). Their
-# steps are COPIED from the jobs of fix/safe-state-files' ci-windows.yml (the
-# setup steps unchanged, green on main: run 50475601752); only these are added:
+# THROWAWAY BRANCH for #1217, never merged: measure 1 bis, printed, every job
+# green by construction. The gate's two jobs (`constrained-language`,
+# `standard-account`), once each, and the six Windows unit shards (every test
+# file that reaches the permission module or the state files lives in one of
+# them: cli, sandbox and shared in packages-2, bench in packages-1, the
+# runner's and the dashboard's in their shards), at the head of
+# fix/safe-state-files as it stands before #1294 (its control scripts as the
+# branch carries them today). Measure 1 (run 50480444349) ran the gate ten
+# times and packages-2. Steps COPIED from the jobs of fix/safe-state-files'
+# ci-windows.yml (the setup steps unchanged, green on main: run 50475601752);
+# only these are added:
 #   - each step that measures carries `continue-on-error` and runs through
 #     scripts/measure/tee-run.mjs, which prints and keeps the output and exits
 #     with the command's own code: the step's outcome is the real one;
@@ -27,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        attempt: [1]
     steps:
       - uses: actions/checkout@v5
 
@@ -100,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        attempt: [1]
     steps:
       - uses: actions/checkout@v5
 
@@ -136,9 +140,25 @@ jobs:
           & exit /b 0
 
   test:
-    name: test (packages-2)
+    name: test (${{ matrix.shard }})
     runs-on: windows-2025-vs2026
     timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: web-1
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/web -- --shard=1/2
+          - shard: web-2
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/web -- --shard=2/2
+          - shard: runner-1
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/runner -- --shard=1/2
+          - shard: runner-2
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/runner -- --shard=2/2
+          - shard: packages-1
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=@nodal-agents/tools --filter=@nodal-agents/bench
+          - shard: packages-2
+            run: pnpm exec turbo run test --continue=dependencies-successful --filter=!@nodal-agents/web --filter=!@nodal-agents/runner --filter=!@nodal-agents/tools --filter=!@nodal-agents/bench
     steps:
       - uses: actions/checkout@v5
 
@@ -152,26 +172,28 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .turbo/cache
-          key: turbo-${{ runner.os }}-test-packages-2-${{ github.sha }}
+          key: turbo-${{ runner.os }}-test-${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
-            turbo-${{ runner.os }}-test-packages-2-
+            turbo-${{ runner.os }}-test-${{ matrix.shard }}-
 
       - name: Install dependencies
         timeout-minutes: 10
         run: pnpm install --frozen-lockfile
 
       - uses: actions/cache@v4
+        if: startsWith(matrix.shard, 'packages')
         with:
           path: .cache/page-renderer
           key: page-renderer-${{ runner.os }}-${{ hashFiles('packages/page-render/src/pin.ts') }}
 
       - name: Install the page renderer
+        if: startsWith(matrix.shard, 'packages')
         timeout-minutes: 3
         env:
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
         run: pnpm --filter nodal-agents exec tsx src/index.ts renderer install
 
-      - name: Unit tests (packages-2)
+      - name: Unit tests (${{ matrix.shard }})
         id: shard
         continue-on-error: true
         timeout-minutes: 30
@@ -179,7 +201,7 @@ jobs:
           NODAL_VITEST_REPORT_DIR: ${{ runner.temp }}/vitest-reports
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
         shell: cmd
-        run: node scripts/measure/tee-run.mjs shard.log pnpm exec turbo run test --continue=dependencies-successful --filter=!@nodal-agents/web --filter=!@nodal-agents/runner --filter=!@nodal-agents/tools --filter=!@nodal-agents/bench
+        run: node scripts/measure/tee-run.mjs shard.log ${{ matrix.run }}
 
       - name: Summary (printed; green whatever it finds)
         if: always()
@@ -187,7 +209,7 @@ jobs:
         shell: cmd
         run: >-
           node scripts/measure/gate-summary.mjs
-          --outcome "packages-2=${{ steps.shard.outcome }}"
+          --outcome "${{ matrix.shard }}=${{ steps.shard.outcome }}"
           --run-reports "${{ runner.temp }}\vitest-reports"
           --log shard.log
           & exit /b 0
