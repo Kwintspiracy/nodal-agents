@@ -329,16 +329,25 @@ describe('a database started by a version before #1263 @cap:installer-et-demarre
       rmSync(PG_DATA_DIR, { recursive: true, force: true });
       const launched = await launch('package');
       skipUnlessStarted(launched, ctx);
-      expect(await selectTwo()).toBe(2);
+      // Whatever fails below, this case leaves no cluster to the next one: its
+      // launcher is killed and its postmaster stopped through the watch
+      // (#1297: a failure here once left both alive, and the next case wrote
+      // over the live cluster's lockfile).
+      try {
+        expect(await selectTwo()).toBe(2);
 
-      // As `up` meets it at its orphan step, or `down` does: from another process.
-      expect(await stopCluster(PG_DATA_DIR, 60_000)).toEqual({
-        state: 'stopped',
-        pid: launched.pid,
-      });
-      expect(await portAnswers()).toBe(false);
-      launched.child.kill('SIGKILL');
-      await launched.exited;
+        // As `up` meets it at its orphan step, or `down` does: from another process.
+        expect(await stopCluster(PG_DATA_DIR, 60_000)).toEqual({
+          state: 'stopped',
+          pid: launched.pid,
+        });
+        expect(await portAnswers()).toBe(false);
+      } finally {
+        if (launched.child.exitCode === null && launched.child.signalCode === null)
+          launched.child.kill('SIGKILL');
+        await launched.exited;
+        await stopLeftover(launched.postmaster);
+      }
 
       const entry = registerTestCluster({ dataDir: PG_DATA_DIR, port, pgCtl });
       try {
@@ -371,6 +380,12 @@ describe('a database started by a version before #1263 @cap:installer-et-demarre
 // asks, on CI another package's vitest worker.
 describe('the cleanup of this file reaches only the postmasters it started (#841)', () => {
   it('a live stranger named by the lockfile survives the cleanup', async () => {
+    // This case writes a lockfile into the folder: a postmaster still running
+    // there (a case before it that failed) is said, never written over.
+    expect(
+      livePostmasterPid(PG_DATA_DIR),
+      `a postmaster still runs in ${PG_DATA_DIR}: this case would write over its lockfile`,
+    ).toBeNull();
     const stranger = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
       stdio: 'ignore',
       windowsHide: true,

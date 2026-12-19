@@ -8,15 +8,19 @@
 //     `STOPPED state=<result>`, then `process.exit(0)`: a foreground `up` on
 //     Ctrl+C;
 //   · `waits`: waits forever, for the test to kill it: a launcher that is killed;
-//   · `package`: the cluster is created and started by the embedded-postgres
-//     package itself, the way every version before #1263 did (a CHILD of this
-//     process), then waits forever.
+//   · `package`: what every version before #1263 did, in its order: the
+//     cluster created and started by the embedded-postgres package itself (a
+//     CHILD of this process), then the database `nodalai` created on it
+//     (`CREATE DATABASE`, main's `startEmbeddedPostgres`: initdb makes only
+//     `postgres` and the templates); then it waits forever. Not imitated: the
+//     role's password check and pgvector, which change nothing of how the
+//     cluster runs or stops.
 // The test runs it as a child process and looks at what is left of the cluster.
 //
 //   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <mode>
 
 import { importEmbeddedPostgres } from '../../lib/embedded-postgres-module.ts';
-import { readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
+import { installDbClient, readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
 
 // The same in the test file: importing this script would run it.
 const FIXTURE_PASSWORD = 'detached-launcher-password-0123456789';
@@ -52,6 +56,13 @@ if (mode === 'package') {
   });
   await pg.initialise();
   await pg.start();
+  const admin = installDbClient(pg, 'postgres');
+  await admin.connect();
+  try {
+    await admin.query('CREATE DATABASE nodalai');
+  } finally {
+    await admin.end();
+  }
   console.log(`READY pid=${readPostmasterPid(dataDir)}`);
   await forever();
 }
