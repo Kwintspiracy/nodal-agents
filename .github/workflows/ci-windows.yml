@@ -291,9 +291,9 @@ jobs:
   # (runs 50450592073 et 50451610979). Un dossier de DONNÉES avec `;` démarre.
   windows-install-folder-refusals:
     runs-on: windows-2025-vs2026
-    # Installation 10 + lecture 1 + les cas 40 + remise en état 1 + 5 de mise en
-    # place = 57.
-    timeout-minutes: 57
+    # Installation 10 + lecture 1 + les cas 40 + contrôle 1 + remise en état 1
+    # + 5 de mise en place = 58.
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@v5
 
