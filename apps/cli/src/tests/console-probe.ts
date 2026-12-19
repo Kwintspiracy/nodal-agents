@@ -10,6 +10,7 @@
 //     a start. The reading says whether the session had a desktop, so a zero on
 //     a machine without one is not taken for proof.
 
+import { descendantsOf } from '@nodal-agents/shared/process-tree';
 import { runWindowsPowerShell } from '../lib/windows-powershell.ts';
 
 export const PROBE = process.env['NODAL_CONSOLE_PROBE'] === '1';
@@ -18,6 +19,8 @@ export const ON_WINDOWS = process.platform === 'win32';
 export interface Proc {
   pid: number;
   ppid: number;
+  /** CreationDate in .NET ticks, as a string: eighteen digits do not fit a JSON number. */
+  startedAt: string;
   name: string;
 }
 interface Win {
@@ -57,7 +60,7 @@ public static class NodalWin {
   }
 }
 '@
-$procs = Get-CimInstance Win32_Process | ForEach-Object { @{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = [string]$_.Name } }
+$procs = Get-CimInstance Win32_Process | ForEach-Object { @{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; startedAt = [string]$_.CreationDate.Ticks; name = [string]$_.Name } }
 $wins = [NodalWin]::Visible() | ForEach-Object { $f = $_ -split "\\t", 4; @{ hwnd = $f[0]; pid = [int]$f[1]; cls = $f[2]; title = $f[3] } }
 @{ procs = @($procs); windows = @($wins); sessionId = (Get-Process -Id $PID).SessionId } | ConvertTo-Json -Depth 4 -Compress
 `;
@@ -75,19 +78,24 @@ export async function read(): Promise<Reading> {
   return JSON.parse(r.stdout) as Reading;
 }
 
-/** `root` and every process under it, by parent pid. */
+/**
+ * The processes under `root`, by the product's one parentage rule
+ * (`@nodal-agents/shared/process-tree`, #844): a parent pid alone adopts the
+ * processes an earlier holder of the number created (on a GitHub runner,
+ * csrss, winlogon, fontdrvhost and dwm under a service pid).
+ */
+export function descendantsIn(procs: Proc[], root: number): Proc[] {
+  return descendantsOf(new Map(procs.map((p) => [p.pid, p])), root);
+}
+
+/** `root` and every process under it. */
 export function treeOf(procs: Proc[], root: number): Set<number> {
-  const tree = new Set<number>([root]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const p of procs) {
-      if (!tree.has(p.pid) && tree.has(p.ppid) && p.pid !== p.ppid) {
-        tree.add(p.pid);
-        grew = true;
-      }
-    }
-  }
-  return tree;
+  return new Set<number>([root, ...descendantsIn(procs, root).map((p) => p.pid)]);
+}
+
+/** The processes `parent` itself created, by the same rule. */
+export function childrenOf(procs: Proc[], parent: number): Proc[] {
+  return descendantsIn(procs, parent).filter((p) => p.ppid === parent);
 }
 
 const CONSOLE_HOSTS = new Set(['conhost.exe', 'openconsole.exe']);
@@ -101,8 +109,9 @@ const CONSOLE_WINDOW_CLASSES = new Set(['ConsoleWindowClass', 'CASCADIA_HOSTING_
 export function consolesUnder(before: Reading, after: Reading, root: number) {
   const tree = treeOf(after.procs, root);
   const byPid = new Map(after.procs.map((p) => [p.pid, p]));
-  const consoles = after.procs
-    .filter((p) => CONSOLE_HOSTS.has(p.name.toLowerCase()) && tree.has(p.ppid))
+  // A console host is a CHILD of the process it serves, so it is in the tree.
+  const consoles = descendantsIn(after.procs, root)
+    .filter((p) => CONSOLE_HOSTS.has(p.name.toLowerCase()))
     .map((p) => `${p.name} (pid ${p.pid}) for ${byPid.get(p.ppid)?.name ?? '?'} (pid ${p.ppid})`);
   const seen = new Set(before.windows.map((w) => w.hwnd));
   const newWindows = after.windows

@@ -40,6 +40,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { launch } from '../lib/postgres-launch.ts';
 import { runDetachedUp } from '../commands/update.ts';
 import {
+  childrenOf,
   consolesUnder,
   ON_WINDOWS,
   PROBE,
@@ -152,14 +153,16 @@ function launcherEnv(d: string, file: string, args: readonly string[]): Record<s
  */
 async function treeEnded(reading: Reading, root: number, ms: number): Promise<void> {
   const tree = treeOf(reading.procs, root);
+  // Watched by identity, number AND creation tick: a number given to another
+  // process since is not one of ours still running.
   const watched = reading.procs
     .filter((p) => tree.has(p.pid))
-    .map((p) => ({ pid: p.pid, name: p.name.toLowerCase() }));
+    .map((p) => ({ pid: p.pid, startedAt: p.startedAt, name: p.name.toLowerCase() }));
   const deadline = Date.now() + ms;
   for (;;) {
     const now = await read();
     const left = watched.filter((w) =>
-      now.procs.some((p) => p.pid === w.pid && p.name.toLowerCase() === w.name),
+      now.procs.some((p) => p.pid === w.pid && p.startedAt === w.startedAt),
     );
     if (left.length === 0) return;
     if (Date.now() > deadline) {
@@ -294,9 +297,9 @@ setTimeout(() => process.exit(0), 3000);
       ).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 2_000));
       const after = await read();
-      // The server is the node process whose parent was that cmd.exe.
-      const servers = after.procs.filter(
-        (p) => p.ppid === cmd && p.name.toLowerCase() === 'node.exe',
+      // The server is the node process that cmd.exe created.
+      const servers = childrenOf(after.procs, cmd).filter(
+        (p) => p.name.toLowerCase() === 'node.exe',
       );
       const seen = servers.map((s) => consolesUnder(before, after, s.pid));
       step(`postgres path: servers ${JSON.stringify(servers)}, ${JSON.stringify(seen)}`);
