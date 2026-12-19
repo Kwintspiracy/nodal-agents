@@ -585,7 +585,7 @@ describe('a file that carries a secret is written only into a private folder @ca
       }
       expect(err.code).toBe('STATE_FILE_WORK_FOLDER_REFUSED');
       expect(err.message).toContain(
-        `Refused to write ${target}: Nodal did not set the permissions of the folder ${join(parent, 'new')}`,
+        `Refused to write ${target}: The folder ${join(parent, 'new')} holds a working folder Nodal cannot use`,
       );
       expect(err.message).toContain('is not empty (it holds planted.txt)');
       expect(err.message).toContain('Nothing secret was written');
