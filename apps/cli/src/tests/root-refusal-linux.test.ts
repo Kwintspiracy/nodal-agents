@@ -19,7 +19,8 @@
 // REAL, as root, in a container (`node:24-bookworm`, uid 0): the real CLI,
 // the real Postgres, an ordinary account created for the second case. It runs
 // only where the job declares it (`NODAL_ROOT_PROBE=1`, the `root-refusal` job
-// of `ci.yml`).
+// of `ci.yml`). Declared where the process is not root, every case is
+// skipped, and the job's `expect-tests-ran --no-skip` names them.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
@@ -111,12 +112,6 @@ async function cli(
   const plain = (s: unknown): string => String(s ?? '').replace(/\x1b\[[0-9;]*m/g, '');
   return { exitCode: r.exitCode, stdout: plain(r.stdout), stderr: plain(r.stderr) };
 }
-
-describe.runIf(PROBE && !AS_ROOT)('root probe declared without root', () => {
-  it('fails: NODAL_ROOT_PROBE runs as root', () => {
-    throw new Error('NODAL_ROOT_PROBE=1, and this process is not root');
-  });
-});
 
 describe.runIf(PROBE && AS_ROOT)(
   'the database and root (#1277) @cap:installer-et-demarrer/moteur',

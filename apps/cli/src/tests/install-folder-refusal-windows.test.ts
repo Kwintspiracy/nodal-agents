@@ -16,7 +16,9 @@
 // that reads the package's `binary.js`).
 //
 // The file runs only where the job declares it (`NODAL_INSTALL_FOLDER_PROBE=1`,
-// the `windows-install-folder-refusals` job of `ci-windows.yml`). Everything it
+// the `windows-install-folder-refusals` job of `ci-windows.yml`; declared off
+// Windows every case is skipped, and the job's `expect-tests-ran --no-skip`
+// names them). Everything it
 // creates is its own (copies of the binaries, data directories, the clusters it
 // starts and stops), except ONE thing: the `!NAME!` case turns on delayed
 // expansion in this account's `cmd` settings (HKCU\Software\Microsoft\Command
@@ -145,12 +147,6 @@ const refusal = (bin: string): string =>
   `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
   "would rewrite that folder's name; Postgres hands it to that shell at every start. " +
   'Install nodal-agents in a folder whose name the shell leaves as it is.';
-
-describe.runIf(PROBE && !ON_WINDOWS)('install folder probe declared off Windows', () => {
-  it('fails: NODAL_INSTALL_FOLDER_PROBE is a Windows measurement', () => {
-    throw new Error('NODAL_INSTALL_FOLDER_PROBE=1 on a system that is not Windows');
-  });
-});
 
 describe.runIf(PROBE && ON_WINDOWS)(
   'a folder the system shell would rewrite is refused before anything is created or started (#1279) @cap:installer-et-demarrer/moteur',
