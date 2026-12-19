@@ -392,7 +392,8 @@ jobs:
 
       # A foreground `up` stopped by SIGINT, SIGTERM or SIGHUP stops the
       # runner, the web and the database it started, and a signal during the
-      # database's start leaves nothing running (#1263, #1297). The file needs
+      # database's start leaves nothing running (#1263, #1297); a detached one
+      # stopped before it hands the terminal back exits 1. The file needs
       # the web built above and a real cluster; without NODAL_FOREGROUND_UP it
       # skips, so the next step makes a skipped case red (--no-skip). Bound:
       # ten times the step's measured length.

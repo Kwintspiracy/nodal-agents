@@ -224,6 +224,8 @@ export interface StartedDatabase {
   running: { runner: SpawnResult | null; web: SpawnResult | null };
   /** `up`'s one teardown, also run by the stop signals listened to since the stage. */
   shutdown: (cause?: string, stopDeadline?: number) => Promise<void>;
+  /** Aborted once `shutdown` has begun: a start whose stop was asked never hands over. */
+  stopping: AbortSignal;
   startLock: StartLock;
 }
 
@@ -969,7 +971,12 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
             detail: 'the start ended before it launched the database',
           },
       });
-      const report = shutdownReport(PG_DATA_DIR, database, stopBudgetMs);
+      const report = shutdownReport(
+        PG_DATA_DIR,
+        database,
+        stopBudgetMs,
+        opts.detach === true ? 'detached' : 'foreground',
+      );
       // The budget is said with the state: a `still-running` here is the bound
       // reached, the one line left of it once the launcher is gone.
       logLauncherEvent('shutdown-database', `${report.log} start=${start}`);
@@ -978,13 +985,16 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
       for (const line of report.stderr) writeTolerant(process.stderr, `${line}\n`);
       clearPids();
       for (const line of report.stdout) console.log(chalk[line.tone](`  ${line.text}`));
-      // Exit 0 whatever the database was left as, on purpose: this stop was
-      // asked for (a signal, a service that ended), and a supervisor restarts
-      // `up` on a non-zero exit (`autostart.ts`: launchd `KeepAlive` with
-      // `SuccessfulExit` false, systemd `Restart=on-failure`). What was left is
-      // said by the report above, with `nodal-agents down`, which stops it.
-      // Once the lines above have reached stdout and stderr.
-      await exitAfterWrites(0);
+      // The exit code is the report's (`shutdownReport`): `up` exits 0 when it
+      // did what it was asked. In the foreground this stop was asked for (a
+      // signal, a service that ended): 0 whatever the database was left as,
+      // and a supervisor restarts `up` on a non-zero exit (`autostart.ts`:
+      // launchd `KeepAlive` with `SuccessfulExit` false, systemd
+      // `Restart=on-failure`). Detached, a stop comes before the hand-over:
+      // the start did not happen, 1. What was left is said by the report
+      // above, with `nodal-agents down`, which stops it. Once the lines above
+      // have reached stdout and stderr.
+      await exitAfterWrites(report.exitCode);
     })());
 
   for (const signal of stopSignalsOf(process.platform)) {
@@ -1127,12 +1137,42 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
       return stopDatabaseAndThrow(err);
     }
   }
-  return { config, databaseUrl, pg, probes, webUrl, runnerUrl, running, shutdown, startLock };
+  return {
+    config,
+    databaseUrl,
+    pg,
+    probes,
+    webUrl,
+    runnerUrl,
+    running,
+    shutdown,
+    stopping: stopRequest.signal,
+    startLock,
+  };
 }
 
-async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase): Promise<void> {
-  const { config, databaseUrl, pg, probes, webUrl, runnerUrl, running, shutdown, startLock } =
-    started;
+/**
+ * `up`'s services, once its database stage is over (`withStartedDatabase`):
+ * the runner and the web, their health, then the hand-over (detached) or the
+ * watch until a service ends (foreground). Exported for the tests, which pass
+ * a stage of their own.
+ */
+export async function startHoldingTheLock(
+  opts: RunUpOptions,
+  started: StartedDatabase,
+): Promise<void> {
+  const {
+    config,
+    databaseUrl,
+    pg,
+    probes,
+    webUrl,
+    runnerUrl,
+    running,
+    shutdown,
+    stopping,
+    startLock,
+  } = started;
 
   /**
    * A start that fails once a service is spawned. What was spawned is
@@ -1446,11 +1486,14 @@ async function startHoldingTheLock(opts: RunUpOptions, started: StartedDatabase)
   // so a detached start that comes back to the prompt is a start that WORKED —
   // the failure path further up already tore the children down and threw.
   //
-  // And we return BEFORE registering the shutdown handlers below: those exist
-  // to kill the services when the foreground CLI dies, which is precisely what
-  // must not happen here.
+  // The stop signals are listened to since the database stage, so a signal up
+  // to here runs `shutdown`, which stops everything and exits 1 (a start that
+  // did not happen, `shutdownReport`). A start whose stop has begun never hands
+  // over: `shutdown` is awaited, and it ends the process with its own code.
+  // Read once the page renderer's wait is over, the last wait before the exit.
   if (opts.detach) {
     await rendererStart;
+    if (stopping.aborted) return shutdown();
     logLauncherEvent('detached', `web=${webUrl} runner=${runnerUrl}`);
     console.log(chalk.gray('  Detached — the terminal is yours again.'));
     console.log(chalk.gray('  nodal-agents logs runner   follow a service'));

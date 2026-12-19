@@ -62,7 +62,7 @@ describe('databaseAtShutdown @cap:installer-et-demarrer/moteur', () => {
     expect(r.start).toBe('late');
     expect(c.order).toEqual(['services', 'folder']);
     expect(c.folderStops).toEqual([0]);
-    const report = shutdownReport('/data', r.database, r.budgetMs);
+    const report = shutdownReport('/data', r.database, r.budgetMs, 'foreground');
     expect(report.stdout.at(-1)!.text).toBe(DATABASE_LEFT_LINE);
     expect(report.stderr[0]).toContain('DATABASE_LEFT_RUNNING dataDir=/data pid=77');
   });
