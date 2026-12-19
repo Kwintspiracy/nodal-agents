@@ -1,0 +1,12 @@
+diff --git a/packages/shared/src/private-folder.ts b/packages/shared/src/private-folder.ts
+index 01f9c6853..be9f95eb5 100644
+--- a/packages/shared/src/private-folder.ts
++++ b/packages/shared/src/private-folder.ts
+@@ -864,6 +864,7 @@ function secretFileNeed(target: string, sddl: string, sid: string): Need {
+   return {
+     change: access,
+     icacls: [
++      ...(setForOthers.length > 0 ? [[target, '/reset']] : []),
+       ...ownListCalls(target, sid),
+       ...setForOthers.map((who) => [target, '/remove:g', `*${sidOfPrincipal(who)}`]),
+     ],

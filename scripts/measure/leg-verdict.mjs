@@ -109,6 +109,21 @@ function expectations() {
           failed('std').filter((l) => l.includes('a read entry set on the folder')),
         ],
       ];
+    case 'reset-first':
+      return [
+        ['the judged step is red', outcome === 'failure' ? [`outcome=${outcome}`] : []],
+        ['the mutation compiled', compiled('std'), true],
+        [
+          "the reader's call-by-call case failed",
+          failed('std').filter((l) => l.includes('repaired call by call')),
+        ],
+        [
+          'for the reason: the second account read the key during the repair',
+          holding('std', 'the key, before the repair and after each of its calls').filter((l) =>
+            l.includes('read CUT-KEY'),
+          ),
+        ],
+      ];
     default:
       console.log(`LEG: unknown leg ${leg}`);
       process.exit(2);
@@ -117,6 +132,20 @@ function expectations() {
 
 let ok = true;
 console.log(`---- LEG ${leg}`);
+// The two-account proof's reader, everything it wrote, as the script printed it
+// (between its two markers), colours taken out: what it failed on is read
+// there, not in the job's colour.
+if (logs.std) {
+  const all = lines('std');
+  const from = all.findIndex((l) => l.includes('---- second-account-reader, what it wrote'));
+  const to = all.findIndex(
+    (l, i) => i > from && /^---- second-account-reader (ended|did not)/.test(l),
+  );
+  console.log(
+    `---- the second account's reader, in full (${from < 0 ? 'NOT FOUND' : 'from its marker'})`,
+  );
+  if (from >= 0) for (const l of all.slice(from, to < 0 ? undefined : to + 1)) console.log(l);
+}
 for (const [name, file] of Object.entries(logs)) {
   if (file === null) console.log(`LEG ${leg}: log ${name} is MISSING`);
 }

@@ -1,25 +1,25 @@
 name: CI Windows
 
-# THROWAWAY BRANCH for #1217, never merged: measure 2 and its five mutation
-# legs, printed, every job green by construction. The tree: fix/safe-state-files
-# at fdf9ba912 (main with #1294 merged, and the wiring of --exit-code-file and
-# of the cleared output paths in scripts/permission-gate.mjs and
-# scripts/run-tests-as-standard-account.ps1); outside scripts/measure and this
-# file, the two trees are the same. Jobs COPIED from measure 1 bis
-# (run 50482251858, every job green): the gate's two jobs and the unit shard
-# that holds packages/shared (its architecture test imports
-# scripts/permission-gate.mjs). Only these are added:
-#   - a matrix `leg`: `measure` runs the tree as it is; each other leg first
-#     applies scripts/measure/mutations/<leg>.patch with `git apply` and prints
-#     `git diff --stat`, so the mutation is shown in place;
-#   - each step that measures carries `continue-on-error` and runs through
-#     scripts/measure/tee-run.mjs, which prints and keeps the output and exits
-#     with the command's own code: the step's outcome is the real one;
-#   - scripts/measure/leg-verdict.mjs, the inverted step: it exits 0 only
-#     when the job went red for the leg's expected reason (or, for `measure`,
-#     stayed green with no failed case), printing the lines it found;
-#   - a last step, always run, prints every step's outcome and what the reports
-#     hold (scripts/measure/gate-summary.mjs), and exits 0.
+# THROWAWAY BRANCH for #1217, never merged: measure 4, the proof by mutation of
+# pass 6's first finding, every job green by construction. The tree:
+# fix/safe-state-files at 3491cd494; outside scripts/measure and this file, the
+# two trees are the same. One job, COPIED from measure 3 (run 50492665897,
+# green): standard-account, the permission gate and the proof with two
+# accounts, as ordinary accounts. Its matrix `leg`:
+#   - `measure`: the tree as it is; the verdict expects the script green and no
+#     failed case;
+#   - `reset-first`: scripts/measure/mutations/reset-first.patch, applied with
+#     `git apply` and shown by `git diff --stat`, puts `icacls /reset` back in
+#     front of a secret file's repair, as before pass 6; the verdict expects the
+#     reader's call-by-call case red because the second account READ the key
+#     during the repair.
+# Each step that measures carries `continue-on-error` and runs through
+# scripts/measure/tee-run.mjs (its output printed and kept, its own exit code);
+# the bash step starts with `set +e +o pipefail` and ends with `exit 0`;
+# scripts/measure/leg-verdict.mjs takes colour codes out before any filter and
+# prints the reader's output in full; a last step, always run, prints every
+# outcome and exits 0. The script now removes its working folder at its end:
+# the summary finds no reports there, and says so; the counts are in std.log.
 
 on:
   workflow_dispatch:
@@ -28,99 +28,6 @@ permissions:
   contents: read
 
 jobs:
-  constrained-language:
-    name: constrained-language (${{ matrix.leg }})
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [measure, red-first, outside-test, read-as-change]
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        timeout-minutes: 10
-        run: pnpm install --frozen-lockfile
-
-      - name: Put the mutation in place (${{ matrix.leg }})
-        id: mutate
-        if: matrix.leg != 'measure'
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          git apply "scripts/measure/mutations/${{ matrix.leg }}.patch"
-          git diff --stat
-
-      - name: Put PowerShell in constrained language mode, for the machine
-        id: lockdown
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: cmd
-        run: reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /t REG_SZ /d 4 /f
-
-      - name: Check that a new Windows PowerShell starts in constrained language mode
-        id: mode
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: cmd
-        run: node scripts/measure/tee-run.mjs mode.log node scripts/expect-powershell-language-mode.mjs ConstrainedLanguage
-
-      - name: The permission reader and writer, in constrained language mode
-        id: gate_run
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: cmd
-        run: node scripts/measure/tee-run.mjs gate-run.log node scripts/permission-gate.mjs run constrained-language-reports -t "^(?!.*held through \.NET)"
-
-      - name: Each of those files ran its tests, and each run exited 0
-        id: gate_check
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: cmd
-        run: node scripts/measure/tee-run.mjs gate-check.log node scripts/permission-gate.mjs check constrained-language-reports
-
-      - name: Take PowerShell out of constrained language mode
-        id: unlock
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: cmd
-        run: reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v __PSLockdownPolicy /f
-
-      - name: The leg's verdict (inverted for a mutation)
-        id: leg
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: cmd
-        run: node scripts/measure/leg-verdict.mjs ${{ matrix.leg }} ${{ steps.gate_check.outcome }} --log run=gate-run.log --log check=gate-check.log
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        shell: cmd
-        run: >-
-          node scripts/measure/gate-summary.mjs
-          --outcome "mutation=${{ steps.mutate.outcome }}"
-          --outcome "lockdown=${{ steps.lockdown.outcome }}"
-          --outcome "mode=${{ steps.mode.outcome }}"
-          --outcome "gate run=${{ steps.gate_run.outcome }}"
-          --outcome "gate check=${{ steps.gate_check.outcome }}"
-          --outcome "unlock=${{ steps.unlock.outcome }}"
-          --outcome "leg ${{ matrix.leg }}=${{ steps.leg.outcome }}"
-          --vitest-json constrained-language-reports
-          --log mode.log --log gate-run.log --log gate-check.log
-          & exit /b 0
-
   standard-account:
     name: standard-account (${{ matrix.leg }})
     runs-on: windows-2025-vs2026
@@ -128,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [measure, new-not-protected, existing-not-relisted]
+        leg: [measure, reset-first]
     steps:
       - uses: actions/checkout@v5
 
@@ -150,8 +57,11 @@ jobs:
         timeout-minutes: 1
         shell: bash
         run: |
+          set +e +o pipefail
           git apply "scripts/measure/mutations/${{ matrix.leg }}.patch"
+          echo "git apply exited $?"
           git diff --stat
+          exit 0
 
       - name: The permission reader and writer, as standard accounts
         id: std
@@ -181,78 +91,4 @@ jobs:
           --vitest-json "${{ runner.temp }}\standard-account\second-account-writer.json"
           --vitest-json "${{ runner.temp }}\standard-account\second-account-reader.json"
           --log std.log
-          & exit /b 0
-
-  test:
-    name: test (${{ matrix.shard }})
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: packages-2
-            run: pnpm exec turbo run test --continue=dependencies-successful --filter=!@nodal-agents/web --filter=!@nodal-agents/runner --filter=!@nodal-agents/tools --filter=!@nodal-agents/bench
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - uses: actions/cache@v4
-        with:
-          path: .turbo/cache
-          key: turbo-${{ runner.os }}-test-${{ matrix.shard }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-test-${{ matrix.shard }}-
-
-      - name: Install dependencies
-        timeout-minutes: 10
-        run: pnpm install --frozen-lockfile
-
-      - uses: actions/cache@v4
-        if: startsWith(matrix.shard, 'packages')
-        with:
-          path: .cache/page-renderer
-          key: page-renderer-${{ runner.os }}-${{ hashFiles('packages/page-render/src/pin.ts') }}
-
-      - name: Install the page renderer
-        if: startsWith(matrix.shard, 'packages')
-        timeout-minutes: 3
-        env:
-          NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
-        run: pnpm --filter nodal-agents exec tsx src/index.ts renderer install
-
-      - name: Unit tests (${{ matrix.shard }})
-        id: shard
-        continue-on-error: true
-        timeout-minutes: 30
-        env:
-          NODAL_VITEST_REPORT_DIR: ${{ runner.temp }}/vitest-reports
-          NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
-        shell: cmd
-        run: node scripts/measure/tee-run.mjs shard.log ${{ matrix.run }}
-
-      - name: The verdict
-        id: leg
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: cmd
-        run: node scripts/measure/leg-verdict.mjs measure ${{ steps.shard.outcome }} --log shard=shard.log
-
-      - name: Summary (printed; green whatever it finds)
-        if: always()
-        timeout-minutes: 2
-        shell: cmd
-        run: >-
-          node scripts/measure/gate-summary.mjs
-          --outcome "${{ matrix.shard }}=${{ steps.shard.outcome }}"
-          --outcome "verdict=${{ steps.leg.outcome }}"
-          --run-reports "${{ runner.temp }}\vitest-reports"
-          --log shard.log
           & exit /b 0
