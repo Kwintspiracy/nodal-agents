@@ -302,7 +302,10 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
         sdk.cleanup();
       }
     },
-    30_000,
+    // Au pire : l'attente (12 s) + close() (10 s) + la mort du courtier (10 s)
+    // + stop() (5 s par veille, deux au plus) = 42 s. La borne du cas passe
+    // au-dessus, pour que ce soit chaque borne intérieure qui dise son rouge.
+    50_000,
   );
 
   it.each([
@@ -470,7 +473,11 @@ describe('MxcBroker — an opening can be cancelled, and the broker closed for g
       rmSync(dir, { recursive: true, force: true });
       sdk.cleanup();
     }
-  }, 30_000);
+    // Au pire : l'attente (14 s) + la sortie (10 s) + la mort des deux
+    // conteneurs (10 s chacun) + stop() (5 s par veille, trois) = 59 s. La borne
+    // du cas passe au-dessus, pour que ce soit chaque borne intérieure qui dise
+    // son rouge.
+  }, 70_000);
 
   it('a closed broker: what waited is rejected, the broker has ended, and no broker is started again', async () => {
     const sdk = fakeMxcSdk('silent');

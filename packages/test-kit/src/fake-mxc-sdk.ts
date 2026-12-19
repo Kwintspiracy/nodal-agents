@@ -50,7 +50,8 @@ export interface FakeMxcSdk {
    * Ce que le faux tient : une veille (`watchProcess`) sur chaque courtier qui
    * l'a chargé et chaque hôte qu'il a lancé, ouverte dès que leur pid est écrit.
    * Une ligne qui n'est pas un pid n'est pas tenue ; les autres le sont, celles
-   * d'après comprises, et `cleanup()` lève l'erreur.
+   * d'après comprises. Un fichier qui ne se lit pas n'est pas tenu ; l'autre
+   * l'est. `cleanup()` lève la première de ces erreurs.
    */
   held: () => Promise<{ brokers: ProcessWatch[]; hosts: ProcessWatch[] }>;
   /**
@@ -178,10 +179,20 @@ export async function spawn(request) {
   // Le scan ne lève jamais : il tourne dans un minuteur, où une erreur sortirait
   // du worker de test sans nommer le test en cours. Il tient CHAQUE ligne
   // complète qui est un pid : une ligne fausse ne coûte qu'elle-même, et les
-  // processus dont le pid la suit sont tenus, donc arrêtés par `stop()`. La
+  // processus dont le pid la suit sont tenus, donc arrêtés par `stop()`. De
+  // même, un fichier qui ne se lit pas ne coûte que lui : l'autre est lu. La
   // première erreur (une ligne qui n'est pas un pid, un fichier qui ne se lit
   // pas) est GARDÉE, et `cleanup()` (que chaque test appelle dans son
   // `finally`) la lève, après avoir fait son travail. Une seule voie.
+  // Choix : une erreur gardée le reste, même si une lecture suivante réussit.
+  // Un fichier de pids qui a été faux une fois dit un défaut de l'écrivain, pas
+  // un instant de l'écriture (`readLines` ne rend que des lignes complètes).
+  //
+  // Une erreur que ce scan ne garde PAS : `watchProcess(pid)` peut rejeter
+  // (une prise refusée sous Windows). Sa promesse est rangée telle quelle : si
+  // elle rejette avant qu'un `held()` ou un `stop()` l'attende, elle sort du
+  // worker comme un rejet non rattrapé, sans nommer le test ; après, ils la
+  // relèvent. Inchangé depuis main (#1278, limite écrite).
   let scanFailure: Error | undefined;
   const scan = (): void => {
     for (const [file, into] of [
@@ -192,7 +203,7 @@ export async function spawn(request) {
       try {
         lines = readLines(file).lines;
       } catch (err) {
-        scanFailure ??= err as Error;
+        scanFailure ??= new Error(`${file}: ${(err as Error).message}`);
         continue;
       }
       lines.forEach((line, i) => {
@@ -259,7 +270,7 @@ export async function spawn(request) {
       }
       if (scanFailure) {
         throw new Error(
-          `fake MXC SDK: a pid file it watches holds a wrong line, not watched: ${scanFailure.message}`,
+          `fake MXC SDK: the scan of its pid files met an error, and does not watch what it names: ${scanFailure.message}`,
         );
       }
     },
