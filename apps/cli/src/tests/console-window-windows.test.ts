@@ -161,9 +161,20 @@ function launcherEnv(d: string, file: string, args: readonly string[]): Record<s
   };
 }
 
-/** The pid the stand-in service wrote in its log about itself, if it has. */
+/**
+ * The pid the stand-in service wrote in its log about itself, if it has. A log
+ * that does not exist means no service declared itself, not an error: this is
+ * read in a `finally`, where a throw would replace the case's own failure.
+ */
 function declaredService(d: string): number | undefined {
-  const m = /SERVICE PID (\d+)/.exec(readFileSync(join(d, 'service.log'), 'utf8'));
+  let log: string;
+  try {
+    log = readFileSync(join(d, 'service.log'), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+  const m = /SERVICE PID (\d+)/.exec(log);
   return m === null ? undefined : Number(m[1]);
 }
 
