@@ -351,14 +351,18 @@ export async function foreignListenersOf(reading: InstallPortReading): Promise<F
 /**
  * Find a port `service` can start on, from `preferred` upwards: bindable in the
  * sense of `readInstallPort`. Tries preferred, preferred+1, … up to maxAttempts.
+ * A port in `reserved` is never answered, free or not: it belongs to another
+ * service of the same configuration, which may simply not be started yet.
  */
 export async function findFreePort(
   service: InstallService,
   preferred: number,
   maxAttempts = 20,
+  reserved: ReadonlySet<number> = new Set(),
 ): Promise<number> {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const port = preferred + attempt;
+    if (reserved.has(port)) continue;
     if (await isPortBindable(service, port)) return port;
   }
   throw new Error(
@@ -380,6 +384,10 @@ export async function findFreePort(
  *     port a ghost of our own orphans still holds. Read here, after the
  *     orphans are stopped and before the database starts, so nothing of ours
  *     listens there yet.
+ * ONE decision over the three ports (B38-03, B39-01): a port another service
+ * of this configuration is configured on, or was just moved to, is never handed
+ * to a second one. Probing one port at a time used to give the web the
+ * runner's port, because the runner was not listening yet, and `up` saved it.
  * Nothing is written: the caller says and refuses (`answerStrangers`), or
  * applies the moves and saves them.
  */
@@ -394,6 +402,7 @@ export async function planInstallPorts(
   const foreign: ForeignListener[] = [];
   const moves: Array<PortRotation & { name: InstallService }> = [];
   const seen: SeenStranger[] = [];
+  const reserved = new Set<number>(Object.values(ports));
   for (const name of Object.keys(INSTALL_PORT_ADDRESSES) as InstallService[]) {
     const configured = ports[name];
     const reading = await readInstallPort(name, configured);
@@ -409,7 +418,8 @@ export async function planInstallPorts(
         // after a hard Ctrl+C with an unreadable process table, the answer is
         // a pid we declined to kill and would otherwise never have mentioned
         // again.
-        port = await findFreePort(name, configured + 1);
+        port = await findFreePort(name, configured + 1, 20, reserved);
+        reserved.add(port);
         moves.push({
           name,
           from: configured,

@@ -225,7 +225,7 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // used to share a value, so a leak of workerSecret (the runner's auth
     // frontier) would also let an attacker forge a signed better-auth session
     // cookie. `up` adds authSecret to a config that lacks it, under its start
-    // lock, before it builds this env (mintMissingSecrets, lib/config.ts), so
+    // lock, before it builds this env (completeConfig, lib/config.ts), so
     // it is set on every boot through `up`; the random fallback below only
     // guards a caller that builds this env without going through `up`
     // (ephemeral — would invalidate sessions on every restart, which is a
@@ -241,7 +241,7 @@ export function buildEnvForWeb(config: Config, databaseUrl: string): ChildEnv {
     // boot, invalidating action references in already-loaded pages
     // ("Server action was not found on the server" on next click).
     // `up` adds it to a config that lacks it before building this env
-    // (mintMissingSecrets, lib/config.ts).
+    // (completeConfig, lib/config.ts).
     NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: config.serverActionsKey ?? '',
     // The Next.js standalone server reads HOSTNAME for its listener bind
     // (defaults to '0.0.0.0' when unset). Some host environments set

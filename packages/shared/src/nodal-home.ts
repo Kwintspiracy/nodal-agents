@@ -31,13 +31,6 @@ import { posix, win32 } from 'node:path';
 /** La variable qui déplace le dossier de Nodal. */
 export const NODALAI_HOME_ENV = 'NODALAI_HOME';
 
-/**
- * La clé maîtresse des identifiants stockés, sous le dossier de Nodal. Un seul
- * nom : `@nodal-agents/secrets` l'écrit, le bac à sable vérifie qu'une commande
- * confinée ne la lit pas.
- */
-export const MASTER_KEY_FILE = 'secrets.key';
-
 /** Le nom du dossier par défaut, sous le dossier personnel de l'utilisateur. */
 const DEFAULT_DIR_NAME = '.nodalai';
 
@@ -151,11 +144,14 @@ export function assertNodalHomeSettings(env: Env = process.env): void {
 
 /**
  * Crée le dossier de Nodal s'il manque, et refuse en le disant quand c'est
- * impossible (droits, lecteur absent, un FICHIER à ce chemin).
+ * impossible (droits, lecteur absent, un FICHIER à ce chemin). Le rendre privé
+ * est le travail de `openNodalHome` (nodal-instances.ts) : ce module-ci
+ * n'importe que des modules `node:`, les scripts du dépôt le chargent tel quel
+ * (scripts/lib/nodal-home.mjs).
  */
 export function ensureNodalHome(dir: string = nodalHome()): string {
   try {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (!statSync(dir).isDirectory()) throw new Error('a file is in the way');
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);

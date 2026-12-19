@@ -24,13 +24,10 @@
 
 import { eq, isNotNull, agents, channelBindings, webhookTriggers } from '@nodal-agents/db';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
-import { encrypt, isEncrypted, loadOrCreateMasterKey } from '@nodal-agents/secrets';
+import { encrypt, isEncrypted } from '@nodal-agents/secrets';
 
 export async function migratePlaintextSecretsToEncrypted(db: AnyDrizzleDb): Promise<void> {
-  // Eagerly load (or create) the master key so any failure surfaces here,
-  // before we touch the DB — mirrors migrate-llm-keys.ts.
-  loadOrCreateMasterKey();
-
+  // Runs after the key check (secrets-at-boot.ts), like migrate-llm-keys.ts.
   let bindings = 0;
   const bindingRows = await db
     .select({ id: channelBindings.id, credentials: channelBindings.credentials })

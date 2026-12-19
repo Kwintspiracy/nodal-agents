@@ -1,18 +1,20 @@
 // queries/master-key-guard.ts — I-6: refuse to silently mint a new master key
 // when encrypted data already depends on the missing one.
 //
-// loadOrCreateMasterKey() (@nodal-agents/secrets) is pure — no DB access — so
-// it can't tell "first boot, safe to generate" apart from "secrets.key was
-// lost or restored from an incomplete backup, but the DB still has
-// credentials / LLM keys encrypted with the ORIGINAL key". Silently
-// generating a fresh key in the second case doesn't fail — it just makes
-// every existing encrypted row permanently undecryptable (authTag mismatch on
-// first use), with no signal pointing back at "you lost secrets.key" until
-// something breaks downstream.
+// @nodal-agents/secrets has no DB access, so it cannot tell "first boot, safe
+// to generate" apart from "secrets.key was lost or restored from an incomplete
+// backup, but the DB still has credentials / LLM keys encrypted with the
+// ORIGINAL key". A fresh key in the second case makes every existing encrypted
+// row unreadable for good. So a key is created HERE and nowhere else: `encrypt`
+// and `decrypt` never create one (MASTER_KEY_ABSENT), and `encrypt` uses only
+// a key this file accepted in the same process (MASTER_KEY_NOT_CHECKED).
 //
-// Called once at CLI boot (`up`), before the runner/web processes are
-// spawned — the earliest point where both the config dir (secrets.key) and
-// the database are available together.
+// Called where the key starts being used: by the runner at boot, before its
+// migrations encrypt anything (apps/runner/src/bootstrap/secrets-at-boot.ts),
+// by the dashboard when it starts (apps/web/src/instrumentation-node.ts), by
+// `up` before it spawns either of them, to say the error early, and by the
+// bench before it writes into its campaign instance. One function, four
+// places.
 
 import { credentials } from '../schema/credentials.ts';
 import { entityLlmKeys } from '../schema/llm_keys.ts';
@@ -21,91 +23,206 @@ import { mcpServers } from '../schema/mcp.ts';
 import { channelBindings } from '../schema/channel-bindings.ts';
 import { agents } from '../schema/agents.ts';
 import { webhookTriggers } from '../schema/webhooks.ts';
-import { isEncrypted, masterKeyFileMissing } from '@nodal-agents/secrets';
+import {
+  acceptMasterKeyForEncryption,
+  createMasterKeyFile,
+  decryptsWith,
+  isEncrypted,
+  masterKeyPath,
+  readMasterKeyFile,
+} from '@nodal-agents/secrets';
 import type { AnyDrizzleDb } from '../client.ts';
 
 export interface AssertMasterKeyRestorableOptions {
-  /** Override the master key path — test-only. Defaults to ~/.nodalai/secrets.key. */
+  /** Override the master key path — test-only. Defaults to the home's secrets.key. */
   keyPath?: string;
 }
 
+/** One stored secret, and what it is, for the message that names it. */
+interface EncryptedValue {
+  readonly what: string;
+  readonly blob: string;
+}
+
 /**
- * Throws if the master key file is missing AND the database already has
- * encrypted data that depends on it. No-op (including on a fresh install
- * with zero rows) when the key file is present, or when it's absent but the
- * DB has nothing encrypted yet.
+ * Every value in the database that is encrypted with the master key. The
+ * guard below needs to know whether ANY exists (a missing key would orphan
+ * it) and whether the key file opens them: they are what decides whether a
+ * key belongs to this database.
+ */
+async function encryptedValues(db: AnyDrizzleDb): Promise<EncryptedValue[]> {
+  const out: EncryptedValue[] = [];
+  const push = (what: string, blob: string | null | undefined): void => {
+    if (blob && isEncrypted(blob)) out.push({ what, blob });
+  };
+
+  // credentials.payload is ALWAYS an encrypted blob once a row exists (see
+  // schema/credentials.ts) — any row at all means a missing key would orphan it.
+  for (const r of await db.select({ payload: credentials.payload }).from(credentials)) {
+    push('a stored OAuth credential', r.payload);
+  }
+
+  // entity_llm_keys.apiKey is '' until a key is set, then either plaintext
+  // (pre-Brique-26 legacy rows, never touched by secrets.key) or encrypted.
+  // Only the encrypted ones depend on the key.
+  for (const r of await db.select({ apiKey: entityLlmKeys.apiKey }).from(entityLlmKeys)) {
+    push('a stored LLM API key', r.apiKey);
+  }
+
+  // SEC-4 (audit sécu 2026-07-07): the OTHER AES-GCM-encrypted surfaces, or an
+  // install whose ONLY secrets are a connector or MCP server (no OAuth
+  // credential / LLM key) would still get a silent re-mint. connectors.api_key
+  // and mcp_servers.api_key are enc:-prefixed blobs; mcp_servers.env_vars is a
+  // JSON map whose VALUES are individually encrypted (create-mcp.ts).
+  for (const r of await db.select({ apiKey: connectors.apiKey }).from(connectors)) {
+    push('a stored connector API key', r.apiKey);
+  }
+  const mcpRows = await db
+    .select({ apiKey: mcpServers.apiKey, envVars: mcpServers.envVars })
+    .from(mcpServers);
+  for (const r of mcpRows) {
+    push('a stored MCP server secret', r.apiKey);
+    for (const v of Object.values((r.envVars ?? {}) as Record<string, unknown>)) {
+      if (typeof v === 'string') push('a stored MCP server secret', v);
+    }
+  }
+
+  // Channel credentials + the transitional Telegram column, encrypted at rest
+  // since 2026-08-28. A Telegram-only setup has no OAuth credential and may run
+  // on an env-provided LLM key: without these it would sail past the guard and
+  // get a silent re-mint, killing every bot at once. Legacy PLAINTEXT rows are
+  // skipped: they do not depend on the key.
+  const bindingRows = await db
+    .select({ credentials: channelBindings.credentials })
+    .from(channelBindings);
+  for (const r of bindingRows) push('a stored channel credential', r.credentials);
+  for (const r of await db.select({ botToken: agents.telegramBotToken }).from(agents)) {
+    push('a stored channel credential (bot token)', r.botToken);
+  }
+
+  // webhook_triggers.secret is the inbound bearer credential; losing the key
+  // makes every configured webhook un-authenticatable (a permanent 404).
+  for (const r of await db.select({ secret: webhookTriggers.secret }).from(webhookTriggers)) {
+    push('a stored webhook secret', r.secret);
+  }
+  return out;
+}
+
+/** What a start found: the secrets the key on disk does not open, counted by kind. */
+export interface MasterKeyReport {
+  readonly keyPath: string;
+  /** Every encrypted value the database holds. */
+  readonly total: number;
+  /** Those that do not open with the key, by kind (never a value). */
+  readonly unreadable: readonly { readonly what: string; readonly count: number }[];
+}
+
+/** The state of the key file against the database. Reads, changes nothing. */
+async function inspect(
+  db: AnyDrizzleDb,
+  keyPath: string,
+): Promise<{
+  readonly onDisk: Buffer | null;
+  readonly values: readonly EncryptedValue[];
+}> {
+  return {
+    onDisk: readMasterKeyFile(keyPath),
+    values: await encryptedValues(db),
+  };
+}
+
+/**
+ * The key `key` against the values of the database: refused when there are
+ * values and it opens NONE of them, else the report of those it does not open.
+ *
+ * Cost, a premise not checked (backlog): every stored value is read and
+ * opened, with no bound on their number, and a start does it three times
+ * (`up` before it starts anything, the runner at boot, the dashboard at
+ * start). It holds while an install stores tens or hundreds of secrets.
+ */
+function judge(keyPath: string, key: Buffer, values: readonly EncryptedValue[]): MasterKeyReport {
+  const closed = values.filter((v) => !decryptsWith(v.blob, key));
+  if (values.length > 0 && closed.length === values.length) throw wrongKeyError(keyPath);
+  const counts = new Map<string, number>();
+  for (const v of closed) counts.set(v.what, (counts.get(v.what) ?? 0) + 1);
+  return {
+    keyPath,
+    total: values.length,
+    unreadable: [...counts].map(([what, count]) => ({ what, count })),
+  };
+}
+
+/**
+ * The master key file and the database must belong together. Called by `up`
+ * before it spawns anything, by the runner and the dashboard when they start,
+ * before anything encrypts, and by the bench before it writes into its
+ * campaign instance (see the head of this file); a refusal stops each of them.
+ * The ONLY place a key file is created.
+ *
+ *   - No key file: refused when the database holds an encrypted value
+ *     (a new key would leave them unreadable, I-6); otherwise the key is
+ *     created here.
+ *   - A key file that opens NONE of the encrypted values the database holds:
+ *     refused (`wrongKeyError`), nothing written. Every secret would be
+ *     unreadable, and every new one written with a key the data does not know.
+ *   - A key file that opens SOME: Nodal starts, as it always did, and the
+ *     report counts the others by kind (`describeUnreadableSecrets`), at each
+ *     start, until they are put right. Values that were already unreadable do
+ *     not stop an install from running.
+ *   - An unusable key file: `StateFileError`, from its reader.
+ *
+ * Nothing is written to the database. The key is then accepted for
+ * encryption in this process. A database that holds no encrypted value
+ * accepts any key: there is nothing it could make unreadable.
  */
 export async function assertMasterKeyRestorable(
   db: AnyDrizzleDb,
   options: AssertMasterKeyRestorableOptions = {},
-): Promise<void> {
-  if (!masterKeyFileMissing(options.keyPath)) return;
-
-  // credentials.payload is ALWAYS an encrypted blob once a row exists (see
-  // schema/credentials.ts) — any row at all means the missing key would
-  // orphan it.
-  const [credRow] = await db.select({ id: credentials.id }).from(credentials).limit(1);
-  if (credRow) throw missingKeyError('a stored OAuth credential');
-
-  // entity_llm_keys.apiKey is '' until a key is set, then either plaintext
-  // (pre-Brique-26 legacy rows, never touched by secrets.key) or encrypted.
-  // Only the encrypted ones actually depend on the missing key.
-  const llmKeyRows = await db.select({ apiKey: entityLlmKeys.apiKey }).from(entityLlmKeys);
-  const hasEncryptedLlmKey = llmKeyRows.some((r) => r.apiKey !== '' && isEncrypted(r.apiKey));
-  if (hasEncryptedLlmKey) throw missingKeyError('a stored LLM API key');
-
-  // SEC-4 (audit sécu 2026-07-07): the guard also has to cover the OTHER
-  // AES-GCM-encrypted surfaces, or an install whose ONLY secrets are a
-  // connector or MCP server (no OAuth credential / LLM key) would still get a
-  // silent re-mint. connectors.api_key and mcp_servers.api_key are
-  // enc:-prefixed blobs; mcp_servers.env_vars is a JSON map whose VALUES are
-  // individually encrypted (create-mcp.ts).
-  const connectorRows = await db.select({ apiKey: connectors.apiKey }).from(connectors);
-  const hasEncryptedConnector = connectorRows.some((r) => !!r.apiKey && isEncrypted(r.apiKey));
-  if (hasEncryptedConnector) throw missingKeyError('a stored connector API key');
-
-  const mcpRows = await db
-    .select({ apiKey: mcpServers.apiKey, envVars: mcpServers.envVars })
-    .from(mcpServers);
-  const hasEncryptedMcp = mcpRows.some((r) => {
-    if (r.apiKey && isEncrypted(r.apiKey)) return true;
-    const env = (r.envVars ?? {}) as Record<string, unknown>;
-    return Object.values(env).some((v) => typeof v === 'string' && isEncrypted(v));
-  });
-  if (hasEncryptedMcp) throw missingKeyError('a stored MCP server secret');
-
-  // Channel credentials + the transitional Telegram column, encrypted at rest
-  // since 2026-08-28. Same SEC-4 reasoning as connectors/MCP above: an install
-  // whose ONLY secrets are bot tokens — very common, a Telegram-only setup has
-  // no OAuth credential and may run on an env-provided LLM key — would
-  // otherwise sail past this guard and get a silent re-mint, killing every bot
-  // at once. Legacy PLAINTEXT rows are skipped: they do not depend on the key,
-  // so they must not block a boot that would legitimately mint a fresh one.
-  const bindingRows = await db
-    .select({ credentials: channelBindings.credentials })
-    .from(channelBindings);
-  const hasEncryptedBinding = bindingRows.some(
-    (r) => !!r.credentials && isEncrypted(r.credentials),
-  );
-  if (hasEncryptedBinding) throw missingKeyError('a stored channel credential');
-
-  const agentRows = await db.select({ botToken: agents.telegramBotToken }).from(agents);
-  const hasEncryptedBotToken = agentRows.some((r) => !!r.botToken && isEncrypted(r.botToken));
-  if (hasEncryptedBotToken) throw missingKeyError('a stored channel credential (bot token)');
-
-  // webhook_triggers.secret is the inbound bearer credential; losing the key
-  // makes every configured webhook un-authenticatable (a permanent 404).
-  const webhookRows = await db.select({ secret: webhookTriggers.secret }).from(webhookTriggers);
-  const hasEncryptedWebhookSecret = webhookRows.some((r) => !!r.secret && isEncrypted(r.secret));
-  if (hasEncryptedWebhookSecret) throw missingKeyError('a stored webhook secret');
+): Promise<MasterKeyReport> {
+  const keyPath = options.keyPath ?? masterKeyPath();
+  const { onDisk, values } = await inspect(db, keyPath);
+  let key: Buffer;
+  if (onDisk === null) {
+    const first = values[0];
+    if (first) throw missingKeyError(keyPath, first.what);
+    key = createMasterKeyFile(keyPath);
+  } else {
+    key = onDisk;
+  }
+  const report = judge(keyPath, key, values);
+  acceptMasterKeyForEncryption(key, keyPath);
+  return report;
 }
 
-function missingKeyError(what: string): Error {
+/** The report in one line, starting with its code; never a value. */
+export function describeUnreadableSecrets(report: MasterKeyReport): string {
+  const closed = report.unreadable.reduce((n, u) => n + u.count, 0);
+  const list = report.unreadable.map((u) => `${u.count} × ${u.what}`).join(', ');
+  return (
+    `MASTER_KEY_SOME_UNREADABLE: ${closed} of the ${report.total} secrets stored in the ` +
+    `database do not open with the master key file ${report.keyPath}: ${list}. They were ` +
+    'encrypted with another key. Nodal started; they stay unreadable until the key they ' +
+    'were encrypted with is put back, or until they are entered again.'
+  );
+}
+
+function missingKeyError(keyPath: string, what: string): Error {
   return new Error(
-    `~/.nodalai/secrets.key is missing, but the database already has ${what} encrypted with it. ` +
+    `${keyPath} is missing, but the database already has ${what} encrypted with it. ` +
       'Generating a NEW key here would make every existing credential / LLM key permanently ' +
       'undecryptable, with no further warning. Restore the original secrets.key from a backup ' +
       'before running `nodal-agents up` again. If you intend to start fresh, delete the ' +
       'affected rows (or wipe the database) first, then retry.',
+  );
+}
+
+function wrongKeyError(keyPath: string): Error {
+  return new Error(
+    `The master key file ${keyPath} is not the key this database was encrypted with: ` +
+      'none of the secrets stored in the database opens with it.\n' +
+      'Nothing was changed and Nodal did not start: with this key, every stored credential, ' +
+      'LLM key and bot token would be unreadable.\n' +
+      'Put back the secrets.key that belongs to this database (from the machine or the backup ' +
+      'the database came from), then run `nodal-agents up` again.',
   );
 }

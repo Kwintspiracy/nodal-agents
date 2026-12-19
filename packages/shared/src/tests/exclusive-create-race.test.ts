@@ -3,25 +3,26 @@
 // remplace entre l'écriture et `link()`, le helper ne doit PAS rendre un succès
 // pour un fichier qui n'est pas celui qu'il a écrit (revue de la PR #763, P2).
 //
-// Fichier à part : `link` y est enveloppé pour jouer l'adversaire PILE entre
-// l'écriture et la liaison, ce que les autres cas ne doivent pas subir.
+// Fichier à part : `linkSync` y est enveloppé pour jouer l'adversaire PILE
+// entre l'écriture et la liaison, ce que les autres cas ne doivent pas subir.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const hook = vi.hoisted(() => ({
-  beforeLink: undefined as undefined | ((staged: string) => Promise<void>),
+  beforeLink: undefined as undefined | ((staged: string) => void),
 }));
 
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const real = await importOriginal<typeof import('node:fs/promises')>();
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
   return {
     ...real,
-    link: async (existing: string, target: string): Promise<void> => {
-      await hook.beforeLink?.(existing);
-      return real.link(existing, target);
+    linkSync: (existing: string, target: string): void => {
+      hook.beforeLink?.(existing);
+      real.linkSync(existing, target);
     },
   };
 });
@@ -42,10 +43,10 @@ describe('createFileExclusive — the staging name is replaced before link() @ca
     const adversaire = join(dir, 'adversaire.txt');
     await writeFile(adversaire, 'CONTENU DE L’ADVERSAIRE');
     let replaced = false;
-    hook.beforeLink = async (staged) => {
+    hook.beforeLink = (staged) => {
       try {
         // Ce qu'une commande confinée qui boucle sur le dossier peut faire.
-        await rename(adversaire, staged);
+        renameSync(adversaire, staged);
         replaced = true;
       } catch {
         // Sous Windows, la poignée que le helper garde ouverte interdit de
@@ -56,7 +57,7 @@ describe('createFileExclusive — the staging name is replaced before link() @ca
 
     let error: NodeJS.ErrnoException | undefined;
     try {
-      await createFileExclusive(cible, 'ÉCRIT PAR L’HÔTE');
+      createFileExclusive(cible, 'ÉCRIT PAR L’HÔTE');
     } catch (e) {
       error = e as NodeJS.ErrnoException;
     }

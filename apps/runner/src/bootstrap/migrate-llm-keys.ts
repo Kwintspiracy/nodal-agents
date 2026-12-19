@@ -9,13 +9,11 @@
 
 import { eq, entityLlmKeys } from '@nodal-agents/db';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
-import { encrypt, isEncrypted, last4, loadOrCreateMasterKey } from '@nodal-agents/secrets';
+import { encrypt, isEncrypted, last4 } from '@nodal-agents/secrets';
 
 export async function migrateLlmKeysToEncrypted(db: AnyDrizzleDb): Promise<void> {
-  // Eagerly load (or create) the master key so any failure surfaces here,
-  // before we touch the DB.
-  loadOrCreateMasterKey();
-
+  // Runs after the key check (secrets-at-boot.ts), which created or accepted
+  // the key: `encrypt` refuses any other (MASTER_KEY_NOT_CHECKED).
   const rows = await db
     .select({
       id: entityLlmKeys.id,

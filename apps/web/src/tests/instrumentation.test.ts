@@ -7,15 +7,33 @@
 // another program, and a squatter there must end the process with the code the
 // launcher reads. In the edge runtime it does nothing at all.
 //
+// Its first step, the Nodal folder and the master key (instrumentation-node.ts),
+// is doubled here: it opens the folder and the database, and has its own
+// tests (master-key-at-start.test.ts). What is proved here is that it runs
+// first, once, with the process's exit and log, and not in the edge runtime.
+//
 // This test proves the hook. That Next calls it on the three real launches
 // (`next dev`, `next start`, the standalone `server.js`), before the first
-// request is answered, is run by loopback-twin-first-answer.real.test.ts.
+// request is answered, with its first step passing on a Nodal folder and a
+// database of its own, is run by
+// apps/cli/src/tests/loopback-twin-first-answer.real.test.ts.
 
 import { createServer, request, type Server } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOOPBACK_TWIN_EXIT_CODES, probeLoopbackAddress } from '@nodal-agents/shared/loopback-twin';
 import { register } from '../instrumentation';
+
+// What the first step was given, and what was held when it ran.
+const started = vi.hoisted(() => [] as Array<{ exit: unknown; log: unknown; warned: number }>);
+vi.mock('../instrumentation-node', () => ({
+  startDashboard: vi.fn(async (deps: { exit: unknown; log: unknown }) => {
+    started.push({ ...deps, warned: warnings.length });
+  }),
+}));
+// The twin's lines, as `registerAs` collects them, so that the first step can
+// see whether the twin was held before it.
+const warnings = vi.hoisted(() => [] as string[]);
 
 // Skipped only where nobody can listen on ::1 (the probe's `absent`), with the
 // system's answer in the title; any other refusal runs the cases, and fails.
@@ -30,6 +48,8 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  started.splice(0);
+  warnings.splice(0);
 });
 
 /** The dashboard's own listener, on 127.0.0.1 as `-H 127.0.0.1` makes it. */
@@ -79,7 +99,10 @@ async function registerAs(
   vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
     exits.push(code ?? 0);
   }) as typeof process.exit);
-  vi.spyOn(console, 'warn').mockImplementation((m: unknown) => void logs.push(String(m)));
+  vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
+    logs.push(String(m));
+    warnings.push(String(m));
+  });
   vi.spyOn(console, 'error').mockImplementation((m: unknown) => void logs.push(String(m)));
   await register();
   return { exits, logs };
@@ -106,6 +129,8 @@ describe.skipIf(!V6)(
         HOSTNAME: '127.0.0.1',
       });
       cleanups.push(() => release(port));
+      // The Nodal folder and the master key first, once, before the twin.
+      expect(started).toEqual([{ exit: expect.any(Function), log: console, warned: 0 }]);
       expect(exits).toEqual([]);
       expect(logs).toEqual([
         `[loopback-twin] web LOOPBACK_TWIN_HELD [::1]:${port} -> 127.0.0.1:${port}`,
@@ -140,5 +165,6 @@ describe('the dashboard in a runtime with no sockets @cap:installer-et-demarrer/
     });
     expect(exits).toEqual([]);
     expect(logs).toEqual([]);
+    expect(started).toEqual([]);
   });
 });

@@ -1,4 +1,11 @@
-// instrumentation.ts — what the dashboard's server does once, as it starts.
+// instrumentation.ts — what the dashboard's server does once, as it starts,
+// before it serves anything. Two steps, in this order:
+//
+//   1. It opens the Nodal folder, then checks the master key against its
+//      database (instrumentation-node.ts). A refusal ends the process: the
+//      dashboard never serves without them. That part lives in its own file so
+//      that the Edge build never sees the database driver.
+//   2. It holds the twin of its own port (below).
 //
 // Nodal holds both loopback addresses of the ports it serves
 // (@nodal-agents/shared/loopback-twin): the dashboard holds the twin of ITS OWN
@@ -23,7 +30,8 @@
 // answered in that moment, since Next makes requests wait for `register()`;
 // and with another program on [::1] the process exits without answering one.
 // Proved on the real server, in the three launches, by
-// src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job).
+// apps/cli/src/tests/loopback-twin-first-answer.real.test.ts (CI e2e job),
+// next to the launcher whose environment it gives the dashboard.
 //
 // Its port is the one Next listens on (`PORT`, which Next sets once it
 // listens). Its bind is `HOSTNAME`: the standalone server listens there, and
@@ -34,8 +42,11 @@
 export async function register(): Promise<void> {
   // The proxy and edge routes load this file too, in a runtime with no sockets.
   // Dot notation: the bundler replaces this exact expression at build time, so
-  // the import below never reaches an edge bundle.
+  // the imports below never reach an edge bundle.
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  const deps = { exit: (code: number) => process.exit(code), log: console };
+  const { startDashboard } = await import('./instrumentation-node');
+  await startDashboard(deps);
   const { holdOwnLoopbackTwin } = await import('@nodal-agents/shared/loopback-twin');
   await holdOwnLoopbackTwin(
     {
@@ -43,6 +54,6 @@ export async function register(): Promise<void> {
       port: Number(process.env.PORT),
       bind: process.env.HOSTNAME ?? '',
     },
-    { exit: (code) => process.exit(code), log: console },
+    deps,
   );
 }

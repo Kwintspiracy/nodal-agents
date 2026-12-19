@@ -45,7 +45,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as MxcSdk from '@microsoft/mxc-sdk/v1';
 import type { ContainerRequest } from '@microsoft/mxc-sdk/v1';
-import { MASTER_KEY_FILE, nodalHomeEntry, nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { secretStateFiles } from '@nodal-agents/shared/state-files';
 import { LEGACY_PG_PASSWORD } from '@nodal-agents/shared/nodal-config';
 import {
   isSandboxWeakness,
@@ -380,12 +380,15 @@ export async function directEgressCheck(
 /**
  * Les fichiers de Nodal qu'une commande confinée ne doit JAMAIS lire : la
  * config de l'instance (le secret de l'installation, le mot de passe de la
- * base) et la clé maîtresse des identifiants stockés. Ce sont eux qui gardent
- * les ports de Nodal, ouverts au conteneur : qui les lit se présente comme
- * Nodal (#1225).
+ * base), sa dernière copie bonne, qui porte les mêmes secrets, et la clé
+ * maîtresse des identifiants stockés. Ce sont eux qui gardent les ports de
+ * Nodal, ouverts au conteneur : qui les lit se présente comme Nodal (#1225).
+ * La liste est celle des fichiers d'état porteurs de secret, la seule
+ * (`secretStateFiles`) : une config gardée ailleurs (`NODALAI_CONFIG_PATH`)
+ * en fait partie.
  */
 export function nodalSecretFiles(): string[] {
-  return [nodalHomeEntry('config.json'), nodalHomePath(MASTER_KEY_FILE)];
+  return secretStateFiles();
 }
 
 /**

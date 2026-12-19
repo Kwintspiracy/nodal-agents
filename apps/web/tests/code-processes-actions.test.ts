@@ -64,7 +64,7 @@ vi.mock('@/lib/server.ts', () => ({
 vi.mock('../src/lib/cli-config.ts', () => ({
   NODALAI_CONFIG_PATH: '/tmp/test/config.json',
   readNodalaiConfig: vi.fn(),
-  mergeNodalaiConfig: vi.fn(),
+  updateNodalaiConfig: vi.fn(),
 }));
 
 vi.mock('@nodal-agents/memory', async () => {

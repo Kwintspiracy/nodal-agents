@@ -3,90 +3,66 @@
 import chalk from 'chalk';
 import prompts from 'prompts';
 import ora from 'ora';
-import { randomBytes } from 'crypto';
 import {
-  writeConfig,
+  updateConfig,
   readConfig,
-  ensureConfigDir,
-  CONFIG_DIR,
+  createConfig,
+  newInstallConfig,
   CONFIG_FILE,
   type Config,
 } from '../lib/config.ts';
 import { LLM_PRESETS, fetchModels, isEndpointReachable } from '../lib/llm-presets.ts';
-import { acquireStartLock } from '../lib/start-lock.ts';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
-
-function generateSecret(bytes = 32): string {
-  return randomBytes(bytes).toString('hex');
-}
-
-/**
- * Write the wizard's config, keeping the database's password.
- *
- * `postgresPassword` is not a setting the wizard chooses: it is the key of the
- * database on disk, the password the embedded cluster's role answers to. A
- * config written without it made the next `up` mint a new one, which the
- * existing cluster refuses for good (EMBEDDED_POSTGRES_PASSWORD_REFUSED). So it
- * is carried over from the config.json on disk, read at the moment of the write.
- *
- * Under the start lock (lib/start-lock.ts), like the other CLI commands that
- * write config.json: a `up` starting at the same moment either finishes its
- * writes before this one reads, or finds the lock taken and stops. The
- * dashboard's own writes of config.json are not ordered by this lock (#1217).
- */
-async function saveConfig(config: Config): Promise<Config> {
-  // The folder alone before the lock, the rest under it (as in `up`).
-  ensureNodalHome(CONFIG_DIR);
-  const lock = await acquireStartLock('init');
-  try {
-    ensureConfigDir();
-    const key = readConfig()?.postgresPassword;
-    const saved: Config = key === undefined ? config : { ...config, postgresPassword: key };
-    writeConfig(saved);
-    return saved;
-  } finally {
-    lock.release();
-  }
-}
+import { acquireStartLock, checkNodalFolder } from '../lib/start-lock.ts';
 
 /**
  * Run the interactive init wizard.
- * If a config already exists and force=false, asks whether to overwrite.
  *
- * `nonInteractive` writes a sensible default (lan bind, local-auth, no LLM
- * preset) and returns — used by headless / CI environments where there is
- * no TTY. The user finishes LLM config from the dashboard.
+ * On an EXISTING install it edits, it does not replace (B38-01): the answers
+ * change the LLM and the network mode, and everything else in the config is
+ * kept as it was, the database password above all, with the secrets, the
+ * ports, the auth settings and any key this version does not know. Re-running
+ * it is therefore safe by construction, which is what the docs promise. A
+ * config that exists but cannot be read stops `init` with the reader's error:
+ * it is never taken for "no config" and written over.
+ *
+ * `force` skips the confirmation. `nonInteractive` asks nothing: on a new
+ * install it writes a default for container boot (lan bind, local-auth, no LLM
+ * preset); on an existing one it returns the config untouched unless `force`
+ * is given, in which case it applies those same two choices to it.
  */
 export async function runInit(
   options: { force?: boolean; nonInteractive?: boolean } = {},
 ): Promise<Config> {
+  // The folder first, on every path of `init`: made private or refused, said
+  // as a step, before the config is read and before any question is asked
+  // (lib/start-lock.ts). The lock itself is taken around the write only.
+  checkNodalFolder(process.env);
   const existing = readConfig();
 
   if (existing && !options.force) {
     if (options.nonInteractive) return existing;
-    const { overwrite } = await prompts({
+    const { proceed } = await prompts({
       type: 'confirm',
-      name: 'overwrite',
-      message: chalk.yellow('A config already exists. Overwrite it?'),
+      name: 'proceed',
+      message: chalk.yellow(
+        'A config already exists. Change its LLM and network settings? ' +
+          '(The database password, secrets and ports are kept.)',
+      ),
       initial: false,
     });
-    if (!overwrite) {
+    if (!proceed) {
       console.log(chalk.gray('Init cancelled — keeping existing config.'));
       return existing;
     }
   }
 
   if (options.nonInteractive) {
-    const config: Config = {
-      ports: { web: 3000, runner: 3001, postgres: 25432 },
-      workerSecret: generateSecret(32),
-      serverActionsKey: randomBytes(32).toString('base64'),
+    const config = await save(existing, (current) => ({
       bind: 'lan',
-      auth: { mode: 'local-auth' },
-    };
-    const saved = await saveConfig(config);
+      auth: { ...current?.auth, mode: 'local-auth' },
+    }));
     console.log(chalk.green('  Default config written for container boot.'));
-    return saved;
+    return config;
   }
 
   console.log('');
@@ -203,23 +179,24 @@ export async function runInit(
 
   // ── Build config ──────────────────────────────────────────────────────────
 
-  const workerSecret = generateSecret(32);
-
-  const config: Config = {
+  const lan = (bind as string) === 'lan';
+  // A function of the config AS IT IS WHEN SAVED, not as it was when the
+  // wizard opened: the questions took a minute, and the dashboard may have
+  // changed the auth settings in between.
+  const choices = (current: Config | null): Partial<Config> => ({
     llm: {
       provider: preset.provider,
       baseURL: baseURL as string,
       model,
       apiKey,
     },
-    ports: {
-      web: 3000,
-      runner: 3001,
-      postgres: 25432,
-    },
-    workerSecret,
     bind: bind as 'loopback' | 'lan',
-  };
+    // LAN is offered as "sign up with email + password": an existing
+    // `auth.mode: local-trust` would be the combination `up` refuses to start.
+    ...(lan && current?.auth?.mode === 'local-trust'
+      ? { auth: { ...current.auth, mode: 'local-auth' as const } }
+      : {}),
+  });
 
   // ── Warn if endpoint not reachable ────────────────────────────────────────
 
@@ -233,12 +210,12 @@ export async function runInit(
     );
   }
 
-  const saved = await saveConfig(config);
+  const config = await save(existing, choices);
 
   console.log('');
   console.log(chalk.green(`  Config saved to ${CONFIG_FILE}`));
 
-  if ((bind as string) === 'lan') {
+  if (lan) {
     console.log('');
     console.log(chalk.bold.cyan('  LAN mode: sign up at http://<your-ip>:3000/login'));
     console.log(chalk.gray('  The first user to sign up becomes the admin.'));
@@ -248,5 +225,37 @@ export async function runInit(
   console.log(chalk.gray('  Run `nodal-agents up` to start Nodal-Agents.'));
   console.log('');
 
-  return saved;
+  return config;
+}
+
+/**
+ * Apply the choices to the existing config (an edit: every other key is kept,
+ * as it is on disk at the moment of the write, the database password above
+ * all), or create the config of a new install with them. A config that
+ * appeared while the questions were asked is not written over: creating
+ * refuses an existing file.
+ *
+ * Under the start lock (lib/start-lock.ts), like the other CLI commands that
+ * write config.json: a `up` starting at the same moment either finishes its
+ * writes before this one, or finds the lock taken and stops. The folder was
+ * made private, or `init` refused, at its very start (`runInit`); it is
+ * registered under the lock, by the writer (`ensureConfigDir`). The choice
+ * between creating and editing is made on a reading from before the lock: a
+ * config that appeared since is never written over, `createConfig` refuses it
+ * (`STATE_FILE_EXISTS`). The dashboard's own writes of config.json are not
+ * ordered by this lock.
+ */
+async function save(
+  existing: Config | null,
+  choices: (current: Config | null) => Partial<Config>,
+): Promise<Config> {
+  const lock = await acquireStartLock('init');
+  try {
+    if (existing) return await updateConfig((current) => ({ ...current, ...choices(current) }));
+    const config = newInstallConfig(choices(null));
+    createConfig(config);
+    return config;
+  } finally {
+    lock.release();
+  }
 }

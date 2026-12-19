@@ -12,6 +12,7 @@
 // canal ne prouverait que le mock.
 
 import { describe, it, expect, beforeAll } from 'vitest';
+import { _setMasterKeyForTests } from '@nodal-agents/secrets';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
 import { eq, agents, channelBindings, encryptChannelCredentials } from '@nodal-agents/db';
@@ -25,6 +26,9 @@ let db: TestDb;
 let seed: Awaited<ReturnType<typeof seedMinimal>>;
 
 beforeAll(async () => {
+  // The key a started Nodal checked against its database (`up`, the
+  // dashboard's start): set here, never created in the user's Nodal folder.
+  _setMasterKeyForTests(Buffer.alloc(32, 0x5a));
   const result = await spinUpTestDb();
   db = result.db;
   seed = await seedMinimal(db);

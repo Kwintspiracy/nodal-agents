@@ -18,9 +18,22 @@
 // take this lock: the order between those writers is not this lock's, it is
 // #1217's. The loser stops at once
 // with a named error that says who holds it and which folder. It waits for
-// nothing and writes nothing in the folder: the only thing done before the
-// lock is creating the folder itself, when it is missing, since the lock lives
-// in it.
+// nothing and writes nothing in the folder.
+//
+// Before the lock, and only that: the folder is created when it is missing
+// and made private, or the start is refused (`makeNodalHomePrivate`). Nothing
+// IN the folder is read before it is known to be private: a lock found in a
+// folder other accounts can write is something someone else wrote, and the
+// person would read START_LOCK_HELD instead of the real cause (#1217, review).
+// Setting the permissions writes nothing in the folder, and two starts setting
+// the same ones at once end with the same result. The registry entry, the
+// sub-folders and every file come after, under the lock.
+//
+// That check is a step the command SAYS, before it begins: on Windows it is a
+// PowerShell call, about 0.2 s at rest, bounded at 120 s on a loaded machine
+// (packages/shared/src/private-folder.ts), and before #1217 nothing waited
+// there. A plain line and not a spinner: the reading is synchronous, a spinner
+// would not turn while it runs.
 //
 // The lock itself is the one every Nodal program uses when it needs to know
 // who holds a lock (packages/shared/src/owned-lock.ts): a file created
@@ -40,7 +53,9 @@ import {
   type LockHolder,
   type LockProbes,
 } from '@nodal-agents/shared/owned-lock';
-import { CONFIG_DIR } from './config.ts';
+import chalk from 'chalk';
+import { makeNodalHomePrivate } from '@nodal-agents/shared/nodal-instances';
+import { nodalHome } from '@nodal-agents/shared/nodal-home';
 
 /** The lock's file name, in the Nodal folder. */
 export const START_LOCK_FILE = 'start.lock';
@@ -74,7 +89,72 @@ export interface StartLock {
 }
 
 /**
- * Take the start lock of a Nodal folder, or throw `StartLockError`.
+ * The folders this process has already said it checks: the line is said once
+ * per process and folder, and recorded before the check runs. In the CLI one
+ * process runs one command. A caller that catches a refusal and runs another
+ * command in the same process gets the check again, but not its line.
+ */
+const saidChecking = new Set<string>();
+
+/** Test-only: a new command in the same process (a test file runs several). */
+export function _forgetSaidCheckingForTests(): void {
+  saidChecking.clear();
+}
+
+/** Where a step line is said: the command's stdout, or its stderr. */
+export interface StepOutput {
+  write(text: string): unknown;
+}
+
+/**
+ * Check the Nodal folder: said as a step (once per process and folder, see
+ * `saidChecking`), then the folder created and made private, or refused
+ * (`NodalHomeNotPrivateError`). Returns the folder.
+ *
+ * The step is said on `out`, stdout by default. A command whose stdout is a
+ * document (`--json`) says its step lines on stderr and passes
+ * `process.stderr`: its stdout stays that one document.
+ *
+ * The rule: a command that starts Nodal, installs its start or what it runs,
+ * or writes its configuration calls it before anything in the Nodal folder is
+ * read or written, and before any question: `up`, `init`, `reset`,
+ * `service install` and `renderer install`. The last one checks the Nodal
+ * folder even when NODALAI_RENDERER_DIR puts the renderer elsewhere; a
+ * renderer folder chosen elsewhere is not checked by Nodal. It is not always
+ * their very first step: `up` looks for
+ * the database's programs first, and places what they need beside them, in
+ * the package, not in the folder; `reset` looks whether the folder exists at
+ * all, before the check creates it.
+ *
+ * Other commands read the folder without it: `down`, `service uninstall` and
+ * `service status` must still stop or remove an install that a start would
+ * refuse; `logs`, `open`, `mcp serve`, `checkpoints` and `renderer status`
+ * read it. The runner and the dashboard open the folder themselves
+ * (`openNodalHome`).
+ *
+ * A command that reads the folder before it takes the start lock (`init`
+ * reads the config, then asks its questions, then writes under the lock)
+ * calls it first; the start lock calls it again, which neither reads the
+ * folder again (private-folder.ts keeps it once per process) nor says the
+ * line again.
+ */
+export function checkNodalFolder(
+  env: Readonly<Record<string, string | undefined>>,
+  out: StepOutput = process.stdout,
+): string {
+  const home = nodalHome(env);
+  if (!saidChecking.has(home)) {
+    saidChecking.add(home);
+    out.write(chalk.gray(`  Checking that the Nodal folder ${home} is private…\n`));
+  }
+  return makeNodalHomePrivate(env).dir;
+}
+
+/**
+ * Take the start lock of a Nodal folder, or throw `StartLockError`. The
+ * folder is the one `env` names (NODALAI_HOME, or the default); it is made
+ * private first, and a folder that cannot be throws `NodalHomeNotPrivateError`
+ * with no lock read or taken.
  *
  * Released by `release()`, and at process exit whatever the path to it
  * (`process.exit`, an error reaching the top, a signal handled by an exit
@@ -83,9 +163,10 @@ export interface StartLock {
  */
 export async function acquireStartLock(
   command: string,
-  opts: { dir?: string; probes?: LockProbes } = {},
+  opts: { env?: Readonly<Record<string, string | undefined>>; probes?: LockProbes } = {},
 ): Promise<StartLock> {
-  const path = join(opts.dir ?? CONFIG_DIR, START_LOCK_FILE);
+  const dir = checkNodalFolder(opts.env ?? process.env);
+  const path = join(dir, START_LOCK_FILE);
   try {
     const lock = await takeOwnedLock(path, {
       purpose: `nodal-agents ${command}`,

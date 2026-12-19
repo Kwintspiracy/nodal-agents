@@ -14,8 +14,14 @@ export {
   refreshAndPersistCredential,
 } from './queries/credentials.ts';
 export type { DecryptedCredential, OauthPayload, Db } from './queries/credentials.ts';
-export { assertMasterKeyRestorable } from './queries/master-key-guard.ts';
-export type { AssertMasterKeyRestorableOptions } from './queries/master-key-guard.ts';
+export {
+  assertMasterKeyRestorable,
+  describeUnreadableSecrets,
+} from './queries/master-key-guard.ts';
+export type {
+  AssertMasterKeyRestorableOptions,
+  MasterKeyReport,
+} from './queries/master-key-guard.ts';
 export { designateChat, resolveScheduleNotifyChat } from './queries/designated-chat.ts';
 export type { DesignatedChat } from './queries/designated-chat.ts';
 export {

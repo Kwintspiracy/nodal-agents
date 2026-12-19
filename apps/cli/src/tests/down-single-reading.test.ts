@@ -35,6 +35,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execa } from 'execa';
+import { windowsPowerShellPath } from '@nodal-agents/shared/windows-powershell';
 import { runDown } from '../commands/down.ts';
 import { isPidAlive, readPids, waitForPidDead, type ProcessRecord } from '../lib/processes.ts';
 
@@ -91,7 +92,7 @@ function drive(answers: readonly Answer[], missedByTreeKill: readonly number[] =
   const ok = (stdout: string) =>
     Promise.resolve({ stdout, stderr: '', exitCode: 0, timedOut: false });
   mockExeca.mockImplementation(((file: string, args: readonly string[]) => {
-    if (file === 'powershell') {
+    if (file === windowsPowerShellPath()) {
       const command = args[args.length - 1] ?? '';
       if (command.includes("Name='postgres.exe'")) return ok('');
       const answer = answers[Math.min(n, answers.length - 1)] ?? 'timeout';

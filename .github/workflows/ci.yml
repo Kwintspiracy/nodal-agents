@@ -595,15 +595,19 @@ jobs:
       # package's standalone `server.js`, `next dev`) on ports the system
       # gives: it answers no request before it holds both loopback addresses
       # of its port, exits LOOPBACK_TWIN_IN_USE with another program on [::1],
-      # and listens on no other address (#1258). After the journeys, so that
-      # `next dev` cannot touch the build the stack serves; whenever the build
-      # succeeded, so that a failed journey does not hide it.
+      # and listens on no other address (#1258). Its environment is the one
+      # the CLI builds (`buildEnvForWeb`), on a Nodal folder and a Postgres
+      # cluster of the test's own, never the stack's (#1217: the dashboard's
+      # first step opens the folder and checks the key against the database).
+      # After the journeys, so that `next dev` cannot touch the build the stack
+      # serves; whenever the build succeeded, so that a failed journey does not
+      # hide it.
       - name: The real dashboard answers only once it holds both loopback addresses
         if: ${{ !cancelled() && steps.web-build.outcome == 'success' }}
         timeout-minutes: 10
         env:
           NODAL_REAL_WEB_BUILD: '1'
-        run: pnpm --filter @nodal-agents/web exec vitest run src/tests/loopback-twin-first-answer.real.test.ts --reporter=verbose
+        run: pnpm --filter nodal-agents exec vitest run src/tests/loopback-twin-first-answer.real.test.ts --reporter=verbose
 
       - name: Upload the report on failure
         if: failure()

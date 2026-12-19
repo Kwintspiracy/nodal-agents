@@ -358,6 +358,73 @@ export function scanForNodalHomeCopies(opts: ScanOptions): Violation[] {
 }
 
 /**
+ * The files an install cannot live without (`config.json`, `secrets.key`,
+ * `pids/processes.json`) are read and written by ONE module:
+ * `packages/shared/src/state-files.ts` (atomic replace, last good copy, an
+ * unusable file is an error, never "absent"), through `nodal-config-file.ts`
+ * for the config. A second writer is how the config was lost: two of them
+ * truncated it in place, and a crash in between left an empty file that the
+ * next start took for a first run (B38-02, B49-14).
+ *
+ * Three fingerprints, read in `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` (scripts
+ * included: the caller passes the roots):
+ *   - `state-file-name`: a state file's NAME as a quoted literal (`'config.json'`,
+ *     `"secrets.key"`, `'processes.json'`), wherever it is used: building a path,
+ *     handing it to `nodalHomeEntry`, a computed join. The module exports the
+ *     paths (`nodalConfigPath`, `masterKeyFilePath`, `processesFilePath`), so
+ *     naming the file is how a second reader or writer starts. The caller lists
+ *     each allowed LINE with its reason;
+ *   - `state-file-path`: a mention of a state file's path as the module and the
+ *     CLI give it (`nodalConfigPath`, `masterKeyFilePath`, `masterKeyPath`,
+ *     `processesFilePath`, `CONFIG_FILE`, `PROCESSES_FILE`,
+ *     `NODALAI_CONFIG_PATH`). The caller lists each FILE allowed to know a path
+ *     (it reads and writes through the module): a new one is seen;
+ *   - `state-file-direct-write`: a `node:fs` or `node:fs/promises` write,
+ *     rename, copy, chmod or removal aimed straight at one of those paths,
+ *     called bare or as a method (`fs.writeFileSync(`, `fsp.rename(`).
+ *
+ * THE LIMIT, as a category: inside a file allowed to know a path, a path
+ * copied into another variable before an `fs` call is not followed. Those
+ * files are few, listed, and each was read for it; the list is what a new one
+ * has to get past. Comments are not read: the names appear there in
+ * backticks, which no fingerprint matches.
+ */
+export const STATE_FILE_NAME_PATTERN = /(['"])(?:config\.json|secrets\.key|processes\.json)\1/;
+export const STATE_FILE_PATH_IDENTIFIER_PATTERN =
+  /\b(?:nodalConfigPath|masterKeyFilePath|masterKeyPath|processesFilePath|CONFIG_FILE|PROCESSES_FILE|NODALAI_CONFIG_PATH)\b/;
+export const STATE_FILE_DIRECT_WRITE_PATTERN =
+  /\b(?:\w+\.)?(?:writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|copyFileSync|copyFile|cpSync|cp|createWriteStream|truncateSync|truncate|rmSync|rm|unlinkSync|unlink|openSync|open|chmodSync|chmod|linkSync|link|symlinkSync|symlink)\(\s*(?:CONFIG_FILE|NODALAI_CONFIG_PATH|PROCESSES_FILE|(?:nodalConfigPath|masterKeyFilePath|masterKeyPath|processesFilePath)\()/;
+
+const SCRIPT_AND_TS_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.cjs'] as const;
+
+export function scanForStateFileBypass(opts: ScanOptions): Violation[] {
+  const o = { ...opts, extensions: opts.extensions ?? SCRIPT_AND_TS_EXTENSIONS };
+  return [
+    ...scanForPattern(o, { pattern: STATE_FILE_NAME_PATTERN, rule: 'state-file-name' }),
+    ...scanForPattern(o, {
+      pattern: STATE_FILE_DIRECT_WRITE_PATTERN,
+      rule: 'state-file-direct-write',
+    }),
+  ];
+}
+
+/** The files that mention a state file's path (one violation per file, its first line). */
+export function scanForStateFilePathUsers(opts: ScanOptions): Violation[] {
+  const o = { ...opts, extensions: opts.extensions ?? SCRIPT_AND_TS_EXTENSIONS };
+  const seen = new Set<string>();
+  return scanForPattern(o, {
+    pattern: STATE_FILE_PATH_IDENTIFIER_PATTERN,
+    rule: 'state-file-path',
+  }).filter((v) => {
+    // A comment that names the variable is not a use of the path.
+    if (/^(?:\/\/|\/\*|\*)/.test(v.text)) return false;
+    if (seen.has(v.file)) return false;
+    seen.add(v.file);
+    return true;
+  });
+}
+
+/**
  * A program of the install calls the install's own servers on the address
  * they listen on, never on a name: `@nodal-agents/shared/own-server`
  * (`ownServerUrl`, `installServerUrl`). Such a call carries the install's

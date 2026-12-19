@@ -1,15 +1,17 @@
 // config.test.ts — Zod validation + file I/O round-trip
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, statSync } from 'fs';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import {
   ConfigSchema,
-  mintMissingSecrets,
+  completeConfig,
+  createConfig,
   readConfig,
-  writeConfig,
+  updateConfig,
   type Config,
 } from '../lib/config.ts';
 
@@ -156,14 +158,16 @@ describe('config file I/O', () => {
   });
 });
 
-// ── readConfig reads; the missing secrets are minted by `up` ─────────────────
+// ── What an older config lacks (serverActionsKey, authSecret) ─────────────────
 
-describe('readConfig reads, and writes nothing', () => {
+describe('completeConfig: the secrets an older config lacks, through the one writer @cap:installer-et-demarrer/moteur', () => {
   let tmpDir: string;
   let configFile: string;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-config-test-'));
+    // As Nodal opens its folder: private, so the config (secrets) may go there.
+    makeFolderPrivate(tmpDir);
     configFile = join(tmpDir, 'config.json');
   });
 
@@ -171,18 +175,21 @@ describe('readConfig reads, and writes nothing', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('a config made by an older version, without serverActionsKey and authSecret: read as it is, the file untouched', () => {
-    const bytes = JSON.stringify(VALID_CONFIG, null, 2);
-    writeFileSync(configFile, bytes, 'utf-8');
+  it('readConfig is a reader: an older config is returned as it is, and the file is not touched', () => {
+    // A config WITHOUT serverActionsKey nor authSecret (a pre-existing install).
+    const text = JSON.stringify(VALID_CONFIG, null, 2);
+    writeFileSync(configFile, text, 'utf-8');
 
     const result = readConfig(configFile);
-
     expect(result).toEqual(ConfigSchema.parse(VALID_CONFIG));
-    expect(result!.serverActionsKey).toBeUndefined();
-    expect(result!.authSecret).toBeUndefined();
-    expect(readFileSync(configFile, 'utf-8')).toBe(bytes);
+    expect(result?.serverActionsKey).toBeUndefined();
+    expect(result?.authSecret).toBeUndefined();
+    expect(readFileSync(configFile, 'utf-8')).toBe(text);
+    expect(existsSync(`${configFile}.last-good`)).toBe(false);
   });
 
+  // From main's tests of #1251, kept when `mintMissingSecrets` gave way to
+  // `completeConfig` on this branch (#1217).
   it('keeps the secrets the file holds, read after read', () => {
     const serverActionsKey = Buffer.alloc(32, 0x42).toString('base64');
     const authSecret = Buffer.alloc(32, 0x24).toString('base64');
@@ -191,76 +198,104 @@ describe('readConfig reads, and writes nothing', () => {
       JSON.stringify({ ...VALID_CONFIG, serverActionsKey, authSecret }, null, 2),
       'utf-8',
     );
-
     for (const read of [readConfig(configFile), readConfig(configFile)]) {
       expect(read?.serverActionsKey).toBe(serverActionsKey);
       expect(read?.authSecret).toBe(authSecret);
     }
   });
 
-  it('writeConfig + readConfig round-trips both secrets', () => {
+  it('created, then read: both secrets round-trip', () => {
     const cfg: Config = {
       ...VALID_CONFIG,
       serverActionsKey: Buffer.alloc(32, 0x99).toString('base64'),
       authSecret: Buffer.alloc(32, 0x11).toString('base64'),
     };
-    writeConfig(cfg, configFile);
+    createConfig(cfg, configFile, {
+      pgData: join(tmpDir, 'pg-data'),
+      masterKey: join(tmpDir, 'secrets.key'),
+    });
     expect(readConfig(configFile)).toEqual(ConfigSchema.parse(cfg));
   });
-});
 
-describe('mintMissingSecrets', () => {
-  const isSecret = (v: string | undefined) =>
-    v !== undefined && v.length === 44 && Buffer.from(v, 'base64').length === 32;
-
-  it('adds both to a config without either, and changes nothing else', () => {
-    const out = mintMissingSecrets(VALID_CONFIG)!;
-    expect(isSecret(out.serverActionsKey)).toBe(true);
-    expect(isSecret(out.authSecret)).toBe(true);
-    // M-4: the auth secret is its own, never the worker secret.
-    expect(out.authSecret).not.toBe(out.workerSecret);
-    expect(out.authSecret).not.toBe(out.serverActionsKey);
-    const { serverActionsKey: _k, authSecret: _a, ...rest } = out;
-    expect(rest).toEqual(VALID_CONFIG);
+  it('adds both to a config without either, and changes nothing else', async () => {
+    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    const { serverActionsKey: _k, authSecret: _a, ...rest } = await completeConfig(configFile);
+    expect(rest).toEqual(ConfigSchema.parse(VALID_CONFIG));
   });
 
-  it('adds only the one that is missing', () => {
+  it('adds only the one that is missing, whichever it is', async () => {
     const authSecret = Buffer.alloc(32, 0x24).toString('base64');
-    const out = mintMissingSecrets({ ...VALID_CONFIG, authSecret })!;
+    writeFileSync(configFile, JSON.stringify({ ...VALID_CONFIG, authSecret }, null, 2), 'utf-8');
+    const out = await completeConfig(configFile);
     expect(out.authSecret).toBe(authSecret);
-    expect(isSecret(out.serverActionsKey)).toBe(true);
-
-    const serverActionsKey = Buffer.alloc(32, 0x42).toString('base64');
-    const out2 = mintMissingSecrets({ ...VALID_CONFIG, serverActionsKey })!;
-    expect(out2.serverActionsKey).toBe(serverActionsKey);
-    expect(isSecret(out2.authSecret)).toBe(true);
+    expect(Buffer.from(out.serverActionsKey!, 'base64')).toHaveLength(32);
   });
 
-  it('null when both are there: nothing to write', () => {
-    expect(
-      mintMissingSecrets({
-        ...VALID_CONFIG,
-        serverActionsKey: Buffer.alloc(32, 0x42).toString('base64'),
-        authSecret: Buffer.alloc(32, 0x24).toString('base64'),
-      }),
-    ).toBeNull();
+  it('two configs get different secrets', async () => {
+    const other = join(tmpDir, 'other.json');
+    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    writeFileSync(other, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    const a = await completeConfig(configFile);
+    const b = await completeConfig(other);
+    expect(a.authSecret).not.toBe(b.authSecret);
+    expect(a.serverActionsKey).not.toBe(b.serverActionsKey);
   });
 
-  it('two configs get different secrets', () => {
-    expect(mintMissingSecrets(VALID_CONFIG)!.authSecret).not.toBe(
-      mintMissingSecrets(VALID_CONFIG)!.authSecret,
+  it('mints both when absent and persists them, distinct from workerSecret (M-4)', async () => {
+    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+
+    const result = await completeConfig(configFile);
+    // 44-char base64 strings (= 32 raw bytes).
+    expect(Buffer.from(result.serverActionsKey!, 'base64')).toHaveLength(32);
+    expect(Buffer.from(result.authSecret!, 'base64')).toHaveLength(32);
+    expect(result.authSecret).not.toBe(result.workerSecret);
+    expect(result.authSecret).not.toBe(result.serverActionsKey);
+    // Persisted so the next start sees the same keys.
+    const onDisk = JSON.parse(readFileSync(configFile, 'utf-8')) as Record<string, unknown>;
+    expect(onDisk['serverActionsKey']).toBe(result.serverActionsKey);
+    expect(onDisk['authSecret']).toBe(result.authSecret);
+  });
+
+  it('mints only the missing one, keeps the other, and writes nothing when both are there', async () => {
+    const stableKey = Buffer.alloc(32, 0x42).toString('base64');
+    writeFileSync(
+      configFile,
+      JSON.stringify({ ...VALID_CONFIG, serverActionsKey: stableKey }, null, 2),
+      'utf-8',
     );
+    const first = await completeConfig(configFile);
+    expect(first.serverActionsKey).toBe(stableKey);
+    expect(first.authSecret).toBeDefined();
+
+    const text = readFileSync(configFile, 'utf-8');
+    const second = await completeConfig(configFile);
+    expect(second).toEqual(first);
+    expect(readFileSync(configFile, 'utf-8')).toBe(text);
+  });
+
+  it('completes the config AS IT IS AT THE WRITE: a field another program changed is kept', async () => {
+    writeFileSync(configFile, JSON.stringify(VALID_CONFIG, null, 2), 'utf-8');
+    const readEarlier = readConfig(configFile)!;
+    // The dashboard switches the network mode after that read.
+    await updateConfig((c) => ({ ...c, bind: 'lan', auth: { mode: 'local-auth' } }), configFile);
+
+    const completed = await completeConfig(configFile);
+    expect(readEarlier.bind).toBe('loopback');
+    expect(completed.bind).toBe('lan');
+    expect(readConfig(configFile)?.auth?.mode).toBe('local-auth');
   });
 });
 
 // ── config.json permissions (M-5) ─────────────────────────────────────────────
 
-describe('writeConfig — file permissions (M-5)', () => {
+describe('config.json is private to its owner (M-5)', () => {
   let tmpDir: string;
   let configFile: string;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-config-test-'));
+    // As Nodal opens its folder: private, so the config (secrets) may go there.
+    makeFolderPrivate(tmpDir);
     configFile = join(tmpDir, 'config.json');
   });
 
@@ -268,17 +303,15 @@ describe('writeConfig — file permissions (M-5)', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('writes config.json with mode 0600 (POSIX only — Windows ignores chmod)', () => {
-    writeConfig(VALID_CONFIG, configFile);
-
-    if (process.platform === 'win32') {
-      // NTFS ACLs, not POSIX mode bits, protect the file on Windows — no
-      // meaningful assertion here beyond "the write succeeded".
-      expect(readFileSync(configFile, 'utf-8').length).toBeGreaterThan(0);
-      return;
-    }
-
-    const mode = statSync(configFile).mode & 0o777;
-    expect(mode).toBe(0o600);
+  it('created and changed with mode 0600 (POSIX; Windows: state-files.test.ts reads the ACL)', async () => {
+    createConfig(VALID_CONFIG, configFile, {
+      pgData: join(tmpDir, 'pg-data'),
+      masterKey: join(tmpDir, 'secrets.key'),
+    });
+    await updateConfig((c) => ({ ...c, bind: 'lan', auth: { mode: 'local-auth' } }), configFile);
+    expect(readConfig(configFile)?.bind).toBe('lan');
+    if (process.platform === 'win32') return;
+    expect(statSync(configFile).mode & 0o777).toBe(0o600);
+    expect(statSync(`${configFile}.last-good`).mode & 0o777).toBe(0o600);
   });
 });

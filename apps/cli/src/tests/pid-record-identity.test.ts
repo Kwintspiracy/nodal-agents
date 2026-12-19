@@ -36,6 +36,7 @@ vi.mock('execa', () => ({ execa: vi.fn() }));
 import { readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
+import { windowsPowerShellPath } from '@nodal-agents/shared/windows-powershell';
 import {
   clearPids,
   readPids,
@@ -64,7 +65,7 @@ const spawnTimeRows = [
 
 function tableAnswers(rows: string[]): void {
   mockExeca.mockImplementation(((file: string) => {
-    if (file === 'powershell') {
+    if (file === windowsPowerShellPath()) {
       return Promise.resolve({
         stdout: rows.join('\r\n'),
         stderr: '',

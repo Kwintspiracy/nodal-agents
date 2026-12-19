@@ -10,10 +10,16 @@
 // **once** when a new Next.js server instance is initiated, and must complete
 // before the server is ready to handle requests".
 //
-// What this test proves on the real server, launched with the arguments and
-// the env the CLI gives it (PORT, HOSTNAME, the install's door), written again
-// here (spawn-env.test.ts proves the CLI's own), in a child process the test
-// holds:
+// What this test proves on the real server, in a child process the test
+// holds. Its WHOLE environment is the one the CLI gives the dashboard, built by
+// the CLI's own functions (`buildEnvForWeb`, then `childProcessEnv`, as `up`
+// does): the Nodal folder and the database are the test's own, a folder created
+// for it and a database on a cluster it starts, migrated by the CLI's
+// `runMigrations`. The dashboard's first step (instrumentation-node.ts: the
+// folder made private, the master key checked against the database) must pass
+// for the rest to be seen, and every case says so. Only the program and its
+// arguments are written again here, the three ways `spawnWeb`
+// (lib/processes.ts) launches it (spawn-env.test.ts proves the CLI's own):
 //   - from the launch, a connection to 127.0.0.1 is tried every 2 ms; the FIRST
 //     one it accepts carries the first request, written at its `connect`
 //     event, and every other kind of request the dashboard serves follows at
@@ -34,23 +40,34 @@
 // margin reads as an answer before [::1], so the test can only err red.
 //
 // It needs a build (`next build`, standalone output) and a machine where a
-// server may run: it runs in the CI's e2e job (NODAL_REAL_WEB_BUILD=1, after
-// the build), skipped everywhere else, and says so in its title.
+// server and a Postgres cluster may run: it runs in the CI's e2e job
+// (NODAL_REAL_WEB_BUILD=1, after the build), skipped everywhere else, and says
+// so in its title. It lives next to the launcher, not in apps/web: an app does
+// not import another app (dependency-cruiser), and the launcher's functions are
+// what it must use.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect, createServer, type Socket } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { LOOPBACK_TWIN_EXIT_CODES, probeLoopbackAddress } from '@nodal-agents/shared/loopback-twin';
+import {
+  NODAL_HOME_OVERRIDES,
+  NODALAI_HOME_ENV,
+  defaultNodalHome,
+} from '@nodal-agents/shared/nodal-home';
+import { readNodalInstances } from '@nodal-agents/shared/nodal-instances';
+import { startRealPostgres, type RealPostgres } from '@nodal-agents/test-kit';
 
-const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+/** apps/web, reached by its path only: no import crosses into another app. */
+const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'web');
 const BUILT = existsSync(join(WEB, '.next', 'BUILD_ID'));
 // No IPv6 loopback is the probe's `absent`; any other refusal runs, and fails.
 const V6 = (await probeLoopbackAddress('::1', 0)).state !== 'absent';
@@ -120,29 +137,98 @@ function whole(host: string, port: number): Promise<string> {
 
 type Form = 'next start' | 'standalone server.js' | 'next dev';
 
+/**
+ * What the dashboard is given, built once for the file (`beforeAll`): the
+ * CLI's functions, loaded after the test's Nodal folder is set (the CLI reads
+ * it when its config module loads), the test's database and its folders.
+ */
+interface Launcher {
+  /** The dashboard's whole environment for `port`, as `up` builds it. */
+  readonly envFor: (port: number) => Record<string, string>;
+  /** The Nodal folder the dashboard must open: the test's own. */
+  readonly home: string;
+  /** The user folder the dashboard runs under: the test's own. */
+  readonly userHome: string;
+}
+let launcher: Launcher | null = null;
+let cluster: Promise<RealPostgres> | null = null;
+/** What the test changed in its own environment, given back in `afterAll`. */
+const changedEnv = new Map<string, string | undefined>();
+
+function setOwnEnv(name: string, value: string | undefined): void {
+  if (!changedEnv.has(name)) changedEnv.set(name, process.env[name]);
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+beforeAll(async () => {
+  if (!RUN) return;
+  const userHome = mkdtempSync(join(tmpdir(), 'nodal-first-answer-'));
+  const home = defaultNodalHome(userHome);
+  // The CLI's config module reads the Nodal folder when it loads: set before
+  // the import, with every narrower override removed (they would send an entry
+  // of the folder elsewhere), and given back in `afterAll`.
+  setOwnEnv(NODALAI_HOME_ENV, home);
+  for (const variable of Object.values(NODAL_HOME_OVERRIDES)) setOwnEnv(variable, undefined);
+  const { buildEnvForWeb, childProcessEnv } = await import('../lib/env.ts');
+  const { newInstallConfig } = await import('../lib/config.ts');
+  const { runMigrations } = await import('../lib/postgres.ts');
+  cluster = startRealPostgres();
+  const pg = await cluster;
+  await runMigrations(pg.url, { patchVectorAsText: true });
+  const config = newInstallConfig({
+    ports: { web: await freePort(), runner: await freePort(), postgres: pg.port },
+  });
+  // The launcher's own environment, as `up` would have it under this user
+  // folder: what `childProcessEnv` puts under the dashboard's.
+  const base: Record<string, string | undefined> = {
+    ...process.env,
+    HOME: userHome,
+    USERPROFILE: userHome,
+  };
+  launcher = {
+    home,
+    userHome,
+    envFor: (port) =>
+      childProcessEnv(
+        base,
+        buildEnvForWeb({ ...config, ports: { ...config.ports, web: port } }, pg.url),
+      ),
+  };
+}, 180_000);
+
+// On every path, a failed or cut start included: the cluster is awaited (a
+// start still running when its hook was cut is stopped once it ends), then
+// stopped; the test's environment is given back; its folder removed.
+afterAll(async () => {
+  try {
+    const pg = await cluster?.catch(() => null);
+    await pg?.stop();
+  } finally {
+    for (const [name, value] of changedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    if (launcher !== null) rmSync(launcher.userHome, { recursive: true, force: true });
+  }
+}, 120_000);
+
 /** The dashboard, launched as the CLI launches it (lib/processes.ts spawnWeb, lib/env.ts buildEnvForWeb). */
 function launch(form: Form, port: number): { child: ChildProcess; output: () => string } {
-  const env = {
-    ...process.env,
-    PORT: String(port),
-    HOSTNAME: '127.0.0.1',
-    BIND: '127.0.0.1',
-    // The install's door, as buildEnvForWeb sets it: without a secret the
-    // proxy refuses every request before it reaches a route.
-    AUTH_MODE: 'local-trust',
-    WORKER_SECRET: randomBytes(32).toString('hex'),
-    NEXT_PUBLIC_APP_URL: `http://localhost:${port}`,
-    NODE_ENV: (form === 'next dev' ? 'development' : 'production') as 'development' | 'production',
-    NEXT_TELEMETRY_DISABLED: '1',
-  };
+  if (launcher === null) throw new Error('the launcher was not built (beforeAll)');
+  const env = launcher.envFor(port);
   let child: ChildProcess;
   if (form === 'standalone server.js') {
     const dir = join(WEB, '.next', 'standalone', 'apps', 'web');
-    child = spawn(process.execPath, [join(dir, 'server.js')], { cwd: dir, env });
+    child = spawn(process.execPath, [join(dir, 'server.js')], { cwd: dir, env, windowsHide: true });
   } else {
     const nextBin = createRequire(join(WEB, 'package.json')).resolve('next/dist/bin/next');
     const sub = form === 'next dev' ? 'dev' : 'start';
-    child = spawn(process.execPath, [nextBin, sub, '-H', '127.0.0.1'], { cwd: WEB, env });
+    child = spawn(process.execPath, [nextBin, sub, '-H', env['HOSTNAME'] ?? ''], {
+      cwd: WEB,
+      env,
+      windowsHide: true,
+    });
   }
   let out = '';
   child.stdout?.on('data', (c: Buffer) => (out += c.toString()));
@@ -331,12 +417,27 @@ const FORMS: Form[] = ['next start', 'standalone server.js', 'next dev'];
 describe.skipIf(!RUN)(
   `the real dashboard answers only once it holds both loopback addresses${skipped} @cap:installer-et-demarrer/moteur`,
   () => {
+    it("the folder it opens is the one the launcher gives it: the test's own, never the machine's", async () => {
+      const port = await freePort();
+      const { child, output } = launch('next start', port);
+      const seen = await requestsInTheWindow(child, port, true);
+      expect(output()).not.toContain('The dashboard did not start');
+      expect(seen.v6, output()).not.toBeNull();
+      const { home, userHome } = launcher!;
+      // Its first step created the master key in the test's folder (no key, a
+      // database that holds no secret), and declared that folder, and only it,
+      // in the registry of the user folder it runs under.
+      expect(existsSync(join(home, 'secrets.key')), output()).toBe(true);
+      expect(readNodalInstances(userHome).map((r) => r.home)).toEqual([home]);
+    }, 300_000);
+
     for (const form of FORMS) {
       it(`${form}: no kind of request is answered before [::1] answers, and it listens on the two loopback addresses only`, async () => {
         const port = await freePort();
         const { child, output } = launch(form, port);
         const seen = await requestsInTheWindow(child, port, true);
         console.warn(`[first-answer] ${form} ${JSON.stringify(seen)}`);
+        expect(output()).not.toContain('The dashboard did not start');
         expect(child.exitCode, output()).toBeNull();
         expect(seen.v4, output()).not.toBeNull();
         expect(seen.v6, output()).not.toBeNull();
@@ -376,6 +477,8 @@ describe.skipIf(!RUN)(
         const seen = await requestsInTheWindow(child, port, false);
         const code = await exited;
         console.warn(`[first-answer] ${form} squatted ${JSON.stringify(seen)} exit=${code}`);
+        // Its first step passed: the exit is the twin's, never the start's.
+        expect(output()).not.toContain('The dashboard did not start');
         expect(code, output()).toBe(LOOPBACK_TWIN_EXIT_CODES.LOOPBACK_TWIN_IN_USE);
         // The window was open (127.0.0.1 accepted) and the requests were sent
         // in it: none got a byte.

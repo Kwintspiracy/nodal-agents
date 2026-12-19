@@ -39,6 +39,24 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual, default: { ...actual, readFileSync }, readFileSync };
 });
 
+// Not about the folder: the start lock names it and makes it private first,
+// and both read the folder's path for the platform this process reports,
+// which is `linux` here whatever the machine (a Windows temp path is not a
+// Linux one). They are answered with the folder as given; the step itself is
+// proven in start-lock.test.ts and packages/shared/src/tests/nodal-instances.test.ts.
+vi.mock('@nodal-agents/shared/nodal-home', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nodal-agents/shared/nodal-home')>()),
+  nodalHome: (env: Readonly<Record<string, string | undefined>>) => env['NODALAI_HOME']!,
+}));
+vi.mock('@nodal-agents/shared/nodal-instances', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nodal-agents/shared/nodal-instances')>()),
+  makeNodalHomePrivate: (env: Readonly<Record<string, string | undefined>>) => ({
+    dir: env['NODALAI_HOME']!,
+    madePrivate: [],
+    readableBy: [],
+  }),
+}));
+
 const { StartLockError, acquireStartLock } = await import('../lib/start-lock.ts');
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-start-lock-clock-'));
@@ -55,10 +73,10 @@ describe('the start lock across a clock change @cap:installer-et-demarrer/moteur
       Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
       vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 18, 10, 0, 0) });
       const dir = mkdtempSync(join(root, 'lock-'));
-      const first = await acquireStartLock('up', { dir });
+      const first = await acquireStartLock('up', { env: { NODALAI_HOME: dir } });
       try {
         vi.setSystemTime(Date.now() + shift);
-        const second = await acquireStartLock('up', { dir }).then(
+        const second = await acquireStartLock('up', { env: { NODALAI_HOME: dir } }).then(
           (lock) => {
             lock.release();
             return null;

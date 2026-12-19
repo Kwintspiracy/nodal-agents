@@ -3,12 +3,14 @@
 // Uses pglite (spinUpTestDb) so no external DB is needed.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import {
   encrypt,
+  readMasterKeyFile,
   _setMasterKeyForTests,
   _resetMasterKeyCacheForTests,
 } from '@nodal-agents/secrets';
@@ -22,8 +24,12 @@ import {
   channelBindings,
   agents,
   webhookTriggers,
+  appSettings,
 } from '../schema/index.ts';
-import { assertMasterKeyRestorable } from '../queries/master-key-guard.ts';
+import {
+  assertMasterKeyRestorable,
+  describeUnreadableSecrets,
+} from '../queries/master-key-guard.ts';
 
 let db: TestDb;
 let userId: string;
@@ -52,11 +58,15 @@ afterEach(() => {
 
 function missingKeyPath(): string {
   tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-masterkey-test-'));
+  // As Nodal opens its folder: private, so a key may be written there.
+  makeFolderPrivate(tmpDir);
   return join(tmpDir, 'secrets.key'); // never written — simulates "missing"
 }
 
 function presentKeyPath(): string {
   tmpDir = mkdtempSync(join(tmpdir(), 'nodalai-masterkey-test-'));
+  // As Nodal opens its folder: private, so a key may be written there.
+  makeFolderPrivate(tmpDir);
   const path = join(tmpDir, 'secrets.key');
   writeFileSync(path, Buffer.alloc(32, 0x22).toString('base64'), 'utf-8');
   return path;
@@ -66,7 +76,7 @@ describe('assertMasterKeyRestorable', () => {
   it('is a no-op when the key file is present, regardless of DB content', async () => {
     await expect(
       assertMasterKeyRestorable(db, { keyPath: presentKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
   });
 
   it('is a no-op when the key is missing but the DB has nothing encrypted (fresh install)', async () => {
@@ -74,7 +84,7 @@ describe('assertMasterKeyRestorable', () => {
     // credentials rows exist yet.
     await expect(
       assertMasterKeyRestorable(db, { keyPath: missingKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
   });
 
   it('throws when the key is missing and a credential row exists', async () => {
@@ -115,7 +125,7 @@ describe('assertMasterKeyRestorable', () => {
 
     await expect(
       assertMasterKeyRestorable(db, { keyPath: missingKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
 
     await db.update(entityLlmKeys).set({ apiKey: '' }).where(eq(entityLlmKeys.entityId, entityId));
   });
@@ -190,7 +200,7 @@ describe('assertMasterKeyRestorable', () => {
 
     await expect(
       assertMasterKeyRestorable(db, { keyPath: missingKeyPath() }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ unreadable: [] });
 
     await db.delete(channelBindings).where(eq(channelBindings.agentId, seed.agentId));
   });
@@ -225,5 +235,143 @@ describe('assertMasterKeyRestorable', () => {
     );
 
     await db.delete(webhookTriggers).where(eq(webhookTriggers.agentId, seed.agentId));
+  });
+});
+
+// ── A key file that is THERE but is not THE key: the stored secrets decide ──
+
+describe('assertMasterKeyRestorable: the stored secrets decide whether a key belongs to the database @cap:installer-et-demarrer/moteur', () => {
+  const keyA = Buffer.alloc(32, 0xa1);
+  const keyB = Buffer.alloc(32, 0xb2);
+  let checkDb: TestDb;
+  let checkUser: string;
+  let dir: string;
+
+  beforeAll(async () => {
+    checkDb = (await spinUpTestDb()).db;
+    checkUser = (await seedMinimal(checkDb)).userId;
+  });
+
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function keyFile(key: Buffer | null): string {
+    // A space and non-ASCII characters, as a real profile folder can have.
+    dir = mkdtempSync(join(tmpdir(), 'nodal clé '));
+    // As Nodal opens its folder: private, so a key may be written there.
+    makeFolderPrivate(dir);
+    const path = join(dir, 'secrets.key');
+    if (key) writeFileSync(path, key.toString('base64'), 'utf-8');
+    return path;
+  }
+
+  /** The settings the database holds: a check writes none (no check value is kept). */
+  async function settings(): Promise<string[]> {
+    return (await checkDb.select({ key: appSettings.key }).from(appSettings)).map((r) => r.key);
+  }
+
+  async function reset(): Promise<void> {
+    await checkDb.delete(credentials).where(eq(credentials.ownerUserId, checkUser));
+  }
+
+  it('a new install: the key file is created at start, and nothing is written to the database', async () => {
+    await reset();
+    const before = await settings();
+    const path = keyFile(null);
+    await assertMasterKeyRestorable(checkDb, { keyPath: path });
+    const created = readMasterKeyFile(path);
+    expect(created).not.toBeNull();
+    expect(await settings()).toEqual(before);
+    // Any key is accepted where nothing is encrypted: there is nothing it could
+    // make unreadable. The key on disk is the one encrypted with afterwards.
+    await assertMasterKeyRestorable(checkDb, { keyPath: keyFile(keyB) });
+    expect(await settings()).toEqual(before);
+  });
+
+  it('a REPLACED key file is refused at start, with the file named, and nothing is rewritten', async () => {
+    await reset();
+    await checkDb.insert(credentials).values({
+      ownerUserId: checkUser,
+      name: 'cred-a',
+      type: 'google-oauth',
+      payload: encrypt('{"accessToken":"x"}', keyA),
+    });
+    const before = await settings();
+    await assertMasterKeyRestorable(checkDb, { keyPath: keyFile(keyA) });
+
+    const replaced = keyFile(keyB);
+    await expect(assertMasterKeyRestorable(checkDb, { keyPath: replaced })).rejects.toThrow(
+      `The master key file ${replaced} is not the key this database was encrypted with: ` +
+        'none of the secrets stored in the database opens with it.',
+    );
+    expect(await settings()).toEqual(before);
+  });
+
+  async function seedTwoKeys(): Promise<void> {
+    // The older secrets, encrypted with the original key (A)...
+    for (const name of ['cred-a1', 'cred-a2']) {
+      await checkDb.insert(credentials).values({
+        ownerUserId: checkUser,
+        name,
+        type: 'google-oauth',
+        payload: encrypt('{"accessToken":"a"}', keyA),
+      });
+    }
+    // ...and one written after A was lost and B minted in its place.
+    await checkDb.insert(credentials).values({
+      ownerUserId: checkUser,
+      name: 'cred-b',
+      type: 'google-oauth',
+      payload: encrypt('{"accessToken":"b"}', keyB),
+    });
+  }
+
+  it('a database holding secrets of TWO keys starts, like before, and says at each start which ones the key does not open', async () => {
+    await reset();
+    await seedTwoKeys();
+    const path = keyFile(keyB);
+    for (const start of [1, 2]) {
+      const report = await assertMasterKeyRestorable(checkDb, { keyPath: path });
+      expect({ start, ...report }).toEqual({
+        start,
+        keyPath: path,
+        total: 3,
+        unreadable: [{ what: 'a stored OAuth credential', count: 2 }],
+      });
+      expect(describeUnreadableSecrets(report)).toBe(
+        `MASTER_KEY_SOME_UNREADABLE: 2 of the 3 secrets stored in the database do not open ` +
+          `with the master key file ${path}: 2 × a stored OAuth credential. They were ` +
+          'encrypted with another key. Nodal started; they stay unreadable until the key ' +
+          'they were encrypted with is put back, or until they are entered again.',
+      );
+    }
+    // With the original key the same database starts too, and the count turns around.
+    const withA = await assertMasterKeyRestorable(checkDb, { keyPath: keyFile(keyA) });
+    expect(withA.unreadable).toEqual([{ what: 'a stored OAuth credential', count: 1 }]);
+  });
+
+  it('a key that opens NOTHING the database holds is refused', async () => {
+    await reset();
+    await checkDb.insert(credentials).values({
+      ownerUserId: checkUser,
+      name: 'cred-a',
+      type: 'google-oauth',
+      payload: encrypt('{"accessToken":"a"}', keyA),
+    });
+    const path = keyFile(keyB);
+    await expect(assertMasterKeyRestorable(checkDb, { keyPath: path })).rejects.toThrow(
+      `The master key file ${path} is not the key this database was encrypted with`,
+    );
+  });
+
+  it('a key file that exists but is malformed is refused as such, never as "missing"', async () => {
+    await reset();
+    const path = keyFile(null);
+    writeFileSync(path, 'not-a-key');
+    await expect(assertMasterKeyRestorable(checkDb, { keyPath: path })).rejects.toThrow(
+      /malformed/,
+    );
+    expect(readFileSync(path, 'utf-8')).toBe('not-a-key');
   });
 });

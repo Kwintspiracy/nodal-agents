@@ -21,10 +21,30 @@
 // ignorer une laisserait les secrets de cette instance lisibles.
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { z } from 'zod';
+import {
+  PRIVATE_FOLDER_ADVICE,
+  PRIVATE_FOLDER_OWNER_ADVICE,
+  PRIVATE_FILE_ENTRY_ADVICE,
+  PrivateFolderError,
+  describePrivacyChange,
+  makeFoldersPrivate,
+  type FolderReader,
+  type FolderToOpen,
+  type PrivacyChange,
+} from './private-folder';
+import { PRIVATE_FOLDER_ENTRIES_ADVICE, secretStateFiles } from './state-files';
 import {
   NODAL_HOME_OVERRIDES,
   type NodalHomeEntry,
@@ -167,23 +187,248 @@ function holdsEntry(file: string, record: NodalInstanceRecord): boolean {
 }
 
 /**
- * OUVRIR le dossier d'une instance : l'inscrire au registre, PUIS le créer.
- * C'est l'unique porte par laquelle un processus commence à écrire dans un
- * dossier de Nodal — le CLI (`ensureConfigDir`), le runner au démarrage
- * (`server.ts`), la clé maîtresse avant d'être écrite (`@nodal-agents/secrets`).
- * Une instance démarrée sans `up` (runner seul, outil de test, `up` mort en
- * route) est donc connue des autres AVANT que la moindre donnée existe.
- * L'inscription d'abord : un dossier qui ne peut pas être créé laisse une
- * entrée périmée, sans effet ; l'ordre inverse laisserait des secrets non
- * déclarés.
+ * OUVRIR le dossier d'une instance : l'inscrire au registre, PUIS le créer,
+ * PUIS le rendre privé. C'est l'unique porte par laquelle un processus
+ * commence à écrire dans un dossier de Nodal — le CLI (`ensureConfigDir`), le
+ * runner au démarrage (`server.ts`), le tableau de bord au démarrage
+ * (`instrumentation-node.ts`), la clé maîtresse avant d'être écrite
+ * (`@nodal-agents/secrets`). Une instance démarrée sans `up` (runner seul,
+ * outil de test, `up` mort en route) est donc connue des autres AVANT que la
+ * moindre donnée existe. L'inscription d'abord : un dossier qui ne peut pas
+ * être créé laisse une entrée périmée, sans effet ; l'ordre inverse laisserait
+ * des secrets non déclarés.
+ *
+ * PRIVÉ (private-folder.ts), à chaque ouverture, en UNE lecture : le dossier,
+ * ses dossiers à liste propre qui existent (`NODAL_HOME_PRIVATE_FOLDERS` ;
+ * ceux qui manquent, créés quand `createFolders` le demande, APRÈS que le
+ * dossier a été lu et accepté, puis lus à leur tour), et les fichiers
+ * porteurs de secret déjà là (`secretStateFiles`), qui reçoivent leur propre
+ * liste s'ils ne l'ont pas (une installation 0.9.11 : ils héritaient de leur
+ * dossier). Ce qui ne peut pas l'être (un dossier ou un fichier d'un autre
+ * compte, une entrée posée sur le dossier qui laisse un autre compte faire plus
+ * que lire, un disque sans droits par utilisateur, un outil au-delà de sa
+ * borne) LÈVE `NodalHomeNotPrivateError` : ce qui démarre Nodal s'arrête là,
+ * avant d'avoir rien démarré ni écrit. Un dossier de la config hors du dossier
+ * de Nodal (NODALAI_CONFIG_PATH) est lu, jamais changé ; ses fichiers secrets
+ * reçoivent leur liste. Ce qui a été changé est rendu, et dit une fois ici ;
+ * une entrée de lecture posée sur un dossier aussi.
  */
 export function openNodalHome(
   env: Env = process.env,
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
-): string {
+  opts: OpenNodalHomeOptions = {},
+): OpenedNodalHome {
   registerNodalInstance(env, userHome, platform);
-  return ensureNodalHome(nodalHome(env, userHome, platform));
+  return makeNodalHomePrivate(env, userHome, platform, opts);
+}
+
+/** How an opening of the Nodal folder treats its folders (`NODAL_HOME_PRIVATE_FOLDERS`). */
+export interface OpenNodalHomeOptions {
+  /**
+   * Create those that are missing (the CLI, under its start lock), once the
+   * folder has been read and accepted, then read them: nothing is created in a
+   * folder Nodal refuses. With or without it, those that exist are read and
+   * opened with the folder, in the same reading; without it, none is created
+   * (the runner, the dashboard, the CLI before its lock).
+   */
+  readonly createFolders?: boolean;
+}
+
+/**
+ * Le dossier de Nodal créé et rendu PRIVÉ, sans l'inscrire : la moitié
+ * d'`openNodalHome` qui n'écrit rien d'autre que des droits, et la seule chose
+ * faite avant le verrou de démarrage du CLI (apps/cli/src/lib/start-lock.ts).
+ * Rien de ce qui est DANS le dossier n'est lu tant qu'on ne le sait pas privé :
+ * un verrou trouvé dans un dossier que d'autres comptes peuvent écrire serait
+ * une donnée écrite par quelqu'un d'autre, et la personne lirait
+ * `START_LOCK_HELD` au lieu de la vraie cause (revue de #1217). Deux démarrages
+ * qui posent les mêmes droits en même temps arrivent au même résultat.
+ * Mêmes refus qu'`openNodalHome`, même lecture unique par processus.
+ */
+export function makeNodalHomePrivate(
+  env: Env = process.env,
+  userHome: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  opts: OpenNodalHomeOptions = {},
+): OpenedNodalHome {
+  const dir = ensureNodalHome(nodalHome(env, userHome, platform));
+  const p = pathFor(platform);
+  const home = p.resolve(dir);
+  const byFolder = new Map<string, string[]>();
+  for (const file of secretStateFiles(env, userHome, platform)) {
+    const folder = p.resolve(p.dirname(file));
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
+  }
+  // Its own folders (the database, the logs, the record of processes) carry
+  // their own list: those that exist are read with the folder. Those that are
+  // missing are created only once the folder has been read and accepted
+  // (`createFolders`): nothing is created in a folder Nodal then refuses.
+  const own = NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => p.join(home, name));
+  const folders: FolderToOpen[] = [
+    { dir, files: byFolder.get(home) ?? [] },
+    ...own.filter((folder) => existsSync(folder)).map((folder) => ({ dir: folder })),
+    // The folder of a config kept elsewhere is the person's: read, never
+    // changed. The secret files in it are Nodal's: given their own list.
+    ...[...byFolder]
+      .filter(([folder]) => folder !== home && existsSync(folder))
+      .map(([folder, files]) => ({ dir: folder, files, folder: 'check' as const })),
+  ];
+  const madePrivate: PrivacyChange[] = [];
+  const readableBy: FolderReader[] = [];
+  try {
+    // Read once per process: known already, this reads nothing.
+    const opened = makeFoldersPrivate(folders);
+    madePrivate.push(...opened.changes);
+    readableBy.push(...opened.readers);
+    const missing = opts.createFolders === true ? own.filter((f) => !existsSync(f)) : [];
+    if (missing.length > 0) {
+      for (const folder of missing) mkdirSync(folder, { recursive: true, mode: 0o700 });
+      // A folder created here had nothing to lose: what it took is not said.
+      const created = makeFoldersPrivate(missing.map((folder) => ({ dir: folder })));
+      readableBy.push(...created.readers);
+    }
+  } catch (err) {
+    if (err instanceof PrivateFolderError) throw new NodalHomeNotPrivateError(err);
+    throw err;
+  }
+  for (const change of madePrivate) console.warn(describePrivacyChange(change));
+  for (const reader of readableBy) {
+    if (own.includes(reader.folder)) {
+      sayOnce(`${reader.who}\n${reader.folder}`, () => describeFolderReader(reader));
+    } else {
+      sayOnce(reader.who, () => describeHomeReader(reader, reader.folder === home));
+    }
+  }
+  return { dir, madePrivate, readableBy };
+}
+
+/**
+ * Ce qu'une ouverture a trouvé : le dossier, les droits qu'elle a dû changer, et
+ * les entrées posées sur un dossier qui laissent un autre compte le lire
+ * (laissées telles quelles, dites une fois par processus et par compte).
+ */
+export interface OpenedNodalHome {
+  readonly dir: string;
+  readonly madePrivate: readonly PrivacyChange[];
+  readonly readableBy: readonly FolderReader[];
+}
+
+/**
+ * Les dossiers de Nodal DANS son dossier qui portent leur propre liste, et ce
+ * qu'ils gardent : la base, les journaux, l'état des processus (SECRET-002,
+ * audit du 07/08/2026 : sans eux, un second compte lisait la base entière). Le
+ * dossier de Nodal les ouvre avec lui, dans la même lecture
+ * (`makeNodalHomePrivate`) ; l'avis ci-dessous les nomme d'après cette même
+ * liste, jamais d'après une liste écrite ailleurs.
+ */
+export const NODAL_HOME_PRIVATE_FOLDERS = [
+  { name: 'pg-data', holds: 'its database' },
+  { name: 'logs', holds: 'its logs' },
+  { name: 'pids', holds: 'the record of its processes' },
+] as const;
+
+/** Le nom d'un dossier de `NODAL_HOME_PRIVATE_FOLDERS`. */
+export type NodalHomePrivateFolder = (typeof NODAL_HOME_PRIVATE_FOLDERS)[number]['name'];
+
+/**
+ * Ce qui a déjà été dit dans ce processus. Sur `globalThis`, comme les dossiers
+ * déjà lus (private-folder.ts) : un module chargé deux fois dans un processus
+ * ne le redit pas.
+ */
+const said: Set<string> = ((): Set<string> => {
+  const slot = Symbol.for('nodal-agents.shared.said-folder-readers');
+  const g = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+  return (g[slot] ??= new Set<string>());
+})();
+
+function sayOnce(key: string, text: () => string): void {
+  if (said.has(key)) return;
+  said.add(key);
+  console.warn(text());
+}
+
+/** Une entrée de lecture posée sur un dossier, en une phrase. */
+export function describeFolderReader(reader: FolderReader): string {
+  return (
+    `The folder ${reader.folder} can be read by ${reader.who}: an entry set on the folder ` +
+    `itself lets them read it (${reader.entry}). Nodal leaves such entries as they are. ` +
+    'To close the folder, remove that entry in its Properties, Security tab.'
+  );
+}
+
+/**
+ * La même, pour le dossier de Nodal (`isHome`) ou celui d'une config gardée
+ * ailleurs : ce qui reste fermé à ce compte, nommé d'après les listes qui le
+ * ferment (les fichiers secrets, `NODAL_HOME_PRIVATE_FOLDERS`).
+ */
+export function describeHomeReader(reader: FolderReader, isHome: boolean): string {
+  const closed = [
+    "Nodal's secret files",
+    ...(isHome ? NODAL_HOME_PRIVATE_FOLDERS.map((f) => f.holds) : []),
+  ];
+  const list =
+    closed.length === 1
+      ? closed[0]
+      : `${closed.slice(0, -1).join(', ')} and ${closed[closed.length - 1]}`;
+  return (
+    `The folder ${reader.folder} can be read by ${reader.who}: an entry set on the folder ` +
+    `itself lets them read it (${reader.entry}). Nodal leaves such entries as they are. ` +
+    `${list} carry their own permissions and stay closed to ${reader.who}; everything else ` +
+    'in the folder can be read by them. ' +
+    'To close the folder, remove that entry in its Properties, Security tab.'
+  );
+}
+
+/** Test-only: forget what was said. */
+export function _forgetSaidReadersForTests(): void {
+  said.clear();
+}
+
+/**
+ * Le dossier de Nodal ne peut pas être privé : ce qui démarre Nodal refuse de
+ * démarrer. Le message porte le code, la raison, et quoi faire.
+ */
+export class NodalHomeNotPrivateError extends Error {
+  readonly code: PrivateFolderError['code'];
+  readonly folder: string;
+  constructor(cause: PrivateFolderError) {
+    super(
+      `${cause.code}: ${cause.message}\n` +
+        (cause.code === 'PRIVATE_FOLDER_NOT_PRIVATE'
+          ? 'Nodal did not start: it does not run from a folder other accounts can open or change.\n' +
+            PRIVATE_FOLDER_ADVICE
+          : cause.code === 'PRIVATE_FOLDER_OTHER_OWNER'
+            ? // Its owner follows a path that is moved: the disk advice would
+              // repair nothing.
+              'Nodal did not start: a path it keeps private belongs to another account.\n' +
+              PRIVATE_FOLDER_OWNER_ADVICE
+            : cause.code === 'PRIVATE_FOLDER_FILE_ENTRIES'
+              ? // The entry is on a secret file: the folder is not the cause,
+                // and another folder would start without that file.
+                'Nodal did not start: one of its secret files carries an entry it cannot remove.\n' +
+                PRIVATE_FILE_ENTRY_ADVICE
+              : cause.code === 'PRIVATE_FOLDER_EXPLICIT_ENTRIES'
+                ? // Entries someone set on the folder: Nodal does not remove them,
+                  // and a disk is not the cause, so the disk advice is not said.
+                  'Nodal did not start: it does not run from a folder other accounts can change.\n' +
+                  PRIVATE_FOLDER_ENTRIES_ADVICE
+                : // Nodal could not read or set the permissions: nothing is said of
+                  // the folder, and moving it would change nothing.
+                  (cause.phase === 'setting'
+                    ? 'Nodal did not start: it does not run from a folder whose permissions it could not finish setting.\n'
+                    : 'Nodal did not start: it does not run from a folder it could not check.\n') +
+                  (cause.code === 'PRIVATE_FOLDER_TOOL_TIMEOUT'
+                    ? 'Try again once the machine is less busy. '
+                    : 'What the tool answered is quoted above. ') +
+                  'If every start stops here, check that the tool named above starts and answers ' +
+                  "in a terminal: Nodal reads and sets the folder's permissions with it."),
+      { cause },
+    );
+    this.name = 'NodalHomeNotPrivateError';
+    this.code = cause.code;
+    this.folder = cause.folder;
+  }
 }
 
 /** Retire l'entrée de l'instance de ces variables ; absente, rien à faire. */

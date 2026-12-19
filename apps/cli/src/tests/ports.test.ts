@@ -429,3 +429,55 @@ describe('formatPortRotation @cap:installer-et-demarrer/moteur', () => {
     expect(lines.filter((l) => l.includes('STILL HELD'))).toHaveLength(1);
   });
 });
+
+describe('planInstallPorts: one decision over the three ports @cap:installer-et-demarrer/moteur', () => {
+  /** Three consecutive bindable ports; the first `held` stay held by this process. */
+  async function consecutive(held: number): Promise<{ base: number; close: () => Promise<void> }> {
+    const { base, servers } = await blockConsecutivePorts(3);
+    const close = (list: ReturnType<typeof createServer>[]) =>
+      Promise.all(list.map((s) => new Promise<void>((r) => s.close(() => r()))));
+    await close(servers.slice(held));
+    return { base, close: () => close(servers.slice(0, held)).then(() => undefined) };
+  }
+
+  it('a web port that must move is moved past the runner and Postgres ports, though neither is listening yet', async () => {
+    const { base, close } = await consecutive(1);
+    try {
+      // Held by our own killed orphan (a ghost): moved, not refused.
+      const plan = await planInstallPorts(
+        { web: base, runner: base + 1, postgres: base + 2 },
+        new Set([base]),
+      );
+      expect(plan.foreign).toEqual([]);
+      expect(plan.moves.map((m) => [m.name, m.from])).toEqual([['web', base]]);
+      expect(plan.moves[0]!.to).toBeGreaterThan(base + 2);
+    } finally {
+      await close();
+    }
+  });
+
+  it('two ports that must move land on two different ports, neither one of the configuration', async () => {
+    const { base, close } = await consecutive(2);
+    try {
+      const plan = await planInstallPorts(
+        { web: base, runner: base + 1, postgres: base + 2 },
+        new Set([base, base + 1]),
+      );
+      expect(plan.moves.map((m) => [m.name, m.from])).toEqual([
+        ['web', base],
+        ['runner', base + 1],
+      ]);
+      const to = plan.moves.map((m) => m.to);
+      expect(new Set(to).size).toBe(2);
+      for (const port of to) expect([base, base + 1, base + 2]).not.toContain(port);
+    } finally {
+      await close();
+    }
+  });
+
+  it('findFreePort never answers a reserved port, free or not', async () => {
+    const base = await findFreePort('runner', 43200);
+    const port = await findFreePort('runner', base, 20, new Set([base, base + 1]));
+    expect(port).toBeGreaterThanOrEqual(base + 2);
+  });
+});

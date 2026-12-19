@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createFileExclusive, createFileExclusiveSync } from '../exclusive-create';
+import { createFileExclusive } from '../exclusive-create';
 
 let dir = '';
 beforeEach(async () => {
@@ -18,9 +18,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
+const codeOf = (create: () => unknown): string | undefined => {
   try {
-    await p;
+    create();
     return undefined;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code;
@@ -29,26 +29,40 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 
 describe('createFileExclusive @cap:travailler-sur-des-fichiers/moteur', () => {
   it('creates the file with the given content and leaves nothing else in the folder', async () => {
-    await createFileExclusive(join(dir, 'a.txt'), 'bonjour\n');
+    createFileExclusive(join(dir, 'a.txt'), 'bonjour\n');
     expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('bonjour\n');
     expect(await readdir(dir)).toEqual(['a.txt']);
   });
 
   it('writes bytes as given', async () => {
-    await createFileExclusive(join(dir, 'b.bin'), new Uint8Array([0, 1, 2, 255]));
+    createFileExclusive(join(dir, 'b.bin'), new Uint8Array([0, 1, 2, 255]));
     expect([...(await readFile(join(dir, 'b.bin')))]).toEqual([0, 1, 2, 255]);
   });
 
   it('refuses an existing file with EEXIST and does not touch its content', async () => {
     await writeFile(join(dir, 'c.txt'), 'à moi');
-    expect(await codeOf(createFileExclusive(join(dir, 'c.txt'), 'autre'))).toBe('EEXIST');
+    expect(codeOf(() => createFileExclusive(join(dir, 'c.txt'), 'autre'))).toBe('EEXIST');
     expect(await readFile(join(dir, 'c.txt'), 'utf8')).toBe('à moi');
     expect(await readdir(dir)).toEqual(['c.txt']);
   });
 
+  it('refuses a name already taken before writing anything: the content is never staged next to it', async () => {
+    await writeFile(join(dir, 'pris.txt'), 'à moi');
+    const staged: string[] = [];
+    const code = codeOf(() =>
+      createFileExclusive(join(dir, 'pris.txt'), 'secret', (path) => {
+        staged.push(path);
+        throw new Error('the writer was called');
+      }),
+    );
+    expect(code).toBe('EEXIST');
+    expect(staged).toEqual([]);
+    expect(await readdir(dir)).toEqual(['pris.txt']);
+  });
+
   it('refuses an existing folder with EEXIST', async () => {
     await mkdir(join(dir, 'd'));
-    expect(await codeOf(createFileExclusive(join(dir, 'd'), 'x'))).toBe('EEXIST');
+    expect(codeOf(() => createFileExclusive(join(dir, 'd'), 'x'))).toBe('EEXIST');
     expect(await readdir(dir)).toEqual(['d']);
   });
 
@@ -64,44 +78,7 @@ describe('createFileExclusive @cap:travailler-sur-des-fichiers/moteur', () => {
       expect((e as NodeJS.ErrnoException).code, String(e)).toBe('EPERM');
       return;
     }
-    expect(await codeOf(createFileExclusive(join(dir, 'lien'), 'x'))).toBe('EEXIST');
-    expect(existsSync(cible), 'the planted link was followed: a file was written').toBe(false);
-  });
-});
-
-describe('createFileExclusiveSync @cap:travailler-sur-des-fichiers/moteur', () => {
-  const syncCode = (f: () => void): string | undefined => {
-    try {
-      f();
-      return undefined;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code;
-    }
-  };
-
-  it('creates the file with the given content and leaves nothing else in the folder', async () => {
-    createFileExclusiveSync(join(dir, 'a.txt'), 'bonjour\n');
-    expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('bonjour\n');
-    expect(await readdir(dir)).toEqual(['a.txt']);
-  });
-
-  it('refuses an existing file with EEXIST and does not touch its content', async () => {
-    await writeFile(join(dir, 'c.txt'), 'à moi');
-    expect(syncCode(() => createFileExclusiveSync(join(dir, 'c.txt'), 'autre'))).toBe('EEXIST');
-    expect(await readFile(join(dir, 'c.txt'), 'utf8')).toBe('à moi');
-    expect(await readdir(dir)).toEqual(['c.txt']);
-  });
-
-  it('refuses a DANGLING symbolic link with EEXIST and never creates its target', async () => {
-    const cible = join(dir, 'hors-du-projet.txt');
-    try {
-      await symlink(cible, join(dir, 'lien'), 'file');
-    } catch (e) {
-      // Même cas que plus haut : sans le privilège, il ne se joue pas, et c'est dit.
-      expect((e as NodeJS.ErrnoException).code, String(e)).toBe('EPERM');
-      return;
-    }
-    expect(syncCode(() => createFileExclusiveSync(join(dir, 'lien'), 'x'))).toBe('EEXIST');
+    expect(codeOf(() => createFileExclusive(join(dir, 'lien'), 'x'))).toBe('EEXIST');
     expect(existsSync(cible), 'the planted link was followed: a file was written').toBe(false);
   });
 });

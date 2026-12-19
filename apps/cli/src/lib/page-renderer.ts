@@ -16,6 +16,7 @@
 
 import chalk from 'chalk';
 import ora from 'ora';
+import { checkNodalFolder } from './start-lock.ts';
 import type { NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
   RENDERER_BUILD_ID,
@@ -171,9 +172,17 @@ export function describeRendererStatus(status: RendererStatus, dir: string): str
   }
 }
 
-/** `nodal-agents renderer install` : installe au premier plan ; code 1 si rien n'est installé. */
-export async function runRendererInstall(): Promise<number> {
-  const outcome = await runInstall(oraReporter(), {});
+/**
+ * `nodal-agents renderer install` : installe au premier plan ; code 1 si rien
+ * n'est installé. Le moteur est un programme que Nodal lance ensuite : le
+ * dossier de Nodal est contrôlé d'abord, comme par `up` (lib/start-lock.ts),
+ * avant que rien n'y soit lu ou écrit, même quand NODALAI_RENDERER_DIR place
+ * le moteur ailleurs. `install` : les options de l'installateur (les tests y
+ * donnent un serveur local à la place de celui des builds).
+ */
+export async function runRendererInstall(install: InstallRendererOptions = {}): Promise<number> {
+  checkNodalFolder(process.env);
+  const outcome = await runInstall(oraReporter(), install);
   return outcome === 'installed' || outcome === 'ready' ? 0 : 1;
 }
 

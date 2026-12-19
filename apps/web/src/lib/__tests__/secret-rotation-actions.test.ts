@@ -17,7 +17,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
 import { eq, and, connectors, entities, entityMembers, mcpServers, users } from '@nodal-agents/db';
-import { encrypt, decrypt, isEncrypted } from '@nodal-agents/secrets';
+import { _setMasterKeyForTests, encrypt, decrypt, isEncrypted } from '@nodal-agents/secrets';
 
 let testDb: TestDb;
 let seed: Awaited<ReturnType<typeof seedMinimal>>;
@@ -65,6 +65,9 @@ vi.mock('@nodal-agents/auth', async (importOriginal) => {
 });
 
 beforeAll(async () => {
+  // The key the dashboard encrypts with, as the start check would have accepted
+  // it: injected, never read from (or created in) a Nodal folder on disk.
+  _setMasterKeyForTests(Buffer.alloc(32, 0x3c));
   const result = await spinUpTestDb();
   testDb = result.db;
   seed = await seedMinimal(testDb);

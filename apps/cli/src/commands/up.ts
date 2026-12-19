@@ -1,6 +1,7 @@
 // up.ts — start everything: postgres, migrations, seed, runner, web, then open browser
 
 import chalk from 'chalk';
+import { stopForeground } from '../lib/foreground-stop.ts';
 import ora from 'ora';
 import open from 'open';
 import { randomBytes } from 'crypto';
@@ -8,14 +9,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   readConfig,
-  writeConfig,
-  mintMissingSecrets,
+  updateConfig,
+  completeConfig,
+  createConfig,
+  newInstallConfig,
   ensureConfigDir,
-  CONFIG_DIR,
   CONFIG_FILE,
   LOG_DIR,
   PG_DATA_DIR,
-  type Config,
+  PROCESSES_FILE,
 } from '../lib/config.ts';
 import {
   startEmbeddedPostgres,
@@ -54,7 +56,6 @@ import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { measuredPort } from '../lib/orphans.ts';
 import { decideStartFromProbes, AlreadyRunningError } from '../lib/already-running.ts';
 import { acquireStartLock, type StartLock } from '../lib/start-lock.ts';
-import { ensureNodalHome } from '@nodal-agents/shared/nodal-home';
 import {
   confirmRecordedPid,
   formatRefusal,
@@ -81,7 +82,11 @@ import {
   ServiceExitedError,
   type SpawnResult,
 } from '../lib/processes.ts';
-import { createClient, assertMasterKeyRestorable } from '@nodal-agents/db';
+import {
+  createClient,
+  assertMasterKeyRestorable,
+  describeUnreadableSecrets,
+} from '@nodal-agents/db';
 import { startHealthWatchdog, type Watchdog } from '../lib/watchdog.ts';
 import { installProbes } from '../lib/install-probes.ts';
 import { LAUNCH_TTL_MINUTES, dashboardEntry } from '../lib/dashboard-link.ts';
@@ -243,11 +248,13 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
   // ── 1. One start at a time (lib/start-lock.ts) ────────────────────────────
   // The lock lives in this instance's folder (NODALAI_HOME), so the folder is
-  // created first if it is missing, and that is ALL that happens before the
-  // lock: no registry entry, no sub-folder, no permission change, no read of
-  // config.json. A second start stops here with START_LOCK_HELD having written
-  // nothing in the folder (review of #1251, pass 2: it used to register the
-  // instance and create pids/, logs/ and pg-data/ first).
+  // created first if it is missing and made private, or `up` is refused with
+  // the folder's own code (NodalHomeNotPrivateError), and that is ALL that
+  // happens before the lock: no registry entry, no sub-folder, no read of
+  // anything in the folder, the lock included (lib/start-lock.ts). A second
+  // start stops here with START_LOCK_HELD having written nothing in the folder
+  // (review of #1251, pass 2: it used to register the instance and create
+  // pids/, logs/ and pg-data/ first).
   //
   // Everything `up` writes there is a read-modify-write — the default config,
   // the migrated secrets, rotated ports, the database password — and two
@@ -259,7 +266,6 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
   // cannot recognise this start (it needs a healthy runner), and a second
   // `up` would take this start's postmaster for an orphan and stop it. Once
   // healthy, that probe is what turns a second `up` away.
-  ensureNodalHome(CONFIG_DIR);
   const startLock = await acquireStartLock('up');
   if (startLock.tookOver !== null) {
     const t = startLock.tookOver;
@@ -279,14 +285,23 @@ export async function runUp(opts: RunUpOptions = {}): Promise<void> {
 
 async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Promise<void> {
   // ── 1.1 Open this instance's home ─────────────────────────────────────────
-  // Every boot, not only the first: an existing config writes nothing, and the
-  // home must still be declared in the per-user registry before Postgres or
-  // the runner touch it (packages/shared/src/nodal-instances.ts, openNodalHome).
-  // A failure stops `up`. Under the lock: a start that loses it writes none of
-  // this.
+  // Every boot, before the config is read or anything else written: the home
+  // is declared in the per-user registry before Postgres or the runner touch
+  // it, and its sub-folders created (packages/shared/src/nodal-instances.ts,
+  // openNodalHome). Under the lock: a start that loses it writes none of this.
+  // Whether the home can be private was decided before the lock (step 1): a
+  // home that cannot be (another account's, a disk without per-user
+  // permissions) never reaches this line. The folder is read once per process
+  // (private-folder.ts): this opening reads nothing again, and neither do the
+  // config writes and the key's creation below, which open it too.
   ensureConfigDir();
 
   // ── 1.2 Load config (write a no-friction default if missing) ──────────────
+  //
+  // `readConfig` answers null for an ABSENT file only. A file that exists but
+  // cannot be read or understood throws here, before anything is started or
+  // written: it holds the only copy of the database password, and treating it
+  // as a first run is what used to write defaults over it (B38-02).
 
   let config = readConfig();
   if (!config) {
@@ -298,30 +313,20 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     //
     // Power users who want LAN / email-auth / a pre-baked LLM key still run
     // `nodal-agents init` explicitly — that path is unchanged.
+    //
+    // `createConfig` refuses when this home already holds an install (a
+    // database, a master key, a last good copy): a missing config there is a
+    // loss to repair, not a first run.
+    const defaultConfig = newInstallConfig();
+    createConfig(defaultConfig);
     console.log(chalk.cyan('  First run — opening the dashboard to finish setup…\n'));
-    const defaultConfig: Config = {
-      // No `llm` section: the browser onboarding sets it via createLlmKeyAction.
-      ports: { web: 3000, runner: 3001, postgres: 25432 },
-      workerSecret: randomBytes(32).toString('hex'),
-      serverActionsKey: randomBytes(32).toString('base64'),
-      // M-4: distinct from workerSecret.
-      authSecret: randomBytes(32).toString('base64'),
-      // loopback derives auth: local-trust (no login/signup). Leave `auth`
-      // unset so resolveAuthMode falls back to the loopback → local-trust map.
-      bind: 'loopback',
-    };
-    writeConfig(defaultConfig);
     config = defaultConfig;
-  } else {
-    // The secrets a config made by an older version lacks (serverActionsKey,
-    // authSecret), added here, under the start lock, before env.ts hands them
-    // to the services. readConfig only reads.
-    const completed = mintMissingSecrets(config);
-    if (completed !== null) {
-      writeConfig(completed);
-      config = completed;
-    }
   }
+
+  // What a config written by an older version lacks (serverActionsKey,
+  // authSecret), minted through the one writer, under the start lock: only the
+  // missing fields, into the config as it is on disk.
+  config = await completeConfig();
 
   // Fail fast on a dangerous config combination (local-trust + LAN bind =
   // unauthenticated RCE surface) BEFORE starting Postgres or spawning any
@@ -802,14 +807,17 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   answerStrangers({ refused: foreign, seen }, CONFIG_FILE, (text) =>
     console.log(chalk.yellow(text)),
   );
-  for (const move of portChanges) config.ports[move.name] = move.to;
+  // This start uses the ports it planned. The file receives the MOVED ones and
+  // nothing else: a field another program changed meanwhile is kept.
+  const movedPorts = Object.fromEntries(portChanges.map(({ name, to }) => [name, to]));
+  config = { ...config, ports: { ...config.ports, ...movedPorts } };
 
   if (portChanges.length > 0) {
     console.log(chalk.yellow('Configured ports unavailable — rotating:'));
     for (const line of formatPortRotation(portChanges)) {
       console.log(line.trimStart().startsWith('-') ? chalk.gray(line) : chalk.yellow(line));
     }
-    writeConfig(config);
+    await updateConfig((current) => ({ ...current, ports: { ...current.ports, ...movedPorts } }));
     console.log(chalk.gray(`  Updated ${CONFIG_FILE}.\n`));
   }
 
@@ -846,9 +854,18 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // password of its own in between.
   let pgPassword = config.postgresPassword;
   if (pgPassword === undefined) {
-    pgPassword = randomBytes(24).toString('base64url');
-    config = { ...config, postgresPassword: pgPassword };
-    writeConfig(config);
+    // Named field, into the config as it is on disk at the write; the value
+    // used is the one the file holds afterwards.
+    const minted = randomBytes(24).toString('base64url');
+    let onDisk = minted;
+    config = await updateConfig((current) => {
+      if (current.postgresPassword !== undefined) {
+        onDisk = current.postgresPassword;
+        return current;
+      }
+      return { ...current, postgresPassword: minted };
+    });
+    pgPassword = onDisk;
   }
 
   const pgSpinner = ora('Starting embedded Postgres…').start();
@@ -893,25 +910,23 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     // itself killed must still have said why it started (issue #111, point 3).
     logLauncherEvent('shutdown', `cause=${cause}`);
     console.log('\n' + chalk.yellow('  Stopping Nodal-Agents…'));
-    // Read the tree BEFORE killing: clearPids() wipes it at the end, and on
-    // Ctrl+C the live parent/child links are already collapsing (see
-    // recordServiceTree for the full account).
-    const recorded = readPids()?.children ?? [];
-    await Promise.allSettled(
-      [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
+    process.exit(
+      await stopForeground({
+        readRecorded: () => readPids()?.children ?? [],
+        stopHeld: async () => {
+          await Promise.allSettled(
+            [running.runner, running.web]
+              .filter((c): c is SpawnResult => c !== null)
+              .map(killSilent),
+          );
+        },
+        sweep: (recorded) => sweepRecordedChildren(recorded),
+        stopDatabase: () => pg.stop(),
+        clearRecord: clearPids,
+        logEvent: (detail) => logLauncherEvent('record-not-cleared', detail),
+        recordPath: PROCESSES_FILE,
+      }),
     );
-    // Whatever the tree walk could no longer reach — in dev that is the Next
-    // server behind the `next dev` launcher, which outlives its own parent.
-    const swept = await sweepRecordedChildren(recorded);
-    if (swept.length > 0) {
-      console.log(chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`));
-    }
-    // Graceful, always: pg.stop() runs `pg_ctl stop -m fast`, which releases the
-    // Win32 shared-memory section. A hard kill here would leak it.
-    await pg.stop();
-    clearPids();
-    console.log(chalk.green('  Stopped. Goodbye!'));
-    process.exit(0);
   };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -980,16 +995,19 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   // ── 3.5 Master-key sanity check (I-6) ─────────────────────────────────────
   // Before anything touches encrypted rows: if ~/.nodalai/secrets.key is
   // missing but the DB already has credentials / LLM keys encrypted with it,
-  // fail loud instead of letting the runner silently mint a replacement key
-  // (which would make all of that data permanently undecryptable). Runs here
-  // — earliest point where both the config dir and the DB are available —
-  // and BEFORE the seed step below or the runner boot (migrateLlmKeysToEncrypted
-  // also calls loadOrCreateMasterKey, but by then it'd be too late to warn).
+  // or present but opening none of them, fail loud; a new install gets its key
+  // here, the only place a key is created (master-key-guard.ts). Runs here —
+  // earliest point where both the config dir and the DB are available — and
+  // BEFORE the seed step below or the runner boot, which checks it again.
+  // Secrets the key does not open are said, and do not stop the start.
 
   {
     const { db, close } = createClient(databaseUrl, { max: 1 });
     try {
-      await assertMasterKeyRestorable(db);
+      const report = await assertMasterKeyRestorable(db);
+      if (report.unreadable.length > 0) {
+        console.log(chalk.yellow(`  ${describeUnreadableSecrets(report)}`));
+      }
     } catch (err) {
       await close();
       await pg.stop();

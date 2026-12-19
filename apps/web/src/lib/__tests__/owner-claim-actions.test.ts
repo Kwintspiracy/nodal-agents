@@ -21,7 +21,7 @@ let seed: Awaited<ReturnType<typeof seedMinimal>>;
 /** Provider injecté dans getAuthProvider — muté par les tests. */
 let currentProvider: unknown = { name: 'local-trust' };
 
-/** Config factice : readNodalaiConfig le lit, mergeNodalaiConfig l'écrit. */
+/** Config factice : readNodalaiConfig le lit, updateNodalaiConfig la change. */
 let fakeConfig: Record<string, unknown> = {};
 
 vi.mock('@/lib/server.ts', () => ({
@@ -55,8 +55,11 @@ vi.mock('@nodal-agents/auth', async (importOriginal) => {
 vi.mock('@/lib/cli-config.ts', () => ({
   NODALAI_CONFIG_PATH: '/tmp/test/config.json',
   readNodalaiConfig: () => fakeConfig,
-  mergeNodalaiConfig: (patch: Record<string, unknown>) => {
-    fakeConfig = { ...fakeConfig, ...patch };
+  updateNodalaiConfig: async (
+    change: (current: Record<string, unknown>) => Record<string, unknown>,
+  ) => {
+    fakeConfig = change(fakeConfig);
+    return fakeConfig;
   },
 }));
 

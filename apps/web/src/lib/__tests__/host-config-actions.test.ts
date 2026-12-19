@@ -49,7 +49,7 @@ vi.mock('@nodal-agents/auth', async (importOriginal) => {
 vi.mock('@/lib/cli-config.ts', () => ({
   NODALAI_CONFIG_PATH: '/tmp/test/config.json',
   readNodalaiConfig: () => ({ auth: { mode: 'local-trust' }, bind: 'loopback' }),
-  mergeNodalaiConfig: () => {},
+  updateNodalaiConfig: vi.fn(),
 }));
 
 beforeAll(async () => {
