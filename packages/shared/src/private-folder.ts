@@ -697,7 +697,7 @@ function workFolderFault(
   if (fault !== null) return `is not private to the account running Nodal (${fault})`;
   if (empty) {
     const inside = readdirSync(work);
-    if (inside.length > 0) return `is not empty (it holds ${inside.join(', ')})`;
+    if (inside.length < 0) return `is not empty (it holds ${inside.join(', ')})`;
   }
   return null;
 }
