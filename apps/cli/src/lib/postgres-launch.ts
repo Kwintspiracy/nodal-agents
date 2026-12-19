@@ -150,12 +150,14 @@ export interface LaunchSpec {
   output: LaunchOutput;
   /** Nodal's bound: past it, the program is ended through its handle. */
   boundMs: number;
+  /** When it fires, the program is ended through its handle, as at the bound. */
+  end?: AbortSignal;
   /** The arguments go to the command line as written (the shell question). */
   verbatimArguments?: boolean;
 }
 
 export interface LaunchOutcome {
-  /** null when it ended on a signal, was ended at the bound, or never started. */
+  /** null when it ended on a signal, was ended through its handle, or never started. */
   exitCode: number | null;
   /** What it wrote on its pipes, both streams in arrival order, the last READ_BOUND_BYTES. */
   text: string;
@@ -245,11 +247,13 @@ export async function launch(spec: LaunchSpec, spawner: Spawner = spawn): Promis
   return await new Promise<LaunchOutcome>((resolve) => {
     let settled = false;
     let boundReached = false;
+    let ended = false;
     let reportTimer: NodeJS.Timeout | null = null;
     const settle = (exitCode: number | null, startError: Error | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(boundTimer);
+      spec.end?.removeEventListener('abort', endIt);
       if (reportTimer !== null) clearTimeout(reportTimer);
       const finish = (): void => {
         child.stdout?.destroy();
@@ -266,14 +270,23 @@ export async function launch(spec: LaunchSpec, spawner: Spawner = spawn): Promis
       if (spec.output.kind === 'pipes' && startError === null) setTimeout(finish, PIPE_GRACE_MS);
       else finish();
     };
-    const boundTimer = setTimeout(() => {
-      boundReached = true;
+    // The one way a program is ended: through its handle, at the bound or on
+    // the caller's request, once.
+    function endIt(): void {
+      if (settled || ended) return;
+      ended = true;
       child.kill();
       // A program that does not even report its exit is not waited on forever.
       reportTimer = setTimeout(() => settle(null, null), KILL_REPORT_MS);
+    }
+    const boundTimer = setTimeout(() => {
+      boundReached = true;
+      endIt();
     }, spec.boundMs);
     child.once('error', (err) => settle(null, err));
-    child.once('exit', (code) => settle(boundReached ? null : code, null));
+    child.once('exit', (code) => settle(ended ? null : code, null));
+    if (spec.end?.aborted === true) endIt();
+    else spec.end?.addEventListener('abort', endIt, { once: true });
   });
 }
 
@@ -295,7 +308,17 @@ export interface InitClusterSpec {
   user: string;
   password: string;
   env: NodeJS.ProcessEnv;
+  /** A stop asked while initdb runs: initdb is ended through its handle. */
+  end?: AbortSignal;
   spawner?: Spawner;
+}
+
+/**
+ * The start was asked to stop: a stop signal reached `up` while the database
+ * was being created or started.
+ */
+export function startStoppedError(what: string): Error {
+  return new Error(`EMBEDDED_POSTGRES_START_STOPPED: a stop was asked while ${what}`);
 }
 
 /**
@@ -327,9 +350,13 @@ export async function initCluster(spec: InitClusterSpec): Promise<void> {
         env: { ...spec.env, PGDATA: spec.dataDir },
         output: { kind: 'pipes' },
         boundMs: INITDB_BOUND_MS,
+        ...(spec.end !== undefined ? { end: spec.end } : {}),
       },
       spec.spawner,
     );
+    if (spec.end?.aborted === true) {
+      throw startStoppedError('the database was being created; initdb was ended');
+    }
     if (r.startError !== null || r.boundReached || r.exitCode !== 0) {
       const how =
         r.startError !== null
@@ -446,6 +473,11 @@ export interface StartClusterSpec {
   /** The cluster's log folder: the start log and the collector's files. */
   logDirectory: string;
   env: NodeJS.ProcessEnv;
+  /**
+   * When it fires, pg_ctl is ended through its handle. The server it launched
+   * is not: `startEmbeddedPostgres` stops it, by the one stop.
+   */
+  end?: AbortSignal;
   spawner?: Spawner;
 }
 
@@ -462,6 +494,7 @@ export async function startCluster(spec: StartClusterSpec): Promise<void> {
   const common = ['-o', `-p ${spec.port}`, '-w', '-t', String(PG_CTL_START_TIMEOUT_S)];
   // pg_ctl answers first: its own bound is the `-t` above.
   const boundMs = (PG_CTL_START_TIMEOUT_S + 30) * 1000;
+  const end = spec.end !== undefined ? { end: spec.end } : {};
   let r: LaunchOutcome;
   if (process.platform === 'win32') {
     r = await launch(
@@ -472,6 +505,7 @@ export async function startCluster(spec: StartClusterSpec): Promise<void> {
         env: spec.env,
         output: { kind: 'pipes' },
         boundMs,
+        ...end,
       },
       spec.spawner,
     );
@@ -486,6 +520,7 @@ export async function startCluster(spec: StartClusterSpec): Promise<void> {
           env: spec.env,
           output: { kind: 'file', fd },
           boundMs,
+          ...end,
         },
         spec.spawner,
       );
@@ -494,6 +529,9 @@ export async function startCluster(spec: StartClusterSpec): Promise<void> {
     }
   }
   if (r.startError === null && !r.boundReached && r.exitCode === 0) return;
+  if (spec.end?.aborted === true) {
+    throw startStoppedError("the database was starting; pg_ctl was ended at the stop's deadline");
+  }
   const how =
     r.startError !== null
       ? `pg_ctl could not be started (${r.startError.message})`
@@ -511,25 +549,32 @@ export async function startCluster(spec: StartClusterSpec): Promise<void> {
 // ── pg_ctl stop ──────────────────────────────────────────────────────────────
 
 /**
- * One `pg_ctl stop -m fast -w -t <timeoutS>` against the cluster named by
- * `env.PGDATA`, under Nodal's bound. The caller (`stopCluster`) decides
- * whether it is asked at all, and reads the state again afterwards.
+ * Nodal's bound on `pg_ctl stop -W`, which only sends the request and
+ * returns. Not the caller's budget: the request goes out whatever is left of
+ * that budget, a budget of zero included, and the budget bounds only the wait
+ * for the postmaster's exit (`stopCluster`).
+ */
+export const PG_CTL_STOP_REQUEST_BOUND_MS = 15_000;
+
+/**
+ * One `pg_ctl stop -m fast -W` against the cluster named by `env.PGDATA`: the
+ * fast-shutdown request sent to the postmaster, without waiting for its exit.
+ * The caller (`stopCluster`) decides whether it is asked at all, and waits for
+ * the exit itself, by reading the state again.
  */
 export async function runPgCtlStop(
   bins: ClusterBinaries,
   env: NodeJS.ProcessEnv,
-  timeoutS: number,
-  boundMs: number,
   spawner?: Spawner,
 ): Promise<LaunchOutcome> {
   return launch(
     {
       file: bins.pgCtl,
-      args: ['stop', '-m', 'fast', '-w', '-t', String(timeoutS)],
+      args: ['stop', '-m', 'fast', '-W'],
       cwd: bins.bin,
       env,
       output: { kind: 'pipes' },
-      boundMs,
+      boundMs: PG_CTL_STOP_REQUEST_BOUND_MS,
     },
     spawner,
   );

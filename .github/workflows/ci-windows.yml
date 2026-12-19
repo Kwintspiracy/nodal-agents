@@ -207,11 +207,17 @@ jobs:
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
         run: pnpm --filter nodal-agents exec tsx src/index.ts renderer install
 
+      # `NODAL_REAL_POSTGRES` (#1263) : la base embarquée DÉMARRE sur ce runner
+      # depuis que `pg_ctl` la lance (il retire les droits d'administrateur que
+      # Postgres refuse, #1260). Un fichier qui a besoin d'un vrai cluster
+      # rougit donc ici s'il n'en obtient pas, au lieu de se sauter, comme sous
+      # Linux (ci.yml).
       - name: Unit tests (${{ matrix.shard }})
         timeout-minutes: 30
         env:
           NODAL_VITEST_REPORT_DIR: ${{ runner.temp }}/vitest-reports
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
+          NODAL_REAL_POSTGRES: '1'
         run: ${{ matrix.run }}
 
       - name: Upload test reports

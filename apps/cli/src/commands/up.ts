@@ -25,10 +25,14 @@ import {
   stopCluster,
   describeStopResult,
   withDatabaseState,
+  databaseStateOf,
   CLUSTER_STOP_BUDGET_MS,
   livePostmasterPid,
   postgresProcessesForDataDir,
+  type PostgresHandle,
+  type StopRequest,
 } from '../lib/postgres.ts';
+import { shutdownReport, stopSignalsOf } from '../lib/stop-signals.ts';
 import {
   probeEmbeddedPostgres,
   hydrateEmbeddedPostgres,
@@ -858,37 +862,118 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
     writeConfig(config);
   }
 
+  // ── 2. The stop signals, then the database ────────────────────────────────
+  // Every stop signal (`stop-signals.ts`) is listened to BEFORE the database's
+  // first launch: from there on something must be stopped, and nothing else in
+  // the process hooks a signal. A handler runs from the event loop, so
+  // `pgStart` below is set before any of them can. A signal during the start asks the start to
+  // stop (`stopRequest`): it ends, stopping what it launched
+  // (`startEmbeddedPostgres`), and `shutdown` says what the database was left
+  // as. After the start, `shutdown` stops the services, then the database.
+  // From here to the ready message there is a lot of waiting: migrations,
+  // seed, and above all the health wait, whose budget is FIVE MINUTES; a
+  // signal anywhere in it is handled the same way.
+  let shutdownRun: Promise<void> | null = null;
+  const stopRequest = new AbortController();
+  const running: { runner: SpawnResult | null; web: SpawnResult | null } = {
+    runner: null,
+    web: null,
+  };
+
+  /**
+   * Tear down whatever is up, in reverse order of start, once. `stopDeadline`
+   * is when the database's stop must be over, counted from the event that
+   * asked for the shutdown: the stop gets what REMAINS of it once the runner
+   * and the web are down, or the start's own stop gets it when the signal
+   * came during the start.
+   */
+  const shutdown = (
+    cause = 'signal',
+    stopDeadline = Date.now() + CLUSTER_STOP_BUDGET_MS,
+  ): Promise<void> =>
+    (shutdownRun ??= (async (): Promise<void> => {
+      // Written BEFORE the teardown, not after: a shutdown that hangs or is
+      // itself killed must still have said why it started (issue #111, point 3).
+      logLauncherEvent('shutdown', `cause=${cause}`);
+      console.log('\n' + chalk.yellow('  Stopping Nodal-Agents…'));
+      stopRequest.abort({ deadline: stopDeadline } satisfies StopRequest);
+      // The start, ended or finished: a handle, or the error that says what
+      // it left.
+      const start = await pgStart.then(
+        (handle) => ({ handle, error: null as unknown }),
+        (error: unknown) => ({ handle: null, error }),
+      );
+      // Read the tree BEFORE killing: clearPids() wipes it at the end, and on
+      // Ctrl+C the live parent/child links are already collapsing (see
+      // recordServiceTree for the full account).
+      const recorded = readPids()?.children ?? [];
+      await Promise.allSettled(
+        [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
+      );
+      // Whatever the tree walk could no longer reach — in dev that is the Next
+      // server behind the `next dev` launcher, which outlives its own parent.
+      const swept = await sweepRecordedChildren(recorded);
+      if (swept.length > 0) {
+        console.log(
+          chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`),
+        );
+      }
+      // The one stop (`stopCluster`): the fast-shutdown request, which releases
+      // the Win32 shared-memory section, then the state read again and said.
+      const stopBudgetMs = Math.max(0, stopDeadline - Date.now());
+      const database =
+        start.handle !== null
+          ? await start.handle.stop(stopBudgetMs)
+          : (databaseStateOf(start.error) ?? {
+              state: 'absent' as const,
+              detail: 'the start ended before it launched the database',
+            });
+      const report = shutdownReport(PG_DATA_DIR, database, stopBudgetMs);
+      // The budget is said with the state: a `still-running` here is the bound
+      // reached, the one line left of it once the launcher is gone.
+      logLauncherEvent('shutdown-database', report.log);
+      for (const line of report.stderr) process.stderr.write(`${line}\n`);
+      clearPids();
+      for (const line of report.stdout) console.log(chalk[line.tone](`  ${line.text}`));
+      // Exit 0 whatever the database was left as, on purpose: this stop was
+      // asked for (a signal, a service that ended), and a supervisor restarts
+      // `up` on a non-zero exit (`autostart.ts`: launchd `KeepAlive` with
+      // `SuccessfulExit` false, systemd `Restart=on-failure`). What was left is
+      // said by the report above, with `nodal-agents down`, which stops it.
+      process.exit(0);
+    })());
+
+  for (const signal of stopSignalsOf(process.platform)) {
+    process.on(signal, () => void shutdown(signal));
+  }
+
   const pgSpinner = ora('Starting embedded Postgres…').start();
-  let pg: Awaited<ReturnType<typeof startEmbeddedPostgres>>;
+  // The cluster is started by pg_ctl and is not a child of this process, on
+  // every system: `--detach` has nothing to release, and a foreground `up`
+  // stops it on a stop signal (`shutdown` above).
+  const pgStart: Promise<PostgresHandle> = startEmbeddedPostgres(
+    undefined,
+    config.ports.postgres,
+    pgPassword,
+    undefined,
+    stopRequest.signal,
+  );
+  let pg: PostgresHandle;
   try {
-    // The cluster is started by pg_ctl and is not a child of this process, on
-    // every system: `--detach` has nothing to release, and a foreground `up`
-    // stops it on Ctrl+C (`shutdown` below).
-    pg = await startEmbeddedPostgres(undefined, config.ports.postgres, pgPassword);
+    pg = await pgStart;
     pgSpinner.succeed(chalk.green(`Postgres ready on port ${config.ports.postgres}`));
   } catch (err) {
+    // A start ended by a stop signal: `shutdown` says what it left, and exits.
+    if (shutdownRun !== null) {
+      pgSpinner.stop();
+      await shutdownRun;
+    }
     pgSpinner.fail('Failed to start Postgres');
     throw err;
   }
   if (pg.passwordReplaced) {
     console.log(chalk.gray("  Replaced the database's original password with this install's own."));
   }
-
-  // ── 2b. Shutdown handlers — registered HERE, not at the end ───────────────
-  // The moment Postgres is up there is something that must be torn down on
-  // Ctrl+C, and from here to the ready message there is a lot of waiting:
-  // migrations, seed, and above all the health wait, whose budget is FIVE
-  // MINUTES. These handlers used to be registered after all of it, so a Ctrl+C
-  // during that window killed the CLI and left the postmaster running — with
-  // its shared-memory section attached to the data dir, which is what makes the
-  // next `up` fail on FATAL "pre-existing shared memory block is still in use".
-  // The one window that is genuinely impatient is therefore the one that had no
-  // handler at all.
-  let shuttingDown = false;
-  const running: { runner: SpawnResult | null; web: SpawnResult | null } = {
-    runner: null,
-    web: null,
-  };
 
   /**
    * An error path after the database started: the database is stopped, and
@@ -898,57 +983,6 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   const stopDatabaseAndThrow = async (err: unknown): Promise<never> => {
     throw withDatabaseState(err, await pg.stop(CLUSTER_STOP_BUDGET_MS));
   };
-
-  /**
-   * Tear down whatever is up, in reverse order of start. Idempotent.
-   * `stopDeadline` is when the database's stop must be over, counted from the
-   * event that asked for the shutdown: the stop gets what REMAINS of it once
-   * the runner and the web are down.
-   */
-  const shutdown = async (
-    cause = 'signal',
-    stopDeadline = Date.now() + CLUSTER_STOP_BUDGET_MS,
-  ): Promise<void> => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    // Written BEFORE the teardown, not after: a shutdown that hangs or is
-    // itself killed must still have said why it started (issue #111, point 3).
-    logLauncherEvent('shutdown', `cause=${cause}`);
-    console.log('\n' + chalk.yellow('  Stopping Nodal-Agents…'));
-    // Read the tree BEFORE killing: clearPids() wipes it at the end, and on
-    // Ctrl+C the live parent/child links are already collapsing (see
-    // recordServiceTree for the full account).
-    const recorded = readPids()?.children ?? [];
-    await Promise.allSettled(
-      [running.runner, running.web].filter((c): c is SpawnResult => c !== null).map(killSilent),
-    );
-    // Whatever the tree walk could no longer reach — in dev that is the Next
-    // server behind the `next dev` launcher, which outlives its own parent.
-    const swept = await sweepRecordedChildren(recorded);
-    if (swept.length > 0) {
-      console.log(chalk.gray(`  Also stopped ${swept.length} background worker(s) they had left`));
-    }
-    // The one stop (`stopCluster`): `pg_ctl stop -m fast`, which releases the
-    // Win32 shared-memory section, then the state read again and said.
-    const stopBudgetMs = Math.max(0, stopDeadline - Date.now());
-    const database = await pg.stop(stopBudgetMs);
-    // The budget is said with the state: a `still-running` here is the bound
-    // reached, the one line left of it once the launcher is gone.
-    logLauncherEvent('shutdown-database', `state=${database.state} budgetMs=${stopBudgetMs}`);
-    clearPids();
-    const settled = database.state === 'stopped' || database.state === 'absent';
-    console.log((settled ? chalk.gray : chalk.yellow)(`  ${describeStopResult(database)}`));
-    console.log(chalk.green('  Stopped. Goodbye!'));
-    // Exit 0 whatever the database was left as, on purpose: this stop was asked
-    // for (a signal, a service that ended), and a supervisor restarts `up` on a
-    // non-zero exit (`autostart.ts`: launchd `KeepAlive` with
-    // `SuccessfulExit` false, systemd `Restart=on-failure`). What was left is
-    // said on the line above, and `nodal-agents down` stops it.
-    process.exit(0);
-  };
-
-  process.on('SIGINT', () => void shutdown('SIGINT'));
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
   const databaseUrl = buildDatabaseUrl(config.ports.postgres, pgPassword);
 
@@ -1410,8 +1444,8 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   });
 
   // ── 10. Stay up until a child exits ───────────────────────────────────────
-  // SIGINT/SIGTERM are already handled — the handlers were registered back at
-  // step 2b, as soon as Postgres came up, so the whole startup window is
+  // The stop signals are already handled: their handlers were registered at
+  // step 2, before the database's start, so the whole startup window is
   // covered and not just this point onwards.
 
   // Keep process alive until a child exits, then shut down
