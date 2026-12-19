@@ -72,29 +72,30 @@ describe('the reader of the processes a test child left, chosen by what the mach
  * What the test reads is which processes still run, and which holds are open,
  * never a count of calls.
  *
- * Its holds imitate `watchProcess` (packages/test-kit/src/process-watch.ts) on
- * WINDOWS, behaviour by behaviour. Windows is the system where a hold pins a
- * process (its number cannot go to another one while the handle is open), so
- * it is where "stopped through a hold still open" means something; on Unix the
- * hold holds nothing and a hold released early would stop the same processes.
+ * The double is the worst of each system for the code it proves, and each cell
+ * of its column says which system it takes from:
+ *   - the HOLD of Windows (`watchProcess`, packages/test-kit/src/process-watch.ts):
+ *     it pins the number while open and throws once released, so it is the
+ *     only system where a hold released too early shows; on Unix the hold
+ *     holds nothing;
+ *   - the SIGNAL of Unix: only SIGKILL surely ends a process; on Windows Node
+ *     ends it forcefully for SIGKILL, SIGTERM, SIGINT and SIGQUIT (its
+ *     `process.kill` documentation).
  *
  * | Behaviour                              | Windows (`process-watch.ts`)                       | Unix (`process-watch.ts`)                 | The double            |
  * |----------------------------------------|----------------------------------------------------|-------------------------------------------|-----------------------|
- * | hold on a number naming nothing        | a dead hold: `alive` false, `kill` false (l.135-142) | a hold whose `alive` is false (l.120-127) | a dead hold, the same |
- * | hold refused for another reason        | throws `watchProcess(pid): OpenProcess error N` (l.144) | never throws                          | `failHold`, Windows text |
- * | `alive()` while held                   | the exit code of the held process (l.155-163)      | `kill(pid, 0)`, EPERM counts (l.101-108)  | the identity held still runs |
- * | `alive()` after the process ended      | false; the number stays pinned while held          | false; the number may be reused           | false; `reuse` throws on a held number |
- * | `alive()` that throws                  | `GetExitCodeProcess` failed: throws `watchProcess(pid): GetExitCodeProcess error N` (l.158-161) | never throws          | `failAlive`, Windows text |
- * | `kill()`                               | through `alive()`, then the signal; `true` when sent (l.150-154, 174-183) | the same (l.126)       | the same              |
- * | process ends between `alive` and signal | ESRCH, `false` (l.181)                            | the same                                  | `endBeforeSignal`     |
- * | `kill()` that throws                   | any error but ESRCH, rethrown (l.182)              | the same                                  | `failKill`, `kill EPERM` |
- * | the signal                             | `process.kill(pid, signal)` (l.177): SIGKILL ends it forcefully (Node's `process.kill` documentation) | delivered; a process may ignore SIGTERM | every process ends on SIGKILL only (Unix's worst case) |
+ * | hold on a number naming nothing        | a dead hold: `alive` false, `kill` false (l.135-142) | a hold whose `alive` is false (l.120-127) | both: `alive` false, `kill` false |
+ * | hold refused for another reason        | throws `watchProcess(pid): OpenProcess error N` (l.144) | never throws                          | Windows: `failHold`, its text |
+ * | `alive()` while held                   | the exit code of the held process (l.155-163)      | `kill(pid, 0)`, EPERM counts (l.101-108)  | both: the identity held still runs |
+ * | `alive()` after the process ended      | false; the number stays pinned while held          | false while the number is not taken up, then true for the process that took it | Windows: false; `reuse` throws on a held number |
+ * | `alive()` that throws                  | `GetExitCodeProcess` failed: throws `watchProcess(pid): GetExitCodeProcess error N` (l.158-161) | never throws          | Windows: `failAlive`, its text |
+ * | `kill()`                               | through `alive()`, then the signal; `true` when sent (l.150-154, 174-183) | the same (l.126)       | both: through `alive()`, `true` when sent |
+ * | process ends between `alive` and signal | ESRCH, `false` (l.181); measured: ten of ten on a CI Windows runner, a held child that ended, `process.kill(pid, 'SIGKILL')` → `kill ESRCH` (run 50424826668) | ESRCH, `false` (l.181) | both: `endBeforeSignal`, `false` |
+ * | `kill()` that throws                   | any error but ESRCH, rethrown (l.182)              | the same                                  | both: `failKill`, `kill EPERM` |
+ * | the signal                             | `process.kill(pid, signal)` (l.177): SIGKILL ends it forcefully (Node's `process.kill` documentation) | delivered; a process may ignore SIGTERM | Unix: only SIGKILL ends a process; another signal leaves and the process runs on |
  * | `alive()` / `kill()` after `release()` | throw `watchProcess(pid): read after release` (l.156, 153) | still answer (`release` does nothing) | Windows: they throw   |
- * | `release()` twice                      | the second does nothing (l.166)                    | does nothing                              | the same              |
- * | `release()` that throws                | never (`CloseHandle`'s answer is not read, l.168)  | never                                     | `failRelease`, to prove the guard of `stopConfirmed` |
- *
- * Not measured: whether Windows answers ESRCH for a process that ended while
- * its handle is held.
+ * | `release()` twice                      | the second does nothing (l.166)                    | does nothing                              | both: the second does nothing |
+ * | `release()` that throws                | never (`CloseHandle`'s answer is not read, l.168)  | never                                     | neither: `failRelease`, to prove the guard of `stopConfirmed` |
  */
 function machine(procs: Record<number, string>) {
   const running = new Map<number, string>(Object.entries(procs).map(([k, v]) => [Number(k), v]));
@@ -137,7 +138,7 @@ function machine(procs: Record<number, string>) {
           running.delete(pid); // ESRCH: it ended on its own, no signal left
           return false;
         }
-        // The signal left; only SIGKILL ends a process here.
+        // The signal left; only SIGKILL ends a process here (Unix's rule).
         if (signal === 'SIGKILL') running.delete(pid);
         return true;
       },
