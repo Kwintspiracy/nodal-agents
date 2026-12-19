@@ -7,9 +7,9 @@
 // gives back otherwise, or cannot run at all. No pattern decides: the shell
 // does. A `$` that starts no expansion is left as it is, and such a folder is
 // not refused; a variable, a backquote, a `"`, a backslash before a backslash
-// are rewritten or stop the line, and are. A name that would make the shell
-// run a command is refused without being handed to it: the command it carries
-// never runs (`shellWouldRunFrom`).
+// are rewritten or stop the line, and are. A name the shell would not leave
+// as it is is refused without being handed to it (`shellWouldRunFrom`); each
+// such form but `$[` comes back rewritten when it is handed over anyway.
 //
 // Nothing but the shell runs: no database, no Node child. Each folder is
 // created under a temporary directory, since the question runs in it. Skipped
@@ -68,7 +68,9 @@ describe.skipIf(ON_WINDOWS)(
     it('every form refused before the shell is asked is one the shell rewrites anyway', async () => {
       // `askTheShell` is the question alone, without the check of the name:
       // each form, handed to the real shell, comes back otherwise or stops the
-      // line. No name the question accepts is lost to the check.
+      // line. No name the question accepts is lost to the check, but one
+      // holding `$[`, which dash and ash leave as it is (refused at a creation
+      // on every POSIX system).
       const forms = {
         substitution: 'a$(echo x)b',
         arithmetic: 'a$((1+1))b',
@@ -89,20 +91,21 @@ describe.skipIf(ON_WINDOWS)(
       );
     });
 
-    it('a name that would make the shell run a command is refused, and the command never runs', async () => {
-      // The question runs in the folder of the binaries: a command that ran
-      // would leave its witness file there.
+    it('a name holding a form the shell would not leave as it is is refused without being handed to it: witness absent', async () => {
+      // The question runs in the folder of the binaries: a witness file there
+      // would say the name was handed over.
+      const env = { ...process.env, NODAL_SH_QUESTION_VAR: 'a[$(touch witness)]' };
       const names = {
         substitution: 'a$(touch witness)b',
         backquotes: 'a`touch witness`b',
         quoteEnded: 'a"; touch witness; "b',
-        // bash: `@P` expands the line as a prompt, where \044 becomes `$`.
         prompt: 'a\\044(touch witness)b${BASH_EXECUTION_STRING@P}c',
+        brackets: 'a$[NODAL_SH_QUESTION_VAR]b',
       };
       const seen: Record<string, string> = {};
       for (const [label, name] of Object.entries(names)) {
         const bin = folder(name);
-        const said = await outcome(refuseFolderTheShellRewrites(bin, process.env));
+        const said = await outcome(refuseFolderTheShellRewrites(bin, env));
         seen[label] = `${said}, witness ${existsSync(join(bin, 'witness')) ? 'present' : 'absent'}`;
       }
       expect(seen).toEqual(

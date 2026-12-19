@@ -173,12 +173,10 @@ describe.runIf(PROBE && ON_WINDOWS)(
       expect(livePostmasterPid(again.dataDir)).toBeNull();
     }, 300_000);
 
-    // `%` is expanded before cmd splits the line: a value carrying a quote
-    // ends the quoted path, and what follows in the name becomes a command.
-    // Such a name is refused without being handed to the shell; the question
-    // runs in the folder of the binaries, where the command would leave its
-    // witness.
-    it('a name that would make the shell run a command: refused, and the command never runs', async () => {
+    // A name the shell would not leave as it is is refused without being
+    // handed to it. The question runs in the folder of the binaries: a
+    // witness file there would say the name was handed over.
+    it('a `%NAME%` defined in the environment: refused without being handed to cmd, witness absent', async () => {
       const { bin, home } = await installIn(`a%${VAR}%&mkdir witness&b`);
       process.env[VAR] = 'q"q';
       const { dataDir, result } = await startFrom(home);
@@ -191,12 +189,23 @@ describe.runIf(PROBE && ON_WINDOWS)(
 
     // `askTheShell` is the question alone, without the check of the name: a
     // `%NAME%` whose NAME is defined, handed to the real cmd, comes back
-    // otherwise. No name the question accepts is lost to the check.
+    // otherwise, also after an undefined one (cmd resumes at the second `%`).
+    // No name the question accepts is lost to the check.
     it('a `%NAME%` refused before cmd is asked is one cmd rewrites anyway', async () => {
-      const bin = join(root, String(n++), `a%${VAR}%b`, 'bin');
-      mkdirSync(bin, { recursive: true });
       process.env[VAR] = 'x';
-      await expect(askTheShell(bin, process.env)).rejects.toThrow(refusal(bin));
+      const seen: Record<string, string> = {};
+      for (const name of [`a%${VAR}%b`, `a%NODAL_FOLDER_PROBE_UNSET%${VAR}%b`]) {
+        const bin = join(root, String(n++), name, 'bin');
+        mkdirSync(bin, { recursive: true });
+        seen[name] = await askTheShell(bin, process.env).then(
+          () => 'passes',
+          (e: unknown) => (e instanceof Error ? e.message.split(':')[0]! : String(e)),
+        );
+      }
+      expect(seen).toEqual({
+        [`a%${VAR}%b`]: 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+        [`a%NODAL_FOLDER_PROBE_UNSET%${VAR}%b`]: 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+      });
     }, 60_000);
 
     it('`%CD%`, which cmd always defines: refused at the creation', async () => {
