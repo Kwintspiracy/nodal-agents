@@ -39,6 +39,7 @@ import {
   runsAsRoot,
   SHELL_QUESTION_TIMEOUT_MS,
   shellQuestionLine,
+  shellWouldRunFrom,
   START_FAILURE_TEXT_MAX_BYTES,
   START_LOG_NAME,
   startCluster,
@@ -611,15 +612,14 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
 
   it('POSIX: a line the shell cannot run is a name it cannot read as written: refused', async () => {
     asPlatform('linux');
-    // The folder is the only part of the line that varies: `a"b` ends the
-    // quotes, and the shell stops on the line.
+    // The folder is the only part of the line that varies: a shell that stops
+    // on the line stopped on the name.
     await expect(
-      refuseBinaryFolder('/opt/a"b/bin', {}, 'create', {
-        spawner: fakeSpawner(exits(2, '', 'sh: 1: Syntax error: Unterminated quoted string\n'))
-          .spawner,
+      refuseBinaryFolder('/opt/a\\/bin', {}, 'create', {
+        spawner: fakeSpawner(exits(2, '', 'sh: 1: Syntax error\n')).spawner,
       }),
     ).rejects.toThrow(
-      /^EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in \/opt\/a"b\/bin,/,
+      /^EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in \/opt\/a\\\/bin,/,
     );
     // A shell that printed the name and still failed gave no clean answer.
     await expect(
@@ -632,8 +632,9 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
   it('Windows: the shell is asked with COMSPEC from the launch env, `/c`, the popen line, verbatim, that env exactly', async () => {
     asPlatform('win32');
     const env = { ComSpec: 'D:\\shells\\cmd.exe', PGDATA: 'x', FOO: '1' };
-    const bin = 'C:\\Users\\a%FOO%b\\bin';
-    const fake = fakeSpawner(exits(0, 'C:/Users/a1b/bin/postgres.exe\r\n'));
+    // `%CD%` is cmd's own, not the environment's: the shell is asked.
+    const bin = 'C:\\Users\\a%CD%b\\bin';
+    const fake = fakeSpawner(exits(0, 'C:/Users/aC:\\pg\\binb/bin/postgres.exe\r\n'));
     const failure = await refuseBinaryFolder(bin, env, 'start', {
       spawner: fake.spawner,
       nodePath: 'C:\\node\\node.exe',
@@ -642,7 +643,7 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
     expect(call.file).toBe('D:\\shells\\cmd.exe');
     expect(call.args).toEqual(['/c', shellQuestionLine('C:\\node\\node.exe', bin)]);
     expect(call.args[1]).toBe(
-      '""C:\\node\\node.exe" -p process.argv[1] "C:/Users/a%FOO%b/bin/postgres.exe""',
+      '""C:\\node\\node.exe" -p process.argv[1] "C:/Users/a%CD%b/bin/postgres.exe""',
     );
     expect(call.options.windowsVerbatimArguments).toBe(true);
     expect(call.options.env).toBe(env);
@@ -651,6 +652,98 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
         "would rewrite that folder's name; Postgres hands it to that shell at every start. " +
         'Install nodal-agents in a folder whose name the shell leaves as it is.',
     );
+  });
+
+  const rewrittenText = (bin: string, when: string): string =>
+    `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+    `would rewrite that folder's name; Postgres hands it to that shell ${when}. ` +
+    'Install nodal-agents in a folder whose name the shell leaves as it is.';
+
+  it('POSIX: a name that would make the shell run a command is refused, and the shell is never started', async () => {
+    asPlatform('linux');
+    const env = { HOME: '/home/someone' };
+    const running = [
+      '/opt/a$(touch w)b/bin',
+      '/opt/a`touch w`b/bin',
+      '/opt/a$((1+1))b/bin',
+      '/opt/a${HOME@P}b/bin',
+      '/opt/a"; touch w; "b/bin',
+    ];
+    for (const bin of running) {
+      const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\n`));
+      const failure = await refuseBinaryFolder(bin, env, 'create', { spawner: fake.spawner }).catch(
+        (e: unknown) => e,
+      );
+      expect({ bin, message: (failure as Error).message, calls: fake.calls.length }).toEqual({
+        bin,
+        message: rewrittenText(bin, 'when it creates the database'),
+        calls: 0,
+      });
+    }
+    // Everything else is the shell's to say: asked, once each.
+    for (const bin of [
+      '/opt/nodal$/bin',
+      '/opt/a$ b/bin',
+      '/opt/a\\b/bin',
+      '/opt/$HOME/bin',
+      "/opt/a'b/bin",
+    ]) {
+      const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\n`));
+      await refuseBinaryFolder(bin, env, 'create', { spawner: fake.spawner });
+      expect({ bin, calls: fake.calls.length }).toEqual({ bin, calls: 1 });
+    }
+  });
+
+  it('Windows: a %NAME% defined in the launch env is refused at both moments, and the shell is never started', async () => {
+    asPlatform('win32');
+    const env = { X: 'q"q', Path: 'C:\\w' };
+    for (const bin of ['C:\\p\\%X%&mkdir w&\\bin', 'C:\\p\\%x%\\bin', 'C:\\a%b%PATH%c\\bin']) {
+      for (const moment of ['create', 'start'] as const) {
+        const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\r\n`));
+        const failure = await refuseBinaryFolder(bin, env, moment, {
+          spawner: fake.spawner,
+          nodePath: 'node',
+        }).catch((e: unknown) => e);
+        expect({
+          bin,
+          moment,
+          message: (failure as Error).message,
+          calls: fake.calls.length,
+        }).toEqual({ bin, moment, message: rewrittenText(bin, 'at every start'), calls: 0 });
+      }
+    }
+    // A name the environment does not define, cmd's own (`%CD%`), a single
+    // `%`, `!X!` (expanded after the line is split), `&`: asked.
+    for (const bin of [
+      'C:\\p\\%Y%\\bin',
+      'C:\\p\\%CD%\\bin',
+      'C:\\100%\\bin',
+      'C:\\p\\!X!\\bin',
+      'C:\\a&b\\bin',
+    ]) {
+      const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\r\n`));
+      await refuseBinaryFolder(bin, env, 'start', { spawner: fake.spawner, nodePath: 'node' });
+      expect({ bin, calls: fake.calls.length }).toEqual({ bin, calls: 1 });
+    }
+  });
+
+  it('shellWouldRunFrom: one rule per shell, whatever the system Nodal runs on', () => {
+    const env = { X: '1' };
+    expect({
+      posixSubstitution: shellWouldRunFrom('/a$(b)', 'linux', env),
+      posixDarwin: shellWouldRunFrom('/a`b`', 'darwin', env),
+      posixPercent: shellWouldRunFrom('/a%X%', 'linux', env),
+      windowsDollar: shellWouldRunFrom('C:\\a$(b)', 'win32', env),
+      windowsDefined: shellWouldRunFrom('C:\\a%X%', 'win32', env),
+      windowsUnset: shellWouldRunFrom('C:\\a%X%', 'win32', { X: undefined }),
+    }).toEqual({
+      posixSubstitution: true,
+      posixDarwin: true,
+      posixPercent: false,
+      windowsDollar: false,
+      windowsDefined: true,
+      windowsUnset: false,
+    });
   });
 
   it("Windows: a ';' anywhere in the path is refused at both moments, said, before the shell is asked", async () => {

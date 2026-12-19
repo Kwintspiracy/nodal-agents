@@ -745,14 +745,16 @@ jobs:
           NODAL_ROOT_PROBE: '1'
           NODAL_REAL_POSTGRES: '1'
         working-directory: apps/cli
+        # In a container job `runner.temp` is the HOST's path, absent in the
+        # container; `$RUNNER_TEMP` is the same folder as mounted inside.
         run: >
           pnpm exec vitest run src/tests/root-refusal-linux.test.ts
-          --reporter=verbose --reporter=json --outputFile=${{ runner.temp }}/root-refusal.json
+          --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/root-refusal.json"
 
       # Without NODAL_ROOT_PROBE every case skips and vitest is green: a case
       # that did not run is red here (--no-skip).
       - name: Every case of the root file ran
         timeout-minutes: 1
         run: >
-          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/root-refusal.json
+          node scripts/expect-tests-ran.mjs --no-skip "$RUNNER_TEMP/root-refusal.json"
           apps/cli/src/tests/root-refusal-linux.test.ts

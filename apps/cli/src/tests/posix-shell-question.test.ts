@@ -7,7 +7,9 @@
 // gives back otherwise, or cannot run at all. No pattern decides: the shell
 // does. A `$` that starts no expansion is left as it is, and such a folder is
 // not refused; a variable, a backquote, a `"`, a backslash before a backslash
-// are rewritten or stop the line, and are.
+// are rewritten or stop the line, and are. A name that would make the shell
+// run a command is refused without being handed to it: the command it carries
+// never runs (`shellWouldRunFrom`).
 //
 // Nothing but the shell runs: no database, no Node child. Each folder is
 // created under a temporary directory, since the question runs in it. Skipped
@@ -15,7 +17,7 @@
 // refusals` job of CI Windows asks the real one).
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { refuseFolderTheShellRewrites } from '../lib/postgres-launch.ts';
@@ -60,6 +62,33 @@ describe.skipIf(ON_WINDOWS)(
         'a`b': 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
         'a"b': 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
         'a\\\\b': 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN',
+      });
+    });
+
+    it('a name that would make the shell run a command is refused, and the command never runs', async () => {
+      // The question runs in the folder of the binaries: a command that ran
+      // would leave its witness file there.
+      const names = {
+        substitution: 'a$(touch witness)b',
+        backquotes: 'a`touch witness`b',
+        quoteEnded: 'a"; touch witness; "b',
+        // bash: `@P` expands the line as a prompt, where \044 becomes `$`.
+        prompt: 'a\\044(touch witness)b${BASH_EXECUTION_STRING@P}c',
+      };
+      const seen: Record<string, { outcome: string; witness: boolean }> = {};
+      for (const [label, name] of Object.entries(names)) {
+        const bin = folder(name);
+        seen[label] = {
+          outcome: await outcome(refuseFolderTheShellRewrites(bin, process.env)),
+          witness: existsSync(join(bin, 'witness')),
+        };
+      }
+      const refusedUnrun = { outcome: 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN', witness: false };
+      expect(seen).toEqual({
+        substitution: refusedUnrun,
+        backquotes: refusedUnrun,
+        quoteEnded: refusedUnrun,
+        prompt: refusedUnrun,
       });
     });
 

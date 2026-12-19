@@ -2,8 +2,11 @@
 # of #1324 run once on GitHub's machines, with the expect-tests-ran --no-skip
 # step they gain, plus the real /bin/sh question. Green by construction: every
 # step is bounded and continue-on-error; the last step of each job prints the
-# verdict of vitest and of expect-tests-ran, and exits 0. Dispatch only; no
-# secret, no artifact, no cache written (setup-node without `cache`).
+# verdict of vitest and of expect-tests-ran, and exits 0. Then, in each job,
+# the check that refuses a name that would make the shell run a command is
+# removed (`mutate-1324.mjs`) and the probe file runs again: its witness case
+# must go red. Dispatch only; no secret, no artifact, no cache written
+# (setup-node without `cache`).
 name: CI Windows
 
 on:
@@ -17,8 +20,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: node:24-bookworm
     # checkout 2 + pnpm 2 + node 2 + install 10 + root cases 20 + check 1
-    # + sh question 3 + check 1 + summary 1 = 42, plus 5.
-    timeout-minutes: 47
+    # + sh question 3 + check 1 + mutation 1 + sh mutated 3 + summary 1 = 46,
+    # plus 5.
+    timeout-minutes: 51
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 2
@@ -50,15 +54,15 @@ jobs:
         shell: bash
         run: >
           pnpm exec vitest run src/tests/root-refusal-linux.test.ts
-          --reporter=verbose --reporter=json --outputFile=${{ runner.temp }}/root-refusal.json
-          2>&1 | tee ${{ runner.temp }}/root-refusal.log
+          --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/root-refusal.json"
+          2>&1 | tee "$RUNNER_TEMP/root-refusal.log"
 
       - name: Every case of the root file ran
         id: root_ran
         timeout-minutes: 1
         continue-on-error: true
         run: >
-          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/root-refusal.json
+          node scripts/expect-tests-ran.mjs --no-skip "$RUNNER_TEMP/root-refusal.json"
           apps/cli/src/tests/root-refusal-linux.test.ts
 
       - name: The real /bin/sh asked about the folder
@@ -69,16 +73,32 @@ jobs:
         shell: bash
         run: >
           pnpm exec vitest run src/tests/posix-shell-question.test.ts
-          --reporter=verbose --reporter=json --outputFile=${{ runner.temp }}/sh-question.json
-          2>&1 | tee ${{ runner.temp }}/sh-question.log
+          --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/sh-question.json"
+          2>&1 | tee "$RUNNER_TEMP/sh-question.log"
 
       - name: Every case of the sh file ran
         id: sh_ran
         timeout-minutes: 1
         continue-on-error: true
         run: >
-          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/sh-question.json
+          node scripts/expect-tests-ran.mjs --no-skip "$RUNNER_TEMP/sh-question.json"
           apps/cli/src/tests/posix-shell-question.test.ts
+
+      - name: Mutation, the check removed
+        timeout-minutes: 1
+        continue-on-error: true
+        run: node .github/measure/mutate-1324.mjs
+
+      - name: The real /bin/sh asked, the check removed (witness case red expected)
+        id: sh_mut_vitest
+        timeout-minutes: 3
+        continue-on-error: true
+        working-directory: apps/cli
+        shell: bash
+        run: >
+          pnpm exec vitest run src/tests/posix-shell-question.test.ts
+          --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/sh-mutated.json"
+          2>&1 | tee "$RUNNER_TEMP/sh-mutated.log"
 
       - name: Summary
         if: always()
@@ -86,16 +106,18 @@ jobs:
         continue-on-error: true
         run: |
           echo "MEASURE root vitest-step=${{ steps.root_vitest.outcome }} no-skip-step=${{ steps.root_ran.outcome }}"
-          node .github/measure/summary-1324.mjs root ${{ runner.temp }}/root-refusal.log ${{ runner.temp }}/root-refusal.json apps/cli/src/tests/root-refusal-linux.test.ts || true
+          node .github/measure/summary-1324.mjs root "$RUNNER_TEMP/root-refusal.log" "$RUNNER_TEMP/root-refusal.json" apps/cli/src/tests/root-refusal-linux.test.ts || true
           echo "MEASURE sh vitest-step=${{ steps.sh_vitest.outcome }} no-skip-step=${{ steps.sh_ran.outcome }}"
-          node .github/measure/summary-1324.mjs sh ${{ runner.temp }}/sh-question.log ${{ runner.temp }}/sh-question.json apps/cli/src/tests/posix-shell-question.test.ts || true
+          node .github/measure/summary-1324.mjs sh "$RUNNER_TEMP/sh-question.log" "$RUNNER_TEMP/sh-question.json" apps/cli/src/tests/posix-shell-question.test.ts || true
+          echo "MEASURE sh-mutated vitest-step=${{ steps.sh_mut_vitest.outcome }}"
+          node .github/measure/summary-1324.mjs sh-mutated "$RUNNER_TEMP/sh-mutated.log" "$RUNNER_TEMP/sh-mutated.json" apps/cli/src/tests/posix-shell-question.test.ts || true
           exit 0
 
   windows-install-folder-refusals:
     runs-on: windows-2025-vs2026
     # checkout 2 + pnpm 2 + node 2 + install 10 + read 1 + cases 40 + check 1
-    # + put back 1 + summary 1 = 60, plus 5.
-    timeout-minutes: 65
+    # + mutation 1 + cases mutated 15 + put back 1 + summary 1 = 76, plus 5.
+    timeout-minutes: 81
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 2
@@ -145,6 +167,23 @@ jobs:
           node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/install-folder.json
           apps/cli/src/tests/install-folder-refusal-windows.test.ts
 
+      - name: Mutation, the check removed
+        timeout-minutes: 1
+        continue-on-error: true
+        run: node .github/measure/mutate-1324.mjs
+
+      - name: Install folders, the check removed (witness case red expected)
+        id: folder_mut_vitest
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          NODAL_INSTALL_FOLDER_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+        working-directory: apps/cli
+        run: |
+          pnpm exec vitest run src/tests/install-folder-refusal-windows.test.ts --reporter=verbose --reporter=json --outputFile=${{ runner.temp }}/install-folder-mutated.json 2>&1 | Tee-Object -FilePath "${{ runner.temp }}\install-folder-mutated.log"
+          exit $LASTEXITCODE
+
       - name: Delayed expansion of cmd put back as the image has it
         if: always()
         timeout-minutes: 1
@@ -162,4 +201,6 @@ jobs:
         run: |
           echo "MEASURE folder vitest-step=${{ steps.folder_vitest.outcome }} no-skip-step=${{ steps.folder_ran.outcome }}"
           node .github/measure/summary-1324.mjs folder "${{ runner.temp }}\install-folder.log" "${{ runner.temp }}\install-folder.json" apps/cli/src/tests/install-folder-refusal-windows.test.ts
+          echo "MEASURE folder-mutated vitest-step=${{ steps.folder_mut_vitest.outcome }}"
+          node .github/measure/summary-1324.mjs folder-mutated "${{ runner.temp }}\install-folder-mutated.log" "${{ runner.temp }}\install-folder-mutated.json" apps/cli/src/tests/install-folder-refusal-windows.test.ts
           exit 0
