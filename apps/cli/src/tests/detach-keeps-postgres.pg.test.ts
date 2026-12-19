@@ -18,7 +18,7 @@
 // postmaster while its launcher still lived, never by a pid read from the
 // lockfile (#841).
 
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const home = await vi.hoisted(async () => {
   const fs = await import('node:fs');
@@ -30,7 +30,15 @@ const home = await vi.hoisted(async () => {
 });
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -104,7 +112,9 @@ async function launch(mode: Mode): Promise<Launched> {
       const postmaster = pid === null ? null : await watchProcess(pid);
       if (postmaster !== null) held.push(postmaster);
       launchers.push(child);
-      return { pid, postmaster, child, exited, output: () => output };
+      const launched = { pid, postmaster, child, exited, output: () => output };
+      launchedThisCase.push(launched);
+      return launched;
     });
   } finally {
     unregisterTestCluster(entry);
@@ -168,6 +178,38 @@ async function selectTwo(): Promise<number> {
 const held: ProcessWatch[] = [];
 /** Every launcher of this file, killed in `afterAll` if still there. */
 const launchers: ChildProcess[] = [];
+
+/**
+ * What a failed case leaves to read (#1297): what each launcher of the case
+ * said, and every log under this file's home (the launcher's, the cluster's
+ * own). Printed only when the case fails.
+ */
+const launchedThisCase: Launched[] = [];
+
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? filesUnder(path) : [path];
+  });
+}
+
+beforeEach(({ onTestFailed }) => {
+  launchedThisCase.length = 0;
+  onTestFailed(() => {
+    const parts: string[] = ['==== DIAGNOSTIC of the failed case (#1297) ===='];
+    for (const l of launchedThisCase)
+      parts.push(`---- launcher, postmaster pid ${String(l.pid)} ----`, l.output());
+    for (const file of [...filesUnder(join(home, 'logs')), ...filesUnder(`${PG_DATA_DIR}-logs`)]) {
+      const text = readFileSync(file, 'utf8').split('\n');
+      parts.push(
+        `---- ${file} (last ${Math.min(text.length, 300)} lines) ----`,
+        text.slice(-300).join('\n'),
+      );
+    }
+    console.error(parts.join('\n'));
+  });
+});
 
 /**
  * A postmaster a case left running: stopped by the one stop, then, as a last

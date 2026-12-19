@@ -24,7 +24,7 @@
 // died, and `init` rewriting config.json over an install that already has its
 // database.
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
   existsSync,
@@ -33,6 +33,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -99,6 +100,52 @@ interface Install {
 
 /** Every install this file made, so that `afterAll` can prove its cluster is gone. */
 const installs: Install[] = [];
+
+/**
+ * What a failed case leaves to read (#1297): every `up` it launched, with what
+ * it said and how it ended, and the logs of every install it made (the
+ * launcher's and the cluster's own, under `<home>/logs`). Printed only when
+ * the case fails, before `afterAll` removes the folders: a red that cannot be
+ * explained is a red nobody can fix.
+ */
+const launchedThisCase: { home: string; pid: number; launched: Launched }[] = [];
+let installsBeforeCase = 0;
+
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? filesUnder(path) : [path];
+  });
+}
+
+function caseDiagnostic(): string {
+  const parts: string[] = ['==== DIAGNOSTIC of the failed case (#1297) ===='];
+  for (const { home, pid, launched } of launchedThisCase) {
+    parts.push(
+      `---- up pid=${pid} in ${home}, exit ${String(launched.exitCode())} ----`,
+      launched.output(),
+    );
+  }
+  for (const install of installs.slice(installsBeforeCase)) {
+    for (const file of filesUnder(join(install.home, 'logs'))) {
+      const text = readFileSync(file, 'utf8').split('\n');
+      parts.push(
+        `---- ${file} (last ${Math.min(text.length, 300)} lines) ----`,
+        text.slice(-300).join('\n'),
+      );
+    }
+  }
+  return parts.join('\n');
+}
+
+beforeEach(({ onTestFailed }) => {
+  launchedThisCase.length = 0;
+  installsBeforeCase = installs.length;
+  onTestFailed(() => {
+    console.error(caseDiagnostic());
+  });
+});
 
 /**
  * The folder is removed only once no postmaster of ours runs out of it:
@@ -359,7 +406,9 @@ function launch(install: Install): Launched {
       resolve();
     }),
   );
-  return { child, output: () => output, exitCode: () => exitCode, exited };
+  const launched = { child, output: () => output, exitCode: () => exitCode, exited };
+  launchedThisCase.push({ home: install.home, pid: child.pid ?? 0, launched });
+  return launched;
 }
 
 /**
