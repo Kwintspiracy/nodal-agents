@@ -1057,6 +1057,41 @@ describe('planPrivacy: what is read decides what is written @cap:installer-et-de
     });
   });
 
+  // The state of a real installation of 0.9.11, read on it (#1217), SIDs
+  // replaced: the folder protected, the account's full control handed down,
+  // and one read entry a third-party tool set for its own group; the database,
+  // the logs and the record of processes protected, the account alone; the
+  // config and the key inheriting both entries; no last good copy yet.
+  it('Windows, the state of a real 0.9.11 installation: the folders untouched, the group returned, each secret file given its own list by the two calls, no /reset', () => {
+    const GROUP = 'S-1-5-21-1-2-3-1010';
+    const config = `${D}\\config.json`;
+    const key = `${D}\\secrets.key`;
+    const inherited = `O:${ME}G:${ME}D:AI(A;ID;FA;;;${ME})(A;ID;0x1200a9;;;${GROUP})`;
+    expect(
+      planPrivacy(
+        D,
+        folder(`O:${ME}G:${ME}D:PAI(A;OICI;FA;;;${ME})(A;OICI;0x1200a9;;;${GROUP})`, [
+          [config, inherited],
+          [key, inherited],
+        ]),
+      ),
+    ).toEqual({
+      change: [config, key],
+      why: `${config}: its access list lets other accounts in (${GROUP}: ${inherited.slice(inherited.indexOf('D:'))}); ${key}: its access list lets other accounts in (${GROUP}: ${inherited.slice(inherited.indexOf('D:'))})`,
+      icacls: [...OWN(config), ...OWN(key)],
+      readers: [{ folder: D, who: GROUP, entry: `(A;OICI;0x1200a9;;;${GROUP})` }],
+    });
+    for (const sub of ['pg-data', 'logs', 'pids']) {
+      const dir = `${D}\\${sub}`;
+      expect(planPrivacy(dir, folder(`O:${ME}G:${ME}D:PAI(A;OICI;FA;;;${ME})`, []))).toEqual({
+        change: [],
+        why: '',
+        icacls: [],
+        readers: [],
+      });
+    }
+  });
+
   it('a folder read, never changed (a config kept elsewhere): what it would need refuses the whole; its secret files still get their list', () => {
     const open = folder(`O:${ME}D:AI(A;OICIID;FR;;;BU)(A;OICIID;FA;;;${ME})`, [
       ['C:\\n\\f', `O:${ME}D:AI(A;ID;FA;;;${ME})`],

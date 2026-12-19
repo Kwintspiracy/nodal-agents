@@ -70,6 +70,16 @@ function sddlOf(path: string): string {
   ).trim();
 }
 
+function accountSid(): string {
+  const out = execFileSync(windowsTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+    encoding: 'utf-8',
+    windowsHide: true,
+  });
+  const sid = /"(S-1-[0-9-]+)"\s*$/.exec(out.trim())?.[1];
+  if (sid === undefined) throw new Error(`whoami.exe answered: ${out}`);
+  return sid;
+}
+
 function signal(name: string, text = ''): void {
   writeFileSync(join(SHARED!, name), text);
 }
@@ -94,24 +104,32 @@ describe.runIf(RUNS_HERE)(
 
     it('a read entry set on the folder: Nodal starts and says it; the secret files of 0.9.11 and every new one get their own list', async () => {
       try {
+        // The folder as it was read on a real 0.9.11 installation: protected,
+        // the account's full control handed down, and the read entry the
+        // third-party tool set for its group, handed down too.
         const home = join(SHARED!, 'home');
         mkdirSync(home);
+        icacls(home, '/grant:r', `*${accountSid()}:(OI)(CI)F`);
+        icacls(home, '/inheritance:r');
+        icacls(home, '/grant', `*${GROUP}:(OI)(CI)RX`);
+        // Its files as they were: inheriting both entries.
         const config = join(home, 'config.json');
         const key = join(home, 'secrets.key');
         writeFileSync(config, JSON.stringify({ n: 0, s: 'OLD-CONFIG' }));
         writeFileSync(key, 'OLD-KEY');
-        // An entry set on the file itself for the group: what the two calls
-        // leave in place (measured), so /reset must come first.
+        // Beyond that installation: an entry set on the key itself for the
+        // group, which the two calls leave in place (measured), so /reset
+        // must come first.
         icacls(key, '/grant', `*${GROUP}:R`);
-        // The entry the third-party tool set: read, handed down.
-        icacls(home, '/grant', `*${GROUP}:(OI)(CI)RX`);
+        const folderBefore = sddlOf(home);
         signal('before');
         await readerSaid('before-read', 240);
 
         const opened = openNodalHome({ NODALAI_HOME: home }, userHome());
         expect(opened.readableBy).toEqual([expect.objectContaining({ folder: home, who: GROUP })]);
-        // The folder keeps the entry, said; the secret files carry their own list.
-        expect(sddlOf(home)).toContain(`;;;${GROUP})`);
+        // The folder untouched, its entry said; the secret files carry their own list.
+        expect(sddlOf(home)).toBe(folderBefore);
+        expect(folderBefore).toContain(`;;;${GROUP})`);
         for (const f of [config, key]) {
           const sddl = sddlOf(f);
           expect(sddl, f).toMatch(/D:PAI?\(/);
