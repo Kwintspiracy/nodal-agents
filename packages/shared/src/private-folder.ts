@@ -66,8 +66,8 @@
 // 0,8 s froid, pour TOUS les dossiers d'une ouverture ensemble
 // (`makeFoldersPrivate` : le dossier de Nodal, ses dossiers à liste propre,
 // celui d'une config gardée ailleurs) ; une écriture, au plus deux icacls.exe
-// par dossier, chacun une passe sur tout ce qu'il contient (1,4 à 2,2 s pour
-// 20 000 fichiers sous un compte ordinaire sur CI Windows), deux ou trois par
+// par dossier, chacun une passe sur tout ce qu'il contient (1,7 à 2,2 s par
+// appel pour 20 000 fichiers sur CI Windows, run 50439925145), deux ou trois par
 // fichier secret, puis UNE lecture d'après pour les dossiers changés. Un
 // dossier est lu UNE fois par processus (`knownPrivate`, plus bas) : un
 // démarrage lit trois fois, une par processus qui l'ouvre (`up`, le runner, le
@@ -82,12 +82,21 @@
 // nombre de dossiers : l'écriture de TOUS les dossiers d'une ouverture et leur
 // relecture partagent la seconde (avant #1217, chaque dossier avait la sienne).
 // Le cas le plus lourd est la base (`pg-data`), deux appels qui passent chacun
-// sur tout ce qu'elle contient : au rythme mesuré (1,4 à 2,2 s pour 20 000
-// fichiers par appel, compte ordinaire, CI Windows), 120 s couvrent environ
-// 550 000 fichiers, les autres dossiers et la relecture comptés à part. Une base
-// plus grande sur une machine aussi lente ferait refuser, avec ce code, le
-// démarrage qui doit la couper ; un appel coupé laisse la liste du dossier
-// telle qu'elle était (mesuré), et le démarrage suivant refait le même travail. Un outil qui échoue
+// sur tout ce qu'elle contient : au rythme mesuré (`/grant:r` et
+// `/inheritance:r`, 1,7 à 2,2 s par appel pour 20 000 fichiers, compte du
+// runner et compte ordinaire, CI Windows, run 50439925145), 120 s couvrent
+// environ 550 000 fichiers, les autres dossiers et la relecture comptés à part.
+// Au-delà, sur une machine aussi lente, le démarrage est refusé
+// (`PRIVATE_FOLDER_TOOL_TIMEOUT`) à CHAQUE fois, tant que la base n'a pas sa
+// liste : il faut la poser à la main. Seule une base qui n'est pas déjà privée
+// prend ce chemin ; celle qu'a laissée `main` l'est (lu sur une installation
+// réelle). Qu'un appel coupé laisse la
+// liste du dossier lui-même telle qu'elle était est DÉDUIT pour ces deux
+// appels : mesuré pour `/restore` (run 50409525320) et pour `/remove:g` (run
+// 50439925145), Windows passant la liste aux fichiers avant de la poser sur le
+// dossier ; jamais mesuré pour `/grant:r` ni `/inheritance:r`. Si `/grant:r`
+// finit et que `/inheritance:r` est coupé, le dossier garde ses entrées héritées
+// (déduit) : vu non privé, refait au démarrage suivant. Un outil qui échoue
 // est une autre erreur (`PRIVATE_FOLDER_TOOL_FAILED`) : Nodal n'a pas pu lire
 // ou poser les droits, ce qui ne dit rien du dossier.
 
@@ -898,7 +907,9 @@ function faultOf(
  * its three entries set, then inheritance cut when it must be; then each
  * secret file given its own list (`secretFileCalls`). Each
  * call on the folder is one pass over what it holds; a call cut short leaves
- * the folder's own list as it was (measured on 20,000 files, CI Windows), so a
+ * the folder's own list as it was (inferred for these two calls: measured on
+ * 20,000 files for `/restore`, run 50409525320, and `/remove:g`, run
+ * 50439925145, never for `/grant:r` or `/inheritance:r`), so a
  * pass cut short is seen as not private, and done again, at the next opening.
  *
  * POSIX: one `chmod` per path, the folder first.
