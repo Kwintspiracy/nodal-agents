@@ -2,12 +2,15 @@
 //
 // Prints, for one lot run by run-lot.mjs, every line that starts with
 // `MEASURE <label>`:
-//   - the `Test Files` and `Tests` lines (with the package, under turbo);
+//   - the `Test Files`, `Tests` and `Duration` lines (with the package, under
+//     turbo): the durations compared with main are these;
 //   - each failed file with its first error;
 //   - each TEST_PROFILE_NOT_REMOVED and SANDBOX_NOT_RELEASED line;
 //   - the profile removals the guard timed (NODAL_MEASURE_PROFILE), and any
 //     process still naming a profile when it was removed (Linux);
-//   - the lot's duration and exit code;
+//   - the lot's duration and exit code, and its share of the bound main gives
+//     the same command (CI_STEP_BOUND_MINUTES): the lot runs the step's exact
+//     command, so the comparison is direct;
 //   - the entries of the runner's temporary directory before and after, with
 //     the prefixes of the new ones;
 //   - from the vitest reports (NODAL_VITEST_REPORT_DIR): files per package and
@@ -50,10 +53,21 @@ function main() {
       return m ? { pkg: m[1], text: m[2] } : { pkg: '', text: l };
     });
 
-  // Verdict lines.
+  const bound = Number(process.env['CI_STEP_BOUND_MINUTES']);
+  if (Number.isFinite(bound) && bound > 0) {
+    const share = rec.durationMs / (bound * 60_000);
+    say(
+      `main's bound for this command: ${bound} min; the lot took ${Math.round(share * 100)} % of it${share >= 1 ? ' (OVER the bound: red on main)' : share >= 0.7 ? ' (NEAR the bound)' : ''}`,
+    );
+  } else {
+    say("main's bound for this command: not given (CI_STEP_BOUND_MINUTES)");
+  }
+
+  // Verdict and duration lines.
   for (const { pkg, text } of lines) {
     const t = text.trim();
-    if (/^Test Files\b/.test(t) || /^Tests\s/.test(t)) say(`${pkg ? `${pkg}: ` : ''}${t}`);
+    if (/^Test Files\b/.test(t) || /^Tests\s/.test(t) || /^Duration\s/.test(t))
+      say(`${pkg ? `${pkg}: ` : ''}${t}`);
   }
 
   // Failed files, each with its first error.

@@ -9,10 +9,12 @@ name: CI Windows
 # ci-windows.yml on Linux and Windows — the six `test` lots of each system, the
 # `.pg` step of the `build` job, `console-windows`, `sandbox-windows` — and
 # prints what they say, without ever turning red:
-#   - every step that runs something is `continue-on-error: true`;
+#   - EVERY step, the `uses:` ones included, is `continue-on-error: true` and
+#     bounded by `timeout-minutes`;
 #   - each lot goes through scripts/measure/test-profile-guard/run-lot.mjs,
 #     which always exits 0, and summary.mjs, which always exits 0;
-#   - job bounds are well above the sum of their steps.
+#   - each job's bound is above the SUM of its steps' bounds, so no job is
+#     ever cancelled by its own bound.
 # Every answer is a `MEASURE <lot>` line of the job log.
 #
 # Nothing else: no secret, no artifact, no cache written (caches are only
@@ -53,19 +55,29 @@ jobs:
             run: pnpm exec turbo run test --continue=dependencies-successful --filter=!@nodal-agents/web --filter=!@nodal-agents/runner --filter=!@nodal-agents/tools --filter=!@nodal-agents/bench
     name: measure test (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
-    # Install 15 + renderer 5 + lot 60 + summary 2 + setup 5, rounded up.
-    timeout-minutes: 100
+    # Steps: checkout 5 + pnpm 3 + node 5 + turbo cache 10 + install 15 + renderer
+    # cache 5 + userns 1 + renderer 5 + lot 60 + summary 2 = 111, + 9 for the
+    # job's own setup and post steps.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
 
       - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
 
       # No `cache:` here: setup-node would SAVE the pnpm store at the end.
       - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
         with:
           node-version: '24'
 
       - uses: actions/cache/restore@v4
+        continue-on-error: true
+        timeout-minutes: 10
         with:
           path: .turbo/cache
           key: measure-never-saved-${{ github.run_id }}
@@ -78,6 +90,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - uses: actions/cache/restore@v4
+        continue-on-error: true
+        timeout-minutes: 5
         if: startsWith(matrix.shard, 'packages')
         with:
           path: .cache/page-renderer
@@ -112,24 +126,36 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          # The bound of the same command in main's workflows.
+          CI_STEP_BOUND_MINUTES: ${{ runner.os == 'Linux' && '10' || '30' }}
         run: node scripts/measure/test-profile-guard/summary.mjs ${{ matrix.shard }}
 
   # ── The `.pg` step of ci.yml's `build` job ──────────────────────────────────
   build-pg:
     name: measure build (.pg step)
     runs-on: ubuntu-24.04
-    # Install 15 + build 15 + lot 30 + check 2 + summary 2 + setup 5, rounded up.
-    timeout-minutes: 80
+    # Steps: checkout 5 + pnpm 3 + node 5 + turbo cache 10 + install 15 + build 15
+    # + lot 30 + check 2 + summary 2 = 87, + 8 for setup and post steps.
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
 
       - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
 
       - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
         with:
           node-version: '24'
 
       - uses: actions/cache/restore@v4
+        continue-on-error: true
+        timeout-minutes: 10
         with:
           path: .turbo/cache
           key: measure-never-saved-${{ github.run_id }}
@@ -169,20 +195,30 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          # The bound of the same command in main's workflows.
+          CI_STEP_BOUND_MINUTES: '12'
         run: node scripts/measure/test-profile-guard/summary.mjs up-stop-signals
 
   # ── ci.yml's `sandbox-windows` ──────────────────────────────────────────────
   sandbox-windows:
     name: measure sandbox-windows
     runs-on: windows-11-arm
-    # Install 20 + tier 2 + lot 30 + summary 2 + setup 5, rounded up.
-    timeout-minutes: 70
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 20 + tier 2 + lot 30 + summary 2
+    # = 67, + 8 for setup and post steps.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
 
       - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
 
       - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
         with:
           node-version: '26'
 
@@ -222,6 +258,9 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          # The bound of the same command in main's workflows.
+          CI_STEP_BOUND_MINUTES: '10'
         run: node scripts/measure/test-profile-guard/summary.mjs sandbox-windows
 
   # ── `console-windows` (#1274, PR #1315) ─────────────────────────────────────
@@ -229,14 +268,21 @@ jobs:
   console-windows:
     name: measure console-windows
     runs-on: windows-2025-vs2026
-    # Install 15 + console host 1 + lot 30 + check 2 + summary 2 + setup 5.
-    timeout-minutes: 60
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 15 + console host 1 + lot 30 +
+    # check 2 + summary 2 = 63, + 7 for setup and post steps.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
 
       - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
 
       - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
         with:
           node-version: '24'
 
@@ -275,4 +321,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          # The bound of the same command in main's workflows.
+          CI_STEP_BOUND_MINUTES: '20'
         run: node scripts/measure/test-profile-guard/summary.mjs console-windows
