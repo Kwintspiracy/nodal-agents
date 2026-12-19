@@ -16,7 +16,7 @@
 // palier base-container) : sur la machine du propriétaire, et dans le job CI
 // `sandbox-windows`.
 
-import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -50,18 +50,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(racine, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-});
-
-// Ce fichier ouvre le bac à sable des programmes de Nodal là où il est
-// disponible, et donc son broker, un processus : il le relâche par la relâche
-// du produit (`SandboxBackend.release`), parce qu'un test arrête ce qu'il
-// démarre. Sans elle, le broker tient un fichier du profil du fichier, qui ne
-// peut plus être retiré (profile-guard.ts). Ce que la relâche n'a pas pu
-// arrêter est un échec.
-afterAll(async () => {
-  const left: unknown[] = [];
-  await nodalProgramsSandbox().backend?.release((code, fields) => left.push({ code, fields }));
-  expect(left).toEqual([]);
 });
 
 /** Les programmes donnés, qui posent la jonction `.git` → `hote` juste avant git. */

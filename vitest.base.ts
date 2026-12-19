@@ -37,13 +37,14 @@
 // happened without it). The one reading of the person's profile is here, in
 // vitest's main process, before any test: the ports of the installation, handed
 // to the test files as numbers (packages/test-kit/src/installed-ports.ts).
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { RunReportReporter } from './packages/test-kit/src/vitest-run-report.ts';
 import { exitReportingForks } from './packages/test-kit/src/vitest-worker-exit.ts';
 import { INSTALLED_PORTS_ENV, portsInConfig } from './packages/test-kit/src/installed-ports.ts';
+import { SHARED_TMPDIR_ENV } from './packages/test-kit/src/shared-tmpdir.ts';
 
 export const TEST_TIMEOUT_MS = 60_000;
 
@@ -71,6 +72,16 @@ export const TEST_PROFILE_SETUP = fileURLToPath(
   new URL('./packages/test-kit/src/setup-test-profile.ts', import.meta.url),
 );
 
+/**
+ * Ends each test file the way the runner stops: its job scopes closed, its
+ * sandbox backends released (packages/sandbox/src/held-sandbox-work.ts). A
+ * broker or a job host left running holds a file of the profile. Right after
+ * the profile, so that it runs before the profile is removed.
+ */
+export const SANDBOX_STOP_SETUP = fileURLToPath(
+  new URL('./packages/sandbox/src/setup-stop-sandbox-work.ts', import.meta.url),
+);
+
 /** Where CI wants the report files; unset everywhere else. */
 export const REPORT_DIR_ENV = 'NODAL_VITEST_REPORT_DIR';
 
@@ -89,9 +100,12 @@ export const baseConfig = defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    setupFiles: [TEST_PROFILE_SETUP],
+    setupFiles: [TEST_PROFILE_SETUP, SANDBOX_STOP_SETUP],
     env: {
       [INSTALLED_PORTS_ENV]: portsInConfig(join(homedir(), '.nodalai', 'config.json')).join(','),
+      // The run's temporary directory: each file's own is in its profile
+      // (packages/test-kit/src/shared-tmpdir.ts).
+      [SHARED_TMPDIR_ENV]: tmpdir(),
     },
     exclude: EXCLUDE,
     testTimeout: TEST_TIMEOUT_MS,

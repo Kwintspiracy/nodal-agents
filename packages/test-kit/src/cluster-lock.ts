@@ -36,15 +36,15 @@
 // `LOCK_WAIT_BUDGET_MS`.
 
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharedTmpdir } from './shared-tmpdir';
 
 /**
  * Le dossier qui SERT de verrou. Un seul pour toute la machine : deux suites
  * qui choisiraient deux dossiers ne se verraient pas, ce qui est exactement le
  * défaut qu'on répare.
  */
-export const CLUSTER_LOCK_DIR: string = join(tmpdir(), 'nodal-agents-pg-start.lock');
+export const CLUSTER_LOCK_DIR: string = join(sharedTmpdir(), 'nodal-agents-pg-start.lock');
 
 /** Le fichier posé DANS le verrou, qui dit qui le tient. */
 export const HOLDER_FILE = 'holder.json';

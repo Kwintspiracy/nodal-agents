@@ -20,8 +20,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharedTmpdir } from './shared-tmpdir';
 
 /** Un cluster de test vivant, tel que le registre le retient. */
 export interface TestClusterEntry {
@@ -195,7 +195,7 @@ export function unregisterTestCluster(entry: TestClusterEntry): void {
 // disparaître les orphelins d'un run tué de force.
 
 /** Où vivent les fiches. Un dossier, une fiche par cluster. */
-export const CLUSTER_REGISTRY_DIR: string = join(tmpdir(), 'nodal-agents-test-clusters');
+export const CLUSTER_REGISTRY_DIR: string = join(sharedTmpdir(), 'nodal-agents-test-clusters');
 
 /** Une fiche, telle qu'elle est écrite. */
 export interface ClusterRecord extends TestClusterEntry {

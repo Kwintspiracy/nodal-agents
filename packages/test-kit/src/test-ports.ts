@@ -35,8 +35,8 @@
 import { execFileSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharedTmpdir } from './shared-tmpdir';
 
 export interface PortRange {
   first: number;
@@ -52,7 +52,7 @@ export interface PortRange {
 export const TEST_PORT_RANGE: PortRange = { first: 26_000, last: 32_767 };
 
 /** Le dossier commun des réservations, un par utilisateur (son dossier temporaire). */
-export const TEST_PORT_RESERVATIONS: string = join(tmpdir(), 'nodal-agents-test-ports');
+export const TEST_PORT_RESERVATIONS: string = join(sharedTmpdir(), 'nodal-agents-test-ports');
 
 const TRIES = 50;
 

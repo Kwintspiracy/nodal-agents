@@ -17,7 +17,13 @@
 // `os.homedir()` lit), `APPDATA` sous Windows y pointe aussi, et `NODALAI_HOME`
 // y désigne `.nodalai`, quoi que dise le shell qui a lancé vitest (celui d'un
 // développeur qui fait tourner une seconde instance la pose sur cette
-// instance). Le profil est retiré après le fichier. La base commune de vitest
+// instance). Son dossier temporaire y est aussi (`TEMP`, `TMP`, `TMPDIR` :
+// c'est là que `os.tmpdir()` lit) : ce que le fichier crée « dans le dossier
+// temporaire » est dans son profil. Le profil est retiré après le fichier, et
+// avec lui tout ce que le fichier a écrit : rien ne lui survit. Ce que tous les
+// fichiers d'un passage partagent (verrous et registres de Postgres, ports
+// réservés) vit dans le dossier temporaire du passage (shared-tmpdir.ts).
+// La base commune de vitest
 // (vitest.base.ts) le met en place pour chaque paquet ; un test qui porte sur
 // le dossier PAR DÉFAUT le dit : `vi.stubEnv('NODALAI_HOME', undefined)`, et
 // ce dossier par défaut est alors celui du profil factice.
@@ -34,8 +40,8 @@
 // tournent avant le premier fichier.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharedTmpdir } from './shared-tmpdir';
 
 /** Le début du nom de chaque profil de test. */
 export const TEST_PROFILE_PREFIX = 'nodalai-test-profile-';
@@ -45,6 +51,8 @@ export interface IsolatedProfile {
   readonly dir: string;
   /** Son dossier de Nodal, `<profil>/.nodalai`, posé dans `NODALAI_HOME`. */
   readonly nodalHome: string;
+  /** Son dossier temporaire, `<profil>/tmp`, posé dans `TEMP`, `TMP` et `TMPDIR`. */
+  readonly tmp: string;
   /**
    * Le retire. Un profil qu'on ne peut pas retirer est un ÉCHEC du fichier
    * (TEST_PROFILE_NOT_REMOVED) : c'est presque toujours un processus que le
@@ -59,15 +67,21 @@ type Remove = (dir: string) => void;
 const removeTree: Remove = (dir) =>
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
-/** Un profil neuf, dans le dossier temporaire, posé dans `env`. */
+const TEMP_VARIABLES = ['TEMP', 'TMP', 'TMPDIR'] as const;
+
+/** Un profil neuf, dans le dossier temporaire du passage, posé dans `env`. */
 export function isolateProfile(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   removeDir: Remove = removeTree,
 ): IsolatedProfile {
-  const dir = mkdtempSync(join(tmpdir(), TEST_PROFILE_PREFIX));
+  const shared = sharedTmpdir(env);
+  const dir = mkdtempSync(join(shared, TEST_PROFILE_PREFIX));
   const nodalHome = join(dir, '.nodalai');
   mkdirSync(nodalHome);
+  const tmp = join(dir, 'tmp');
+  mkdirSync(tmp);
+  for (const v of TEMP_VARIABLES) env[v] = tmp;
   env['USERPROFILE'] = dir;
   env['HOME'] = dir;
   if (platform === 'win32') env['APPDATA'] = join(dir, 'AppData', 'Roaming');
@@ -75,7 +89,11 @@ export function isolateProfile(
   return {
     dir,
     nodalHome,
+    tmp,
     remove: () => {
+      // Le dossier temporaire redevient celui du passage avant le retrait : ce
+      // qui tourne encore dans ce processus n'écrit pas dans un dossier retiré.
+      for (const v of TEMP_VARIABLES) env[v] = shared;
       try {
         removeDir(dir);
       } catch (err) {

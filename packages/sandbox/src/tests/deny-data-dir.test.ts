@@ -18,8 +18,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   JobProcessScope,
@@ -43,7 +43,10 @@ function setEnv(k: string, v: string): void {
 }
 
 if (isWindows) {
-  home = mkdtempSync(join(tmpdir(), 'nodal-deny-home-'));
+  // Dans le profil de ce fichier (profile-guard.ts), retiré avec lui : le
+  // courtier, dont le Node est rangé dessous, est relâché avant
+  // (setup-release-held-backends.ts).
+  home = mkdtempSync(join(homedir(), 'nodal-deny-home-'));
   dataDir = join(home, '.nodalai');
   ws = join(dataDir, 'workspaces', 'entity-1', 'ws1');
   store = join(dataDir, 'checkpoints');
@@ -111,15 +114,6 @@ afterAll(() => {
   for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
-  }
-  // Best-effort : le Node dédié du courtier, sous `home`, reste tenu par le
-  // processus courtier jusqu'à la fin du worker vitest (EPERM).
-  if (home) {
-    try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    } catch {
-      /* laissé au nettoyage de l'OS */
-    }
   }
 });
 

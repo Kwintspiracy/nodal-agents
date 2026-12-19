@@ -39,6 +39,7 @@
 // (`JOB_PROCESS_KILL_FAILED`, avec le pid), jamais ignoré.
 
 import { spawn } from 'node:child_process';
+import { holdScopes } from './held-sandbox-work';
 import { openJobObjectContainer } from './host-container';
 import { DRAIN_MS } from './job-host';
 import {
@@ -322,3 +323,6 @@ export async function closeAllJobProcessScopes(): Promise<void> {
   scopes.clear();
   await Promise.all([...live].map((s) => s.close()));
 }
+
+// La fin d'un fichier de test fait la même chose (held-sandbox-work.ts).
+holdScopes(closeAllJobProcessScopes);

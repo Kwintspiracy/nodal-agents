@@ -56,6 +56,7 @@ import { sandboxDeniedPaths, nodalDeniedEndpoints, NodalPortsUnknown } from './p
 import { ProbeSession, releaseWithin } from './probe-session';
 import { startNodalProxy, type NodalProxy } from './proxy';
 import { ensureJobHostScript, sandboxHostDir } from './job-host';
+import { holdBackend } from './held-sandbox-work';
 import { HostJobContainer, definedEnv } from './host-container';
 import { BROKER_STOP_GRACE_MS, MxcBroker, mxcErrorText, type MxcErrorFields } from './mxc-broker';
 import {
@@ -1033,5 +1034,8 @@ export function mxcBackend(
       );
     })());
 
+  // Ce que ce processus tient, inscrit pour qu'un fichier de test le relâche
+  // à sa fin (held-sandbox-work.ts) ; en production, il meurt avec le processus.
+  holdBackend(release);
   return { probe, openContainer, release };
 }

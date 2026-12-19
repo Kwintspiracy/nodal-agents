@@ -14,7 +14,6 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spinUpTestDb, seedMinimal } from '@nodal-agents/db/test-utils';
 import type { TestDb } from '@nodal-agents/db/test-utils';
-import { nodalProgramsSandbox } from '@nodal-agents/sandbox';
 import { and, eq, agentWorkspaces, codeProjects, entities, users } from '@nodal-agents/db';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -105,18 +104,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (racine) await rm(racine, { recursive: true, force: true });
-});
-
-// Ce fichier ouvre le bac à sable des programmes de Nodal là où il est
-// disponible, et donc son broker, un processus : il le relâche par la relâche
-// du produit (`SandboxBackend.release`), parce qu'un test arrête ce qu'il
-// démarre. Sans elle, le broker tient un fichier du profil du fichier, qui ne
-// peut plus être retiré (profile-guard.ts). Ce que la relâche n'a pas pu
-// arrêter est un échec.
-afterAll(async () => {
-  const left: unknown[] = [];
-  await nodalProgramsSandbox().backend?.release((code, fields) => left.push({ code, fields }));
-  expect(left).toEqual([]);
 });
 
 /** Un projet ENREGISTRÉ neuf, avec son dossier. Rend son id et son chemin. */

@@ -14,7 +14,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createSandbox,
@@ -35,10 +35,11 @@ import { runCheckpointsRestore } from '../commands/checkpoints';
 
 const fwd = (p: string): string => p.split('\\').join('/');
 
-// La config vitest du CLI n'a pas le setupFile de test-kit : les scripts et le
-// Node du courtier iraient sous le VRAI ~/.nodalai/sandbox. Redirigés ici,
-// avant le premier appel au bac à sable (sandboxHostDir est lu à l'usage).
-process.env['NODALAI_SANDBOX_DIR'] ??= mkdtempSync(join(tmpdir(), 'nodal-cpsb-sandbox-'));
+// La config vitest du CLI n'a pas le setupFile des racines de test-kit : les
+// scripts et le Node du courtier iraient sous le dossier de Nodal du profil.
+// Redirigés ici, avant le premier appel au bac à sable (sandboxHostDir est lu
+// à l'usage), dans le profil de ce fichier, retiré avec lui (profile-guard.ts).
+process.env['NODALAI_SANDBOX_DIR'] = mkdtempSync(join(homedir(), 'nodal-cpsb-sandbox-'));
 
 const available =
   process.platform === 'win32' && (await nodalProgramsSandbox().status()).state === 'available';
