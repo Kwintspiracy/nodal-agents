@@ -59,6 +59,7 @@ import {
 } from '../lib/postgres.ts';
 import { isPortBindable } from '../lib/ports.ts';
 import { stopTestCluster } from './cluster-probe.ts';
+import { cutDue } from './launcher-race-cut.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const lockFixture = fileURLToPath(
@@ -421,7 +422,8 @@ function launch(install: Install): Launched {
  * Run `nodal-agents up` on this install, `count` launchers started at the same
  * moment. `watch` is called every 25 ms while they run. When `until` holds —
  * or two seconds after a launcher said "Postgres ready", whichever comes first
- * — the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
+ * — and every launcher has said its database is ready or has ended
+ * (`cutDue`), the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
  * fails at its next database step, the migrations, and never reaches the
  * runner or the web. A launcher still alive a minute later is killed through
  * the handle this test holds, never by its number (#841).
@@ -520,22 +522,21 @@ async function runUpsOnce(
         const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
         while (launched.some((l) => l.exitCode() === undefined) && Date.now() < deadline) {
           await opts.watch?.();
-          // The case's condition holds: the cut comes once no `up` is still in
-          // the middle of its start, that is once one said the database is
-          // ready (its own password check is over) or all have ended. The
-          // condition is the TEST's login; holding it does not mean `up` has
-          // finished its own: a cluster stopped during `up`'s authentication
-          // ends that session without a word, and `up` reports a failed
-          // start the case did not cause.
+          // The cut comes once the race is decided and no `up` is in the
+          // middle of its start: every launcher said its database is ready
+          // (its own password check is over) or has ended (`cutDue`). The
+          // case's condition is the TEST's login; holding it does not mean
+          // `up` has finished its own: a cluster stopped during `up`'s
+          // authentication ends that session without a word, and `up`
+          // reports a failed start the case did not cause.
           if (!reached && opts.until && (await opts.until(launched.map((l) => l.output()))))
             reached = true;
-          if (reached && launched.some((l) => l.output().includes('Postgres ready on port'))) break;
-          if (
-            readyAt === null &&
-            launched.some((l) => l.output().includes('Postgres ready on port'))
-          )
-            readyAt = Date.now();
-          if (readyAt !== null && Date.now() - readyAt > 2_000) break;
+          const seen = launched.map((l) => ({
+            ready: l.output().includes('Postgres ready on port'),
+            ended: l.exitCode() !== undefined,
+          }));
+          if (readyAt === null && seen.some((l) => l.ready)) readyAt = Date.now();
+          if (cutDue({ reached, readySince: readyAt, now: Date.now(), launchers: seen })) break;
           await new Promise((r) => setTimeout(r, 25));
         }
       } finally {
