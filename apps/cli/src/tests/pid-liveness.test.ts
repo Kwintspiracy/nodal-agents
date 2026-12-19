@@ -5,7 +5,10 @@
 // shared memory block is still in use". The fix verifies the orphan PID is
 // actually dead (or aborts loudly). These primitives back that verification.
 
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
+import { isPidRunning } from '../lib/postgres.ts';
 import { isPidAlive, waitForPidDead } from '../lib/processes.ts';
 
 // A PID that is essentially guaranteed not to exist. PIDs this high aren't
@@ -36,3 +39,41 @@ describe('waitForPidDead', () => {
     await expect(waitForPidDead(process.pid, 500)).resolves.toBe(false);
   });
 });
+
+// Both probes of the CLI read a zombie (exited, never reaped) as over, through
+// the shared reading (#1263). `sh` starts `sleep 0.1` in the background,
+// prints its pid and becomes `sleep 30`, which never waits for it. Linux only:
+// that is where the kernel's state is read (packages/shared/src/process-state.ts).
+describe.runIf(process.platform === 'linux')(
+  'a zombie, as the CLI probes read it (#1263) @cap:installer-et-demarrer/moteur',
+  () => {
+    it('isPidAlive and isPidRunning: false for the zombie, true for its parent; waitForPidDead sees it over', async () => {
+      const parent = spawn('sh', ['-c', 'sleep 0.1 & echo $!; exec sleep 30'], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      try {
+        const zombie = await new Promise<number>((done, fail) => {
+          parent.stdout.once('data', (b: Buffer) => done(Number(String(b).trim())));
+          parent.once('error', fail);
+        });
+        const kernelState = (): string => {
+          const stat = readFileSync(`/proc/${zombie}/stat`, 'utf8');
+          return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+        };
+        const deadline = Date.now() + 10_000;
+        while (kernelState() !== 'Z' && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(kernelState()).toBe('Z');
+        expect(() => process.kill(zombie, 0)).not.toThrow();
+        expect({
+          zombie: [isPidAlive(zombie), isPidRunning(zombie)],
+          parent: [isPidAlive(parent.pid!), isPidRunning(parent.pid!)],
+        }).toEqual({ zombie: [false, false], parent: [true, true] });
+        await expect(waitForPidDead(zombie, 1_000)).resolves.toBe(true);
+      } finally {
+        parent.kill('SIGKILL');
+      }
+    });
+  },
+);
