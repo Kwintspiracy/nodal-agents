@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { nodalHomeEntry, nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { join } from 'node:path';
+import { nodalHomeEntry, nodalHomeFolderPath } from '@nodal-agents/shared/nodal-home';
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import { createClient } from '@nodal-agents/db';
 import type { CredentialType } from '@nodal-agents/shared';
@@ -297,7 +298,7 @@ function resolveDbUrl(): string {
   if (override) return override;
 
   // The stack of THIS instance (NODALAI_HOME, or ~/.nodalai).
-  const pidFile = nodalHomePath('pg-data', 'postmaster.pid');
+  const pidFile = join(nodalHomeFolderPath('pg-data').path, 'postmaster.pid');
   let port: number;
   try {
     const line = readFileSync(pidFile, 'utf8').split('\n')[3]?.trim() ?? '';

@@ -334,7 +334,7 @@ export function scanForProjectKeyCopies(opts: ScanOptions): Violation[] {
 
 /**
  * Le dossier de Nodal se calcule en UN endroit : `packages/shared/src/nodal-home.ts`
- * (`nodalHome`, `nodalHomePath`, `nodalHomeEntry`).
+ * (`nodalHome`, `nodalHomeEntry`, `nodalHomeFolderPath`).
  *
  * Il avait une vingtaine de copies `join(homedir(), <le nom du dossier>, …)`
  * (CLI, secrets, web, bac à sable, banc). Une copie de plus ignore

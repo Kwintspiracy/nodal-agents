@@ -35,11 +35,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { dirname, join } from 'node:path';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 import { z } from 'zod';
 
-export const BENCH_LOCK_FILE = nodalHomePath('bench', 'workflows.lock');
+/** Le verrou du banc, dans son dossier du dossier de Nodal (créé avec sa propre liste, #1295). */
+export function benchLockFile(): string {
+  return join(nodalHomeFolder('bench'), 'workflows.lock');
+}
 
 const HolderSchema = z.object({
   pid: z.number().int().positive(),

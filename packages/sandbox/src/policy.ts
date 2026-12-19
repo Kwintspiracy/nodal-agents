@@ -32,8 +32,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, resolve, sep, win32 } from 'node:path';
-import { defaultNodalHome, nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
-import { nodalInstanceRecord, readNodalInstances } from '@nodal-agents/shared/nodal-instances';
+import { defaultNodalHome } from '@nodal-agents/shared/nodal-home';
+import {
+  nodalHomeFolder,
+  nodalInstanceRecord,
+  readNodalInstances,
+} from '@nodal-agents/shared/nodal-instances';
 import type {
   BroadFolder,
   SandboxFolders,
@@ -79,7 +83,7 @@ export const noWorkspaceSandbox: WorkspaceSandboxReader = () =>
  * `npm install` confiné ne doit jamais écrire dans le vrai dossier personnel.
  */
 export function toolCacheRoot(): string {
-  return nodalHomeEntry('tool-cache');
+  return nodalHomeFolder('tool-cache');
 }
 
 /**

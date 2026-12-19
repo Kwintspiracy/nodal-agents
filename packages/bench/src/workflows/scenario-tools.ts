@@ -33,9 +33,9 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
 import { mcpToolPrefix } from '@nodal-agents/shared';
 import { BENCH_PRINTER_SLUG, BENCH_PRINTER_TOOLS } from '../printer/identity';
@@ -176,7 +176,7 @@ export function scenarioToolsFingerprint(list: readonly string[]): string {
  * réécrit sa condition (revue de #863, passe 1).
  */
 export function scenarioToolsJournal(): string {
-  return nodalHomePath('bench', 'scenario-tools.journal.json');
+  return join(nodalHomeFolder('bench'), 'scenario-tools.journal.json');
 }
 
 /** Un nom d'outil qui n'existe pas : il vise le palier `<serveur>__*` de la chaîne de règles. */

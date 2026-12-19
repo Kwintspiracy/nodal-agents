@@ -46,11 +46,14 @@ import {
 } from './private-folder';
 import { PRIVATE_FOLDER_ENTRIES_ADVICE, secretStateFiles } from './state-files';
 import {
+  NODAL_HOME_FOLDER_NAMES,
   NODAL_HOME_OVERRIDES,
   type NodalHomeEntry,
+  type NodalHomeFolder,
   ensureNodalHome,
   nodalHome,
   nodalHomeEntry,
+  nodalHomeFolderPath,
 } from './nodal-home';
 import { placeThenJudge } from './place-then-judge';
 
@@ -199,9 +202,9 @@ function holdsEntry(file: string, record: NodalInstanceRecord): boolean {
  * des secrets non déclarés.
  *
  * PRIVÉ (private-folder.ts), à chaque ouverture, en UNE lecture : le dossier,
- * ses dossiers à liste propre qui existent (`NODAL_HOME_PRIVATE_FOLDERS` ;
- * ceux qui manquent, créés quand `createFolders` le demande, APRÈS que le
- * dossier a été lu et accepté, puis lus à leur tour), et les fichiers
+ * les dossiers du registre qui y sont (`NODAL_HOME_FOLDERS`, chacun avec sa
+ * propre liste ; ceux que `create` nomme et qui manquent sont créés APRÈS que
+ * le dossier a été lu et accepté, puis lus à leur tour), et les fichiers
  * porteurs de secret déjà là (`secretStateFiles`), qui reçoivent leur propre
  * liste s'ils ne l'ont pas (une installation 0.9.11 : ils héritaient de leur
  * dossier). Ce qui ne peut pas l'être (un dossier ou un fichier d'un autre
@@ -223,16 +226,16 @@ export function openNodalHome(
   return makeNodalHomePrivate(env, userHome, platform, opts);
 }
 
-/** How an opening of the Nodal folder treats its folders (`NODAL_HOME_PRIVATE_FOLDERS`). */
+/** How an opening of the Nodal folder treats the folders of its registry (`NODAL_HOME_FOLDERS`). */
 export interface OpenNodalHomeOptions {
   /**
-   * Create those that are missing (the CLI, under its start lock), once the
-   * folder has been read and accepted, then read them: nothing is created in a
-   * folder Nodal refuses. With or without it, those that exist are read and
-   * opened with the folder, in the same reading; without it, none is created
-   * (the runner, the dashboard, the CLI before its lock).
+   * Those to create when they are missing (`nodalHomeFolder`, and the CLI
+   * under its start lock for the database, the logs and the process record),
+   * once the folder has been read and accepted, then read them: nothing is
+   * created in a folder Nodal refuses. With or without it, those that are
+   * there are read and opened with the folder, in the same reading.
    */
-  readonly createFolders?: boolean;
+  readonly create?: readonly NodalHomeFolder[];
 }
 
 /**
@@ -260,11 +263,13 @@ export function makeNodalHomePrivate(
     const folder = p.resolve(p.dirname(file));
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
   }
-  // Its own folders (the database, the logs, the record of processes) carry
-  // their own list: those that exist are read with the folder. Those that are
-  // missing are created only once the folder has been read and accepted
-  // (`createFolders`): nothing is created in a folder Nodal then refuses.
-  const own = NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => p.join(home, name));
+  // The folders of its registry carry their own list: those that are in the
+  // folder are read with it (a folder moved by its variable is elsewhere, the
+  // person's, and not read). Those that are missing are created only once the
+  // folder has been read and accepted (`create`): nothing is created in a
+  // folder Nodal then refuses.
+  const own = NODAL_HOME_FOLDER_NAMES.map((name) => p.join(home, name));
+  const toCreate = new Set((opts.create ?? []).map((name) => p.join(home, name)));
   const folders: FolderToOpen[] = [
     { dir, files: byFolder.get(home) ?? [] },
     ...own.filter((folder) => existsSync(folder)).map((folder) => ({ dir: folder })),
@@ -281,7 +286,7 @@ export function makeNodalHomePrivate(
     const opened = makeFoldersPrivate(folders);
     madePrivate.push(...opened.changes);
     readableBy.push(...opened.readers);
-    const missing = opts.createFolders === true ? own.filter((f) => !existsSync(f)) : [];
+    const missing = own.filter((f) => toCreate.has(f) && !existsSync(f));
     if (missing.length > 0) {
       for (const folder of missing) mkdirSync(folder, { recursive: true, mode: 0o700 });
       // A folder created here had nothing to lose: what it took is not said.
@@ -315,21 +320,26 @@ export interface OpenedNodalHome {
 }
 
 /**
- * Les dossiers de Nodal DANS son dossier qui portent leur propre liste, et ce
- * qu'ils gardent : la base, les journaux, l'état des processus (SECRET-002,
- * audit du 07/08/2026 : sans eux, un second compte lisait la base entière). Le
- * dossier de Nodal les ouvre avec lui, dans la même lecture
- * (`makeNodalHomePrivate`) ; l'avis ci-dessous les nomme d'après cette même
- * liste, jamais d'après une liste écrite ailleurs.
+ * LE chemin de création d'un dossier de premier niveau du dossier de Nodal
+ * (#1295) : son chemin, le dossier créé s'il manque puis rendu privé par la
+ * porte commune (`makeNodalHomePrivate`, le dossier de Nodal lu et accepté
+ * d'abord), avec les mêmes refus que le démarrage (`NodalHomeNotPrivateError`).
+ * Un dossier déjà là est rendu tel quel : chaque processus qui ouvre le dossier
+ * de Nodal (le CLI, le runner, le tableau de bord) a lu, et réparé, ceux qui y
+ * sont. Un dossier déplacé par sa variable est l'endroit de la personne : son
+ * chemin est rendu, rien n'y est lu, créé ni changé.
  */
-export const NODAL_HOME_PRIVATE_FOLDERS = [
-  { name: 'pg-data', holds: 'its database' },
-  { name: 'logs', holds: 'its logs' },
-  { name: 'pids', holds: 'the record of its processes' },
-] as const;
-
-/** Le nom d'un dossier de `NODAL_HOME_PRIVATE_FOLDERS`. */
-export type NodalHomePrivateFolder = (typeof NODAL_HOME_PRIVATE_FOLDERS)[number]['name'];
+export function nodalHomeFolder(
+  name: NodalHomeFolder,
+  env: Env = process.env,
+  userHome: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const { path, moved } = nodalHomeFolderPath(name, env, userHome, platform);
+  if (moved || existsSync(path)) return path;
+  makeNodalHomePrivate(env, userHome, platform, { create: [name] });
+  return path;
+}
 
 /**
  * Ce qui a déjà été dit dans ce processus. Sur `globalThis`, comme les dossiers
@@ -359,23 +369,19 @@ export function describeFolderReader(reader: FolderReader): string {
 
 /**
  * La même, pour le dossier de Nodal (`isHome`) ou celui d'une config gardée
- * ailleurs : ce qui reste fermé à ce compte, nommé d'après les listes qui le
- * ferment (les fichiers secrets, `NODAL_HOME_PRIVATE_FOLDERS`).
+ * ailleurs : ce qui reste fermé à ce compte, et ce qui reste lisible. Dans le
+ * dossier de Nodal, tout ce que Nodal y crée porte sa propre liste (les
+ * fichiers secrets, les dossiers du registre, `NODAL_HOME_FOLDERS`) : ce qui
+ * reste lisible est ce que Nodal n'y a pas créé (#1295).
  */
 export function describeHomeReader(reader: FolderReader, isHome: boolean): string {
-  const closed = [
-    "Nodal's secret files",
-    ...(isHome ? NODAL_HOME_PRIVATE_FOLDERS.map((f) => f.holds) : []),
-  ];
-  const list =
-    closed.length === 1
-      ? closed[0]
-      : `${closed.slice(0, -1).join(', ')} and ${closed[closed.length - 1]}`;
+  const closed = isHome
+    ? `Nodal's secret files and every folder Nodal creates in it (${NODAL_HOME_FOLDER_NAMES.join(', ')}) carry their own permissions and stay closed to ${reader.who}; what Nodal did not create in this folder can be read by them. `
+    : `Nodal's secret files carry their own permissions and stay closed to ${reader.who}; everything else in the folder can be read by them. `;
   return (
     `The folder ${reader.folder} can be read by ${reader.who}: an entry set on the folder ` +
     `itself lets them read it (${reader.entry}). Nodal leaves such entries as they are. ` +
-    `${list} carry their own permissions and stay closed to ${reader.who}; everything else ` +
-    'in the folder can be read by them. ' +
+    closed +
     'To close the folder, remove that entry in its Properties, Security tab.'
   );
 }

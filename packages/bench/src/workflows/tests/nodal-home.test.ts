@@ -54,9 +54,9 @@ describe('the bench under NODALAI_HOME', () => {
   });
 
   it('keeps its lock and its config file in the home, and creates nothing under the default', async () => {
-    const { BENCH_LOCK_FILE } = await import('../lock');
+    const { benchLockFile } = await import('../lock');
     const { BENCH_CONFIG_FILE, readBenchConfig } = await import('../stack');
-    expect(BENCH_LOCK_FILE).toBe(join(homeB, 'bench', 'workflows.lock'));
+    expect(benchLockFile()).toBe(join(homeB, 'bench', 'workflows.lock'));
     expect(BENCH_CONFIG_FILE).toBe(join(homeB, 'bench.json'));
     expect(readBenchConfig()).toEqual({ services: {} });
     expect(existsSync(join(user, '.nodalai'))).toBe(false);

@@ -78,8 +78,14 @@ describe('@nodal-agents/secrets', () => {
     });
 
     it('returns a default path under the user homedir when no path is given', () => {
-      const p = masterKeyPath();
-      expect(p).toMatch(/[\\/]\.nodalai[\\/]secrets\.key$/);
+      // The default folder: the run's own NODALAI_HOME (vitest.base.ts) taken away.
+      vi.stubEnv('NODALAI_HOME', undefined);
+      try {
+        const p = masterKeyPath();
+        expect(p).toMatch(/[\\/]\.nodalai[\\/]secrets\.key$/);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 

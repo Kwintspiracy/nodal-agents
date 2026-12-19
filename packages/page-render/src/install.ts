@@ -43,7 +43,8 @@ import {
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
-import { nodalHome } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolderPath } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 import { RENDERER_ARCHIVE_SHA256, RENDERER_BUILD_ID } from './pin';
 
 export { RENDERER_ARCHIVE_SHA256, RENDERER_BUILD_ID } from './pin';
@@ -73,7 +74,7 @@ export function rendererDir(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
   const raw = env[RENDERER_DIR_ENV];
-  if (raw === undefined) return join(nodalHome(env), 'renderer');
+  if (raw === undefined) return nodalHomeFolderPath('renderer', env).path;
   if (
     raw.trim() === '' ||
     !isAbsolute(raw) ||
@@ -84,6 +85,18 @@ export function rendererDir(
     );
   }
   return resolve(raw);
+}
+
+/**
+ * Le dossier où ÉCRIRE le moteur : celui qu'on a reçu, sinon `rendererDir`.
+ * Sous le dossier de Nodal, il est créé par le chemin commun, avec sa propre
+ * liste (#1295) ; déplacé par `NODALAI_RENDERER_DIR`, c'est l'endroit de la
+ * personne, rendu tel quel. Lire l'état (`readRendererStatus`) ne crée rien.
+ */
+function rendererDirToWrite(dir: string | undefined): string {
+  if (dir !== undefined) return dir;
+  const path = rendererDir();
+  return process.env[RENDERER_DIR_ENV] === undefined ? nodalHomeFolder('renderer') : path;
 }
 
 /** Les plateformes pour lesquelles Google publie un `chrome-headless-shell`. */
@@ -265,7 +278,7 @@ export async function readRendererStatus(
  * déjà là reste utilisable.
  */
 export async function recordInstallTurnedOff(how: string, opts: { dir?: string } = {}) {
-  const dir = opts.dir ?? rendererDir();
+  const dir = rendererDirToWrite(opts.dir);
   await mkdir(dir, { recursive: true });
   const current = await readJson<StateRecord>(paths(dir).state);
   if (current?.status === 'installing' && isAlive(current.pid)) return;
@@ -351,7 +364,7 @@ async function removeOtherBuilds(cache: string, keep: string): Promise<string[]>
 export async function installRenderer(
   opts: InstallRendererOptions = {},
 ): Promise<InstallRendererOutcome> {
-  const dir = opts.dir ?? rendererDir();
+  const dir = rendererDirToWrite(opts.dir);
   const buildId = opts.buildId ?? RENDERER_BUILD_ID;
   const p = paths(dir);
   const fail = async (reason: string): Promise<never> => {

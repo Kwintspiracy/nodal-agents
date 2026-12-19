@@ -7,10 +7,12 @@
 // real home directory (5k+ empty <uuid>/shared dirs had accumulated there
 // before this guard — one per test-run entity).
 
-import { nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 
 /** Root directory holding one subtree per entity (`<root>/<entityId>/…`). */
 export function workspacesRoot(): string {
-  // NODALAI_WORKSPACES_ROOT, sinon <dossier de Nodal>/workspaces (NODALAI_HOME).
-  return nodalHomeEntry('workspaces');
+  // NODALAI_WORKSPACES_ROOT, sinon <dossier de Nodal>/workspaces (NODALAI_HOME),
+  // créé s'il manque avec sa propre liste (#1295) : ce qui est rangé dessous
+  // n'hérite pas d'une entrée posée sur le dossier de Nodal.
+  return nodalHomeFolder('workspaces');
 }

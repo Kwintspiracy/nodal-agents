@@ -54,7 +54,7 @@ import { nodalConfigPath } from '@nodal-agents/shared/state-files';
 import {
   NODALAI_HOME_ENV,
   defaultNodalHome,
-  nodalHomeEntry,
+  nodalHomeFolderPath,
 } from '@nodal-agents/shared/nodal-home';
 import { readNodalInstances, unregisterNodalInstance } from '@nodal-agents/shared/nodal-instances';
 import { makeFolderPrivate } from '@nodal-agents/shared/private-folder';
@@ -214,7 +214,9 @@ export function instancePaths(instance: CampaignInstance): {
   const env = { [NODALAI_HOME_ENV]: instance.home };
   return {
     config: nodalConfigPath(env),
-    workspaces: nodalHomeEntry('workspaces', env),
+    // Un chemin d'une AUTRE instance, calculé comme le produit le calcule, sans
+    // rien y créer : c'est son runner qui le crée, par le chemin commun.
+    workspaces: nodalHomeFolderPath('workspaces', env).path,
     benchConfig: join(instance.home, 'bench.json'),
     marker: join(instance.home, 'campaign.json'),
     folders: join(instance.home, 'bench-folders'),

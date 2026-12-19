@@ -4,8 +4,8 @@ import { join } from 'path';
 import { existsSync, chmodSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { homedir } from 'os';
-import { nodalHome } from '@nodal-agents/shared/nodal-home';
-import { openNodalHome, type NodalHomePrivateFolder } from '@nodal-agents/shared/nodal-instances';
+import { nodalHome, nodalHomeFolderPath } from '@nodal-agents/shared/nodal-home';
+import { openNodalHome } from '@nodal-agents/shared/nodal-instances';
 import { NodalConfigSchema, type NodalConfig } from '@nodal-agents/shared/nodal-config';
 import {
   createNodalConfigFile,
@@ -36,9 +36,11 @@ export type LlmProvider = NonNullable<Config['llm']>['provider'];
 // démarrage (index.ts le dit proprement), jamais à mi-chemin d'un `up`.
 export const CONFIG_DIR = nodalHome();
 export const CONFIG_FILE = nodalConfigPath();
-// Les dossiers qui portent leur propre liste : leurs noms viennent de la liste
-// que `ensureConfigDir` ouvre (NODAL_HOME_PRIVATE_FOLDERS, nodal-instances.ts).
-const homeFolder = (name: NodalHomePrivateFolder): string => join(CONFIG_DIR, name);
+// Trois dossiers du registre (NODAL_HOME_FOLDERS, nodal-home.ts), nommés ici
+// une fois, au chargement, sans rien créer : `ensureConfigDir` les crée par le
+// chemin commun, sous le verrou de démarrage.
+const CLI_FOLDERS = ['pids', 'logs', 'pg-data'] as const;
+const homeFolder = (name: (typeof CLI_FOLDERS)[number]): string => nodalHomeFolderPath(name).path;
 export const PID_DIR = homeFolder('pids');
 export const PROCESSES_FILE = processesFilePath();
 export const LOG_DIR = homeFolder('logs');
@@ -55,12 +57,12 @@ export function ensureConfigDir(): void {
   // pour un autre compte, que Nodal laisse, et un dossier créé dedans en
   // hériterait. Ceux qui existent sont lus AVEC le dossier, dans la même
   // lecture ; ceux qui manquent sont créés ici, une fois le dossier lu et
-  // accepté, puis lus (`createFolders`, nodal-instances.ts).
+  // accepté, puis lus (`create`, nodal-instances.ts).
   //
   // NODALAI_CONFIG_PATH peut mettre config.json ailleurs que sous le dossier :
   // son dossier n'est pas créé ici. L'écriture de la config le crée PRIVÉ s'il
   // manque, et refuse un dossier existant qui ne l'est pas (state-files.ts).
-  openNodalHome(process.env, homedir(), process.platform, { createFolders: true });
+  openNodalHome(process.env, homedir(), process.platform, { create: CLI_FOLDERS });
 }
 
 // ─── Read ─────────────────────────────────────────────────────────────────────

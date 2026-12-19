@@ -27,7 +27,7 @@ if (home === undefined || userHome === undefined) {
 }
 const { openNodalHome } = await import('../../nodal-instances');
 const started = performance.now();
-openNodalHome({ NODALAI_HOME: home }, userHome, undefined, { createFolders: true });
+openNodalHome({ NODALAI_HOME: home }, userHome, undefined, { create: ['pg-data', 'logs', 'pids'] });
 process.stdout.write(
   `${JSON.stringify({ ms: Math.round(performance.now() - started), powershell, icacls })}\n`,
 );

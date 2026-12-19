@@ -83,6 +83,78 @@ describe('architecture invariants', () => {
     assertNoViolations('chemin ~/.nodalai recopié', violations);
   });
 
+  it('makes a first-level folder of the Nodal home by ONE path, nodalHomeFolder: no other code builds the path of one (#1295) @cap:installer-et-demarrer/moteur', () => {
+    // Every folder Nodal makes in its folder is a name of its registry
+    // (NODAL_HOME_FOLDERS), and `nodalHomeFolder` creates it with its own list.
+    // Three ways to make one without it, each refused here, repo-wide:
+    //   - `home-folder-entry`: `nodalHomeEntry` given anything but
+    //     'config.json' (it gives the path of a folder, creating nothing);
+    //   - `home-folder-path`: `nodalHomeFolderPath` (the path alone) outside the
+    //     files listed below, each with its reason;
+    //   - `home-folder-join`: a name without a dot joined straight onto the
+    //     home (`join(nodalHome(…), 'x'`, `join(CONFIG_DIR, 'x'`): a folder.
+    //     A name with a dot is a file, which the folder's list covers.
+    // WHAT IS NOT SEEN: a path built from a variable that holds the home under
+    // another name (the bench's campaign homes, `instance.home`), or a name
+    // assembled at run time. The scan reads text.
+    const repo = join(srcDir, '..', '..', '..');
+    const norm = (f: string): string => f.split('\\').join('/');
+    const PATH_USERS: readonly { file: string; why: string }[] = [
+      { file: 'packages/shared/src/nodal-home.ts', why: 'defines it' },
+      { file: 'packages/shared/src/nodal-instances.ts', why: 'nodalHomeFolder itself' },
+      {
+        file: 'packages/shared/src/state-files.ts',
+        why: 'the path of pids/processes.json; the CLI creates pids at start',
+      },
+      {
+        file: 'apps/cli/src/lib/config.ts',
+        why: 'names its three folders; ensureConfigDir creates them by the common path',
+      },
+      { file: 'apps/web/src/lib/service-logs.ts', why: 'reads the logs; the CLI creates them' },
+      {
+        file: 'packages/page-render/src/install.ts',
+        why: 'reads the state of the renderer; its writers go through nodalHomeFolder',
+      },
+      {
+        file: 'packages/bench/src/campaign/instance.ts',
+        why: "the path of ANOTHER instance's folder, created by that instance",
+      },
+    ];
+    const scan = (pattern: RegExp, rule: string, skipFiles: string[] = []) =>
+      ['apps', 'packages', 'scripts'].flatMap((root) =>
+        scanForPattern(
+          {
+            srcDir: join(repo, root),
+            skipDirs: ['tests', '__tests__'],
+            skipFiles,
+            extensions: EXECUTABLE_SOURCE_EXTENSIONS,
+          },
+          { pattern, rule },
+        ),
+      );
+    assertNoViolations('dossier du dossier de Nodal nommé hors de son registre', [
+      ...scan(/\bnodalHomeEntry\(\s*(?!['"]config\.json['"])/, 'home-folder-entry', [
+        'packages/shared/src/nodal-home.ts',
+        'packages/shared/src/nodal-instances.ts',
+      ]),
+      ...scan(
+        /\bjoin\(\s*(?:nodalHome\([^)]*\)|CONFIG_DIR)\s*,\s*(['"`])[^'"`.]+\1/,
+        'home-folder-join',
+      ),
+    ]);
+    const users = [
+      ...new Set(scan(/\bnodalHomeFolderPath\(/, 'home-folder-path').map((v) => norm(v.file))),
+    ];
+    expect(
+      users.filter((f) => !PATH_USERS.some((u) => f.endsWith(u.file))),
+      'a file that builds the path of a folder of the Nodal home: create it with nodalHomeFolder, or list it with its reason',
+    ).toEqual([]);
+    expect(
+      PATH_USERS.filter((u) => !users.some((f) => f.endsWith(u.file))),
+      'a listed file that no longer builds such a path: remove it from the list',
+    ).toEqual([]);
+  });
+
   it('outside state-files.ts, a source line that names a state file is a listed one (three developer scripts read config.json), and so is a file that knows their path: a scan of the text, not of what runs @cap:installer-et-demarrer/moteur', () => {
     // Repo-wide, like the two rules above: the config had two writers (CLI and
     // dashboard), both truncating it in place, and the bench wrote a third.
@@ -574,7 +646,7 @@ const REPO_ROOT = join(srcDir, '..', '..', '..');
 
 /** A call that sets permissions for real when it runs on Windows. */
 const SETS_PERMISSIONS =
-  /\b(?:makeFolderPrivate|makeFoldersPrivate|openNodalHome|makeNodalHomePrivate|protectNewSecretFile|createMasterKeyFile|createNodalConfigFile|updateNodalConfigFile|ensureConfigDir|createConfig|updateConfig|getMasterKey)\s*\(|carriesSecret:\s*true|icacls[\s\S]{0,200}?\/(?:grant|inheritance|reset|deny|setowner|remove)\b/;
+  /\b(?:makeFolderPrivate|makeFoldersPrivate|openNodalHome|makeNodalHomePrivate|nodalHomeFolder|protectNewSecretFile|createMasterKeyFile|createNodalConfigFile|updateNodalConfigFile|ensureConfigDir|createConfig|updateConfig|getMasterKey)\s*\(|carriesSecret:\s*true|icacls[\s\S]{0,200}?\/(?:grant|inheritance|reset|deny|setowner|remove)\b/;
 
 const TEST_FILE = /\.test\.(?:ts|tsx|mts|mjs|js)$/;
 

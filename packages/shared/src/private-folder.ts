@@ -82,22 +82,30 @@
 // oui. Une ouverture entière dure donc au plus deux bornes, quel que soit son
 // nombre de dossiers : l'écriture de TOUS les dossiers d'une ouverture et leur
 // relecture partagent la seconde (avant #1217, chaque dossier avait la sienne).
-// Le cas le plus lourd est la base (`pg-data`), deux appels qui passent chacun
-// sur tout ce qu'elle contient : au rythme mesuré (`/grant:r` et
-// `/inheritance:r`, 1,7 à 2,2 s par appel pour 20 000 fichiers, compte du
-// runner et compte ordinaire, CI Windows, run 50439925145), 120 s couvrent
-// environ 550 000 fichiers, les autres dossiers et la relecture comptés à part.
-// Au-delà, sur une machine aussi lente, le démarrage est refusé
-// (`PRIVATE_FOLDER_TOOL_TIMEOUT`) à CHAQUE fois, tant que la base n'a pas sa
-// liste : il faut la poser à la main. Seule une base qui n'est pas déjà privée
-// prend ce chemin ; celle qu'a laissée `main` l'est (lu sur une installation
-// réelle). Qu'un appel coupé laisse la
-// liste du dossier lui-même telle qu'elle était est DÉDUIT pour ces deux
-// appels : mesuré pour `/restore` (run 50409525320) et pour `/remove:g` (run
-// 50439925145), Windows passant la liste aux fichiers avant de la poser sur le
-// dossier ; jamais mesuré pour `/grant:r` ni `/inheritance:r`. Si `/grant:r`
-// finit et que `/inheritance:r` est coupé, le dossier garde ses entrées héritées
-// (déduit) : vu non privé, refait au démarrage suivant. Un outil qui échoue
+// Un dossier qui n'a pas encore sa liste (la base, ou un dossier du registre
+// du dossier de Nodal déjà plein, NODAL_HOME_FOLDERS, #1295) coûte deux appels
+// qui passent chacun sur tout ce qu'il contient, et c'est la SOMME de tous les
+// dossiers écrits dans une ouverture qui partage la borne. Deux rythmes ont été
+// mesurés sur CI Windows : 1,7 à 2,2 s par appel pour 20 000 fichiers (run
+// 50439925145), et 9,1 s pour 100 000 fichiers, lecture, deux appels et
+// relecture compris (run 50507165561). 120 s couvrent donc de 550 000 à
+// 1 300 000 fichiers environ, et de 310 000 à 740 000 sur un runner 1,78 fois
+// plus lent (#1044). Au-delà, le démarrage est refusé
+// (`PRIVATE_FOLDER_TOOL_TIMEOUT`) à CHAQUE fois, puisque chaque passage
+// recommence au début : il faut poser la liste à la main. Seul un dossier qui
+// n'est pas déjà privé prend ce chemin ; la base qu'a laissée `main` l'est (lu
+// sur une installation réelle). Un appel coupé laisse la liste du dossier lui-même telle qu'elle
+// était : Windows passe la liste aux descendants avant de la poser sur le
+// dossier. MESURÉ pour `/restore` (run 50409525320), `/remove:g` (run
+// 50439925145), et pour `/grant:r` et `/inheritance:r` sur 100 000 fichiers,
+// avec un second compte (#1295, run 50507165561) : `/grant:r` coupé, le dossier
+// est inchangé ; `/inheritance:r` coupé après un `/grant:r` entier, il porte
+// ses trois entrées mais n'est pas protégé et garde l'entrée héritée. Les deux
+// sont donc vus non privés, et le démarrage suivant refait le passage en
+// entier, DEPUIS LE DÉBUT (Windows reparcourt tout l'arbre) : aucun « privé »
+// n'est lu sur un passage inachevé. Le premier passage sur un dossier déjà
+// plein a coûté 9,1 s pour 100 000 fichiers (lecture, deux appels, relecture,
+// même run). Un outil qui échoue
 // est une autre erreur (`PRIVATE_FOLDER_TOOL_FAILED`) : Nodal n'a pas pu lire
 // ou poser les droits, ce qui ne dit rien du dossier.
 

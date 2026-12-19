@@ -12,7 +12,7 @@
 //
 // Found by writing the test that pinned the two together, not by re-reading.
 
-import { nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 
 /**
  * Absolute path to the shared shadow checkpoint store:
@@ -31,6 +31,7 @@ import { nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
  * reachable without knowing which path to ask for.
  */
 export function checkpointsRoot(): string {
-  // NODALAI_CHECKPOINTS_ROOT, sinon <dossier de Nodal>/checkpoints (NODALAI_HOME).
-  return nodalHomeEntry('checkpoints');
+  // NODALAI_CHECKPOINTS_ROOT, sinon <dossier de Nodal>/checkpoints (NODALAI_HOME),
+  // créé s'il manque avec sa propre liste (#1295).
+  return nodalHomeFolder('checkpoints');
 }

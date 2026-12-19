@@ -8,13 +8,10 @@
 // launcher, so nothing can be inherited from it. A folder that cannot be
 // written to makes every claim reject, and the proxy refuses the link.
 
-import { join } from 'node:path';
 import { FileLaunchLedger } from '@nodal-agents/auth';
-import { nodalHome } from '@nodal-agents/shared/nodal-home';
-
-/** The folder of the Nodal home where the claims live. */
-export const LAUNCH_CLAIMS_DIR = 'launch-claims';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 
 export function launchLedger(env: Readonly<Record<string, string | undefined>>): FileLaunchLedger {
-  return new FileLaunchLedger(join(nodalHome(env), LAUNCH_CLAIMS_DIR));
+  // A folder of the Nodal home's registry, made with its own list (#1295).
+  return new FileLaunchLedger(nodalHomeFolder('launch-claims', env));
 }

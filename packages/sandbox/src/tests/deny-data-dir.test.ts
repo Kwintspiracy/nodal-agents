@@ -60,6 +60,10 @@ if (isWindows) {
   setEnv('NODALAI_SANDBOX_DIR', join(dataDir, 'sandbox'));
   setEnv('NODALAI_TOOL_CACHE_ROOT', join(dataDir, 'tool-cache'));
   setEnv('NODALAI_WORKSPACES_ROOT', join(dataDir, 'workspaces'));
+  // The DEFAULT folder, under USERPROFILE: the run's own NODALAI_HOME
+  // (vitest.base.ts) taken away for this file.
+  saved['NODALAI_HOME'] = process.env['NODALAI_HOME'];
+  delete process.env['NODALAI_HOME'];
 }
 
 const sandbox = isWindows

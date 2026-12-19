@@ -67,7 +67,7 @@ import {
 } from './private-folder';
 import { createFileExclusive } from './exclusive-create';
 import { RENAME_RETRY_MS, renameWithRetry } from './rename-with-retry';
-import { nodalHome, nodalHomeEntry } from './nodal-home';
+import { nodalHome, nodalHomeEntry, nodalHomeFolderPath } from './nodal-home';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -99,7 +99,10 @@ export function processesFilePath(
   userHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  return pathFor(platform).join(nodalHome(env, userHome, platform), 'pids', 'processes.json');
+  return pathFor(platform).join(
+    nodalHomeFolderPath('pids', env, userHome, platform).path,
+    'processes.json',
+  );
 }
 
 /** Where the previous version of `path` is kept. */

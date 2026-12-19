@@ -23,7 +23,7 @@
 // deux fois — rien ne le vérifie ici.
 
 import { join } from 'node:path';
-import { nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 import { agentWorkspaces, agents, and, codeProjects, eq, isNotNull } from '@nodal-agents/db';
 import { projectKey } from '@nodal-agents/shared';
 import type { getDb } from './server.ts';
@@ -34,7 +34,7 @@ import type { getDb } from './server.ts';
  * `<NODALAI_WORKSPACES_ROOT | <dossier de Nodal>/workspaces>/<entityId>/shared`.
  */
 export function sharedWorkspacePath(entityId: string): string {
-  return join(nodalHomeEntry('workspaces'), entityId, 'shared');
+  return join(nodalHomeFolder('workspaces'), entityId, 'shared');
 }
 
 /** Ce que `entityWorkspaceRoots` lit de la base : de quoi enchaîner la requête. */

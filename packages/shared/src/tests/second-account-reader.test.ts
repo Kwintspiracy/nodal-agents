@@ -22,6 +22,7 @@ import { describe, expect, it } from 'vitest';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lastGoodCopyPath } from '../state-files';
+import { NODAL_HOME_FOLDER_NAMES } from '../nodal-home';
 
 const SHARED = process.env['NODAL_SECOND_ACCOUNT_DIR'];
 const RUNS_HERE =
@@ -142,6 +143,45 @@ describe.runIf(RUNS_HERE)(
             expect.stringMatching(new RegExp(`^${i}: (EPERM|EACCES)$`)),
           ),
         );
+      } catch (err) {
+        writeFileSync(
+          join(SHARED!, 'reader-failed'),
+          err instanceof Error ? err.message : String(err),
+        );
+        throw err;
+      }
+    }, 900_000);
+
+    it('every folder of the registry: its file read before Nodal opened its folder, refused after; what was set below it, and a folder Nodal did not create, still read', async () => {
+      try {
+        const home = join(SHARED!, 'home-folders');
+        const outcome = (p: string): string => {
+          const got = tryToRead(p);
+          return 'text' in got ? got.text : got.code;
+        };
+        await writerSaid('folders-before', 900);
+        // The premise: each folder hands the group the read entry of its parent.
+        expect(NODAL_HOME_FOLDER_NAMES.map((n) => outcome(join(home, n, 'old.txt')))).toEqual(
+          NODAL_HOME_FOLDER_NAMES.map((n) => `OLD-${n}`),
+        );
+        writeFileSync(join(SHARED!, 'folders-before-read'), '');
+        await writerSaid('folders-ready', 600);
+        const seen = NODAL_HOME_FOLDER_NAMES.map(
+          (n) =>
+            `${n}: ${outcome(join(home, n, 'old.txt'))} / ${outcome(join(home, n, 'x', 'shared.txt'))}`,
+        );
+        const beside = outcome(join(home, 'not-nodal', 'notes.txt'));
+        // Printed, the outcomes the job's log keeps.
+        console.warn(
+          `the folders of the registry, old file / file below: ${seen.join('; ')}; not created by Nodal: ${beside}`,
+        );
+        expect(seen).toEqual(
+          NODAL_HOME_FOLDER_NAMES.map((n) =>
+            expect.stringMatching(new RegExp(`^${n}: (EPERM|EACCES) / SHARED-${n}$`)),
+          ),
+        );
+        expect(beside).toBe('NOT-NODAL');
+        writeFileSync(join(SHARED!, 'folders-done'), '');
       } catch (err) {
         writeFileSync(
           join(SHARED!, 'reader-failed'),

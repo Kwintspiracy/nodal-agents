@@ -13,17 +13,9 @@ import {
   defaultNodalHome,
   nodalHome,
   nodalHomeEntry,
-  nodalHomePath,
 } from '../../packages/shared/src/nodal-home.ts';
 
-export {
-  NODAL_HOME_OVERRIDES,
-  NODALAI_HOME_ENV,
-  defaultNodalHome,
-  nodalHome,
-  nodalHomeEntry,
-  nodalHomePath,
-};
+export { NODAL_HOME_OVERRIDES, NODALAI_HOME_ENV, defaultNodalHome, nodalHome, nodalHomeEntry };
 
 /**
  * L'environnement d'un enfant dont la Nodal doit vivre sous `homeDir` et nulle

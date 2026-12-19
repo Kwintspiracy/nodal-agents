@@ -22,7 +22,8 @@ import {
   normalize as pathNormalize,
 } from 'node:path';
 import { homedir } from 'node:os';
-import { nodalHome, nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { nodalHome } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 import { execFile } from 'node:child_process';
 import { parseServiceJson, type AutostartStatus, type AutostartView } from './autostart-view.ts';
 import {
@@ -3611,7 +3612,7 @@ export interface WhatsAppPairingResult {
  *  header: treat it like a credential store). Under the home of THIS
  *  instance (NODALAI_HOME, or ~/.nodalai), like cli-config.ts. */
 function whatsAppSessionDir(bindingId: string): string {
-  return nodalHomePath('whatsapp', bindingId);
+  return pathJoin(nodalHomeFolder('whatsapp'), bindingId);
 }
 
 /**

@@ -40,7 +40,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   _forgetSaidReadersForTests,
-  NODAL_HOME_PRIVATE_FOLDERS,
   NodalHomeNotPrivateError,
   NodalInstancesError,
   describeFolderReader,
@@ -48,9 +47,11 @@ import {
   nodalInstancesDir,
   openNodalHome,
   readNodalInstances,
+  nodalHomeFolder,
   registerNodalInstance,
   unregisterNodalInstance,
 } from '../nodal-instances';
+import { NODAL_HOME_FOLDERS, NODAL_HOME_FOLDER_NAMES, type NodalHomeFolder } from '../nodal-home';
 
 // The two boundaries a write of permissions crosses, as pass-through spies: a
 // test that interrupts a write doubles them (fixtures/interrupted-permission-write.ts),
@@ -706,7 +707,7 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
       let err: unknown = null;
       try {
         _forgetPrivateFoldersForTests();
-        openNodalHome({ NODALAI_HOME: dir }, user, undefined, { createFolders: true });
+        openNodalHome({ NODALAI_HOME: dir }, user, undefined, { create: NODAL_HOME_FOLDER_NAMES });
       } catch (e) {
         err = e;
       } finally {
@@ -767,20 +768,19 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
         [elsewhere, GROUP],
       ]);
       expect(said).toEqual([describeHomeReader(opened!.readableBy[0]!, true)]);
-      // What the Nodal folder keeps closed is named from the list its folders
-      // are opened from, never from a list written apart.
+      // What the Nodal folder keeps closed is named from the registry its
+      // folders are made from, never from a list written apart; what stays
+      // readable is what Nodal did not create there (#1295).
       expect(said[0]).toBe(
         `The folder ${dir} can be read by ${GROUP}: an entry set on the folder itself lets ` +
           `them read it ((A;OICI;0x1200a9;;;${GROUP})). Nodal leaves such entries as they are. ` +
-          `Nodal's secret files, ${NODAL_HOME_PRIVATE_FOLDERS.map((f) => f.holds)
-            .slice(0, -1)
-            .join(
-              ', ',
-            )} and ${NODAL_HOME_PRIVATE_FOLDERS[NODAL_HOME_PRIVATE_FOLDERS.length - 1]!.holds} ` +
-          `carry their own permissions and stay closed to ${GROUP}; everything else in the ` +
-          'folder can be read by them. To close the folder, remove that entry in its ' +
-          'Properties, Security tab.',
+          "Nodal's secret files and every folder Nodal creates in it (pg-data, logs, pids, " +
+          'workspaces, checkpoints, sandbox, tool-cache, renderer, launch-claims, whatsapp, ' +
+          `bench) carry their own permissions and stay closed to ${GROUP}; what Nodal did not ` +
+          'create in this folder can be read by them. To close the folder, remove that entry ' +
+          'in its Properties, Security tab.',
       );
+      expect(Object.keys(NODAL_HOME_FOLDERS)).toEqual(NODAL_HOME_FOLDER_NAMES);
     },
   );
 
@@ -899,12 +899,12 @@ describe('what Nodal never undoes in a folder it makes private @cap:installer-et
   );
 });
 
-// The folders of Nodal inside its folder (the database, the logs, the record
-// of the processes) carry their own list (SECRET-002): created in a Nodal
-// folder that lets another account read it, they would inherit that entry.
-// They are opened WITH the Nodal folder, in the same reading
-// (`makeNodalHomePrivate`), by the rule of the Nodal folder itself; the CLI
-// creates those that are missing first (`createFolders`).
+// The folders of Nodal inside its folder (its registry, NODAL_HOME_FOLDERS)
+// carry their own list (SECRET-002, #1295): created in a Nodal folder that
+// lets another account read it, they would inherit that entry. Those there are
+// opened WITH the Nodal folder, in the same reading (`makeNodalHomePrivate`),
+// by the rule of the Nodal folder itself; those asked for (`create`) and
+// missing are created once it is accepted.
 describe('the folders of Nodal inside its folder carry their own list, opened with it in one reading @cap:installer-et-demarrer/moteur', () => {
   /** A Nodal folder whose own entry lets Users read it (Windows), or 0755 (POSIX). */
   function readableHome(): string {
@@ -926,7 +926,7 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
     }
   }
   const open = (home: string): void => {
-    openNodalHome({ NODALAI_HOME: home }, user, undefined, { createFolders: true });
+    openNodalHome({ NODALAI_HOME: home }, user, undefined, { create: NODAL_HOME_FOLDER_NAMES });
   };
   /** The lines that name `dir` as a folder Nodal made private. */
   const madeOf = (lines: string[], dir: string): string[] =>
@@ -935,7 +935,8 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
   it('created in a Nodal folder others can read: private from the start, the read entry not handed down, nothing said of them', () => {
     const home = readableHome();
     const lines = said(() => open(home));
-    for (const { name } of NODAL_HOME_PRIVATE_FOLDERS) {
+    expect(readdirSync(home).sort()).toEqual([...NODAL_HOME_FOLDER_NAMES].sort());
+    for (const name of NODAL_HOME_FOLDER_NAMES) {
       const dir = join(home, name);
       expect(madeOf(lines, dir)).toEqual([]);
       if (process.platform === 'win32') {
@@ -951,7 +952,7 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
   // set on it, its config there (inheriting that entry), its three folders not
   // yet created: every call to the tools, in order, with what each was given.
   it.skipIf(process.platform !== 'win32')(
-    'Windows: opened as the CLI opens it, step by step: the folder and its secret files read in one call, read again once the config got its list; then the three folders created, read in one call, read again once cut',
+    'Windows: opened step by step: the folder and its secret files read in one call, read again once the config got its list; then every folder of the registry created, read in one call, read again once cut',
     () => {
       const home = readableHome();
       writeFileSync(join(home, 'config.json'), '{}');
@@ -975,17 +976,17 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
       const folder = realpathSync(home);
       const files = secretStateFiles({ NODALAI_HOME: home }, user).map((f) => resolve(f));
       const config = resolve(join(home, 'config.json'));
-      const own = NODAL_HOME_PRIVATE_FOLDERS.map(({ name }) => realpathSync(join(home, name)));
+      const own = NODAL_HOME_FOLDER_NAMES.map((name) => realpathSync(join(home, name)));
       expect(calls).toEqual([
         // 1. The folder (its read entry left: nothing written to it) and its
-        //    secret files; the three folders are not there yet.
+        //    secret files; its folders are not there yet.
         ['read', folder, ...files],
         // 2. The config inherits the read entry: it gets its own list.
         ['icacls', config, '/grant:r', `*${me}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'],
         ['icacls', config, '/inheritance:r'],
         // 3. Read again, the folder with its files.
         ['read', folder, ...files],
-        // 4. The folder accepted, its three folders created: read in one call.
+        // 4. The folder accepted, its folders created: read in one call.
         ['read', ...own],
         // 5. Each inherits the read entry: its three entries set, then cut.
         ...own.flatMap((f) => [
@@ -999,7 +1000,7 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
           ],
           ['icacls', f, '/inheritance:r'],
         ]),
-        // 6. Read again, the three in one call.
+        // 6. Read again, all in one call.
         ['read', ...own],
       ]);
       // Opened again in this process: nothing read, nothing written.
@@ -1091,6 +1092,238 @@ describe('the folders of Nodal inside its folder carry their own list, opened wi
       expect(lines[0]).not.toContain('stay closed');
     },
   );
+});
+
+// #1295: every first-level folder Nodal makes in its folder is a folder of its
+// registry (NODAL_HOME_FOLDERS), made by ONE path, `nodalHomeFolder`, through
+// the gate of the Nodal folder. Each one there is given its own list at every
+// opening. What lies BELOW one of them, and what Nodal did not create in its
+// folder, is neither read, judged nor changed; a folder moved by its variable
+// is the person's.
+describe('the folders of the Nodal home are made by one path, nodalHomeFolder (#1295) @cap:installer-et-demarrer/moteur', () => {
+  /** A Nodal folder whose own entry hands Users a read entry down (Windows), or 0755 (POSIX). */
+  function readableHome(): string {
+    if (process.platform === 'win32') makeFolderPrivate(user);
+    const home = join(user, 'home');
+    mkdirSync(home);
+    openFolder(home);
+    _forgetPrivateFoldersForTests();
+    _forgetSaidReadersForTests();
+    return home;
+  }
+  /** What Windows keeps on `path` (its access list), or its mode. */
+  const permissionsOf = (path: string): string =>
+    process.platform === 'win32' ? folderSddl(path) : (statSync(path).mode & 0o777).toString(8);
+  /** The entries set on `path` itself, not handed down to it. */
+  const ownEntries = (sddl: string): string[] =>
+    [...sddl.matchAll(/\((A|D);([A-Z]*);[^)]*\)/g)]
+      .filter((m) => !m[2]!.includes('ID'))
+      .map((m) => m[0]);
+  /** Every path the permission tools were given while `run` ran: read, written, or chmod. */
+  function pathsTouched(run: () => void): string[] {
+    const exec = vi.mocked(execFileSync);
+    const chmod = vi.mocked(chmodSync);
+    exec.mockClear();
+    chmod.mockClear();
+    run();
+    return [
+      ...exec.mock.calls.flatMap(([file, args, options]): string[] => {
+        if (/powershell\.exe$/i.test(String(file))) {
+          const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+          const paths = env?.['NODAL_PRIVATE_PATHS'];
+          return paths === undefined ? [] : paths.split('\n');
+        }
+        if (/icacls\.exe$/i.test(String(file))) return [String((args as readonly string[])[0])];
+        return [];
+      }),
+      ...chmod.mock.calls.map(([p]) => String(p)),
+    ];
+  }
+
+  it('the registry: eleven names, five of them moved by a variable', () => {
+    expect(NODAL_HOME_FOLDER_NAMES).toEqual([
+      'pg-data',
+      'logs',
+      'pids',
+      'workspaces',
+      'checkpoints',
+      'sandbox',
+      'tool-cache',
+      'renderer',
+      'launch-claims',
+      'whatsapp',
+      'bench',
+    ]);
+    expect(
+      NODAL_HOME_FOLDER_NAMES.flatMap((n) => {
+        const e: { movedBy?: string } = NODAL_HOME_FOLDERS[n];
+        return e.movedBy === undefined ? [] : [[n, e.movedBy]];
+      }),
+    ).toEqual([
+      ['workspaces', 'NODALAI_WORKSPACES_ROOT'],
+      ['checkpoints', 'NODALAI_CHECKPOINTS_ROOT'],
+      ['sandbox', 'NODALAI_SANDBOX_DIR'],
+      ['tool-cache', 'NODALAI_TOOL_CACHE_ROOT'],
+      ['renderer', 'NODALAI_RENDERER_DIR'],
+    ]);
+  });
+
+  it('only a name of the registry can be asked for: the first segment is checked by its type', () => {
+    const names: readonly NodalHomeFolder[] = NODAL_HOME_FOLDER_NAMES;
+    // @ts-expect-error -- a folder the product does not create is not a name of the registry
+    const notOne: NodalHomeFolder = 'pg-data-copy';
+    expect(names).not.toContain(notOne);
+  });
+
+  it('every folder of the registry, missing: created by nodalHomeFolder with its own list, in a Nodal folder that hands a read entry down', () => {
+    const home = readableHome();
+    for (const name of NODAL_HOME_FOLDER_NAMES) {
+      const dir = nodalHomeFolder(name, { NODALAI_HOME: home }, user);
+      expect(dir).toBe(join(home, name));
+      if (process.platform === 'win32') {
+        expect(folderSddl(dir), name).toMatch(PRIVATE_FOLDER_SDDL);
+        expect(folderSddl(dir), name).not.toContain(';BU)');
+      } else {
+        expect(statSync(dir).mode & 0o777, name).toBe(0o700);
+      }
+      // What is put in it inherits its list, not the Nodal folder's.
+      writeFileSync(join(dir, 'new.txt'), 'n');
+      if (process.platform === 'win32') {
+        expect(folderSddl(join(dir, 'new.txt')), name).not.toContain(';BU)');
+      }
+    }
+    expect(readdirSync(home).sort()).toEqual([...NODAL_HOME_FOLDER_NAMES].sort());
+  });
+
+  it('a folder of the registry already there is handed back without a reading: each opening of the Nodal folder reads those there', () => {
+    const home = readableHome();
+    mkdirSync(join(home, 'bench'));
+    expect(
+      pathsTouched(() => {
+        expect(nodalHomeFolder('bench', { NODALAI_HOME: home }, user)).toBe(join(home, 'bench'));
+      }),
+    ).toEqual([]);
+  });
+
+  // POSIX: a Nodal folder this account cannot make private belongs to someone
+  // else, which a test cannot make without root.
+  it.skipIf(process.platform !== 'win32')(
+    'Windows: a Nodal folder that cannot be private: nodalHomeFolder refuses as the start does, and creates nothing',
+    () => {
+      const home = readableHome();
+      openFolder(home, 0o755, 'M');
+      _forgetPrivateFoldersForTests();
+      let err: unknown = null;
+      try {
+        nodalHomeFolder('launch-claims', { NODALAI_HOME: home }, user);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(NodalHomeNotPrivateError);
+      expect((err as NodalHomeNotPrivateError).code).toBe('PRIVATE_FOLDER_EXPLICIT_ENTRIES');
+      expect(existsSync(join(home, 'launch-claims'))).toBe(false);
+    },
+  );
+
+  it("a folder moved by its variable is the person's: its path handed back; nothing created, read or changed there, nor in the Nodal folder", () => {
+    const moved = NODAL_HOME_FOLDER_NAMES.flatMap((name) => {
+      const e: { movedBy?: string } = NODAL_HOME_FOLDERS[name];
+      return e.movedBy === undefined ? [] : [{ name, variable: e.movedBy }];
+    });
+    expect(moved.length).toBe(5);
+    for (const { name, variable } of moved) {
+      const home = join(user, `home-${name}`);
+      const there = join(user, `there-${name}`);
+      mkdirSync(there);
+      openFolder(there);
+      const before = permissionsOf(there);
+      const absent = join(user, `absent-${name}`);
+      const touched = pathsTouched(() => {
+        expect(nodalHomeFolder(name, { NODALAI_HOME: home, [variable]: there }, user)).toBe(there);
+        expect(nodalHomeFolder(name, { NODALAI_HOME: home, [variable]: absent }, user)).toBe(
+          absent,
+        );
+      });
+      expect(touched, name).toEqual([]);
+      expect(permissionsOf(there), name).toBe(before);
+      expect(existsSync(absent), name).toBe(false);
+      expect(existsSync(home), name).toBe(false);
+    }
+  });
+
+  it('every folder of the registry already there, inheriting a read entry: each given its own list; what was set BELOW it, and a folder Nodal did not create, neither read nor changed, and the opening not refused', () => {
+    const home = readableHome();
+    const deep = new Map<string, string>();
+    for (const name of NODAL_HOME_FOLDER_NAMES) {
+      const dir = join(home, name);
+      const below = join(dir, 'x', 'y');
+      mkdirSync(below, { recursive: true });
+      writeFileSync(join(dir, 'old.txt'), 'old');
+      writeFileSync(join(below, 'kept.txt'), 'kept');
+      // Set on a descendant by another program: Users may MODIFY it. On the
+      // folder itself, such an entry refuses the start; below it, it is the
+      // other program's business.
+      if (process.platform === 'win32') {
+        execFileSync(windowsTool('icacls.exe'), [below, '/grant', '*S-1-5-32-545:(OI)(CI)M'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      } else {
+        chmodSync(dir, 0o755);
+        chmodSync(below, 0o777);
+      }
+      deep.set(below, permissionsOf(below));
+    }
+    // A folder the product does not create (a copy of a database, a bench trial).
+    const foreign = join(home, 'pg-data-copy');
+    mkdirSync(foreign);
+    writeFileSync(join(foreign, 'dump.sql'), 'x');
+    if (process.platform !== 'win32') chmodSync(foreign, 0o755);
+    const foreignBefore = permissionsOf(foreign);
+
+    let opened: ReturnType<typeof openNodalHome> | undefined;
+    const touched = pathsTouched(() => {
+      // As the runner and the dashboard open it: nothing asked to be created.
+      opened = openNodalHome({ NODALAI_HOME: home }, user);
+    });
+
+    expect(opened!.madePrivate.map((c) => c.path).sort()).toEqual(
+      NODAL_HOME_FOLDER_NAMES.map((n) => join(home, n)).sort(),
+    );
+    // Only the Nodal folder and the folders of its registry were given to the tools.
+    const given = new Set(touched.map((p) => resolve(p).toLowerCase()));
+    for (const p of given) {
+      expect(
+        [home, ...NODAL_HOME_FOLDER_NAMES.map((n) => join(home, n))]
+          .map((q) => resolve(realpathSync(q)).toLowerCase())
+          .includes(p) || !existsSync(p),
+        p,
+      ).toBe(true);
+    }
+    expect(permissionsOf(foreign)).toBe(foreignBefore);
+    for (const name of NODAL_HOME_FOLDER_NAMES) {
+      const dir = join(home, name);
+      const below = join(dir, 'x', 'y');
+      if (process.platform === 'win32') {
+        expect(folderSddl(dir), name).toMatch(PRIVATE_FOLDER_SDDL);
+        // The file that was there lost the entry it inherited.
+        expect(folderSddl(join(dir, 'old.txt')), name).not.toContain(';BU)');
+        // The descendant keeps every entry set on it, the modify entry
+        // included; the read entry it inherited is gone with its folder's.
+        const after = folderSddl(below);
+        expect(ownEntries(after), name).toEqual(ownEntries(deep.get(below)!));
+        expect(
+          ownEntries(after).some((e) => e.endsWith(';;;BU)')),
+          name,
+        ).toBe(true);
+        expect(after, name).not.toMatch(/\(A;[A-Z]*ID[A-Z]*;[^;]*;;;BU\)/);
+      } else {
+        expect(statSync(dir).mode & 0o777, name).toBe(0o700);
+        expect(permissionsOf(below), name).toBe(deep.get(below));
+      }
+      expect(readFileSync(join(below, 'kept.txt'), 'utf-8')).toBe('kept');
+    }
+  });
 });
 
 // Measures #1217 prints in the CI Windows jobs that run this file (an ordinary

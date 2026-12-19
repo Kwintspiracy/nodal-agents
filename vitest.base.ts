@@ -28,6 +28,18 @@
 // directory, plus the worker-exit lines: the job uploads that directory, so a
 // run whose log turbo flushed badly, or whose worker died with no output, still
 // leaves behind which files never reported.
+//
+// THE NODAL FOLDER (#1295). Every run gets a Nodal folder of its own, in the
+// temporary directory: `NODALAI_HOME`, set for every test whatever the shell
+// that started vitest says. Code under test that reaches a folder of the Nodal
+// home creates it through the gate of the Nodal folder, which reads that
+// folder and may change permissions in it: without this, a test that leaves
+// `NODALAI_HOME` unset opened the developer's own Nodal folder (two did, on
+// a developer machine, while #1295 was written). A test about the DEFAULT
+// folder says so: `vi.stubEnv('NODALAI_HOME', undefined)` with its own
+// `HOME`/`USERPROFILE`.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
@@ -66,6 +78,9 @@ export function reportName(cwd: string): string {
   return relative(REPO_ROOT, cwd).split(sep).join('__') || 'root';
 }
 
+/** The Nodal folder of this run's tests (see THE NODAL FOLDER above). */
+export const TEST_NODAL_HOME = mkdtempSync(join(tmpdir(), 'nodalai-test-home-'));
+
 const reportDir = process.env[REPORT_DIR_ENV];
 const name = reportName(process.cwd());
 
@@ -73,6 +88,7 @@ export const baseConfig = defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    env: { NODALAI_HOME: TEST_NODAL_HOME },
     exclude: EXCLUDE,
     testTimeout: TEST_TIMEOUT_MS,
     hookTimeout: TEST_TIMEOUT_MS,

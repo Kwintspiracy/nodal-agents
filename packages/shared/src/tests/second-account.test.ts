@@ -40,6 +40,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodalHomeNotPrivateError, openNodalHome } from '../nodal-instances';
+import { NODAL_HOME_FOLDER_NAMES } from '../nodal-home';
 import { planPrivacy, type Reading } from '../private-folder';
 import { lastGoodCopyPath, replaceStateFile, type StateFileSpec } from '../state-files';
 
@@ -217,6 +218,45 @@ describe.runIf(RUNS_HERE)(
       }
     }, 600_000);
 
+    // #1295: every folder of the registry there before Nodal opens its folder
+    // (an install of 0.9.11: each inherits the group's read entry), each with a
+    // file, and a folder below it where another program set an entry of its
+    // own for the group. A folder Nodal did not create sits beside them.
+    it('every folder of the registry already there: closed to the group once opened; an entry set below one of them, and a folder Nodal did not create, left as they were', async () => {
+      try {
+        const home = join(SHARED!, 'home-folders');
+        mkdirSync(home);
+        icacls(home, '/grant:r', `*${accountSid()}:(OI)(CI)F`);
+        icacls(home, '/inheritance:r');
+        icacls(home, '/grant', `*${GROUP}:(OI)(CI)RX`);
+        for (const name of NODAL_HOME_FOLDER_NAMES) {
+          mkdirSync(join(home, name, 'x'), { recursive: true });
+          writeFileSync(join(home, name, 'old.txt'), `OLD-${name}`);
+          writeFileSync(join(home, name, 'x', 'shared.txt'), `SHARED-${name}`);
+          icacls(join(home, name, 'x'), '/grant', `*${GROUP}:(OI)(CI)M`);
+        }
+        mkdirSync(join(home, 'not-nodal'));
+        writeFileSync(join(home, 'not-nodal', 'notes.txt'), 'NOT-NODAL');
+        signal('folders-before');
+        await readerSaid('folders-before-read', 600);
+
+        const opened = openNodalHome({ NODALAI_HOME: home }, userHome());
+        expect(opened.madePrivate.map((c) => c.path).sort()).toEqual(
+          NODAL_HOME_FOLDER_NAMES.map((n) => join(home, n)).sort(),
+        );
+        for (const name of NODAL_HOME_FOLDER_NAMES) {
+          expect(sddlOf(join(home, name)), name).toMatch(/D:PAI\(/);
+          expect(sddlOf(join(home, name)), name).not.toContain(GROUP);
+          expect(sddlOf(join(home, name, 'x')), name).toContain(`;;;${GROUP})`);
+        }
+        signal('folders-ready');
+        await readerSaid('folders-done', 600);
+      } catch (err) {
+        signal('writer-failed', err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    }, 900_000);
+
     it('a modify entry set on the folder: Nodal refuses before writing anything', () => {
       const home = join(SHARED!, 'home-changeable');
       mkdirSync(home);
@@ -228,7 +268,9 @@ describe.runIf(RUNS_HERE)(
       try {
         // As the CLI opens it: its own folders to create. None is created in a
         // folder that is refused.
-        openNodalHome({ NODALAI_HOME: home }, userHome(), undefined, { createFolders: true });
+        openNodalHome({ NODALAI_HOME: home }, userHome(), undefined, {
+          create: NODAL_HOME_FOLDER_NAMES,
+        });
       } catch (e) {
         err = e;
       }

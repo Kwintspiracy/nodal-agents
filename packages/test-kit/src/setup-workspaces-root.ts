@@ -22,6 +22,13 @@ process.env['NODALAI_TOOL_CACHE_ROOT'] ??= mkdtempSync(join(tmpdir(), 'nodalai-t
 // where Nodal keeps them, so a test run writes them to a temp dir instead.
 process.env['NODALAI_SANDBOX_DIR'] ??= mkdtempSync(join(tmpdir(), 'nodalai-test-sandbox-'));
 
+// And for the checkpoint store (packages/checkpoints root.ts): since #1295 a
+// folder of the Nodal home is created by its one path, which first opens the
+// Nodal home; a suite that takes a snapshot must not open the developer's.
+process.env['NODALAI_CHECKPOINTS_ROOT'] ??= mkdtempSync(
+  join(tmpdir(), 'nodalai-test-checkpoints-'),
+);
+
 // Nodal's own ports, which the sandbox's proxy regime refuses (#628, P2-3:
 // `nodalDeniedEndpoints` now FAILS LOUD when they are missing — never denies
 // fewer in silence). In production the runner always sets them (apps/cli

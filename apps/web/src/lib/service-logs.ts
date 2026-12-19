@@ -13,7 +13,7 @@
 
 import { existsSync, statSync, openSync, readSync, closeSync, truncateSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolderPath } from '@nodal-agents/shared/nodal-home';
 
 export const SERVICE_LOG_NAMES = ['runner', 'web'] as const;
 export type ServiceLogName = (typeof SERVICE_LOG_NAMES)[number];
@@ -23,7 +23,8 @@ export type ServiceLogGeneration = 'current' | 'archive';
 export const SERVICE_LOG_TAIL_BYTES = 64 * 1024;
 
 export function serviceLogsDir(): string {
-  return nodalHomePath('logs');
+  // Lu, jamais créé ici : le CLI crée les journaux au démarrage (#1295).
+  return nodalHomeFolderPath('logs').path;
 }
 
 export function serviceLogPath(

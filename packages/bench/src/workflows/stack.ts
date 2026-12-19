@@ -13,7 +13,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { nodalHomePath } from '@nodal-agents/shared/nodal-home';
+import { nodalHome } from '@nodal-agents/shared/nodal-home';
 import { readNodalConfigFile } from '@nodal-agents/shared/nodal-config-file';
 import { nodalConfigPath } from '@nodal-agents/shared/state-files';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
@@ -56,7 +56,7 @@ export function stackWebUrl(): string {
  * Absente : aucun service n'est déclaré, et les scénarios qui en demandent un
  * sont sautés en le disant.
  */
-export const BENCH_CONFIG_FILE = nodalHomePath('bench.json');
+export const BENCH_CONFIG_FILE = join(nodalHome(), 'bench.json');
 
 const BenchConfigSchema = z
   .object({

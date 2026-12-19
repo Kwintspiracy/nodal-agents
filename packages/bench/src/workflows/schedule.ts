@@ -16,15 +16,11 @@
 // le banc lui-même renonce si le propriétaire travaille.
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  NODALAI_HOME_ENV,
-  nodalHome,
-  nodalHomePath,
-  nodalInstanceId,
-} from '@nodal-agents/shared/nodal-home';
+import { NODALAI_HOME_ENV, nodalHome, nodalInstanceId } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 
 export const TASK_NAME = 'Nodal-Agents workflow bench';
 
@@ -34,9 +30,11 @@ export function benchTaskName(instance: string | null): string {
 }
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
-const DIR = nodalHomePath('bench');
-const SCRIPT = join(DIR, 'run-workflows.cmd');
-const LOG = join(DIR, 'workflows.log');
+/** Le script et le journal de la tâche, dans le dossier du banc (créé avec sa propre liste, #1295). */
+function taskFiles(): { script: string; log: string } {
+  const dir = nodalHomeFolder('bench');
+  return { script: join(dir, 'run-workflows.cmd'), log: join(dir, 'workflows.log') };
+}
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -97,16 +95,16 @@ function main(): void {
   const task = benchTaskName(nodalInstanceId());
   if (action === 'install') {
     const at = arg('at') ?? '03:00';
-    const args = createArgs(at, SCRIPT, task);
+    const { script, log } = taskFiles();
+    const args = createArgs(at, script, task);
     if (process.argv.includes('--dry-run')) {
-      console.log(`would write ${SCRIPT}:\n${wrapperScript(REPO, LOG, nodalHome())}`);
+      console.log(`would write ${script}:\n${wrapperScript(REPO, log, nodalHome())}`);
       console.log(`would run: schtasks ${args.join(' ')}`);
       return;
     }
-    mkdirSync(DIR, { recursive: true });
-    writeFileSync(SCRIPT, wrapperScript(REPO, LOG, nodalHome()));
+    writeFileSync(script, wrapperScript(REPO, log, nodalHome()));
     schtasks(args);
-    console.log(`"${task}" runs every day at ${at}: ${SCRIPT}, log in ${LOG}`);
+    console.log(`"${task}" runs every day at ${at}: ${script}, log in ${log}`);
     return;
   }
   if (action === 'remove') {

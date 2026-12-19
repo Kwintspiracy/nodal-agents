@@ -49,6 +49,55 @@ export const NODAL_HOME_OVERRIDES = {
 
 export type NodalHomeEntry = keyof typeof NODAL_HOME_OVERRIDES;
 
+/**
+ * LE REGISTRE des dossiers que le produit crée DANS le dossier de Nodal
+ * (#1295) : chacun, ce qu'il garde, et la variable qui peut l'envoyer
+ * ailleurs. Un dossier de premier niveau n'a pas d'autre nom que celui-ci, et
+ * pas d'autre façon d'être créé que `nodalHomeFolder` (nodal-instances.ts),
+ * qui lui donne sa propre liste : le compte, SYSTEM et Administrators sous
+ * Windows, `0700` ailleurs. Une entrée de lecture posée par un autre
+ * programme sur le dossier de Nodal ne descend donc dans aucun d'eux. Le scan
+ * d'architecture de packages/shared refuse un dossier de premier niveau nommé
+ * autrement.
+ *
+ * Un dossier déplacé par sa variable est l'endroit de la personne : ni lu, ni
+ * jugé, ni changé. Ce que le produit ne crée pas dans le dossier de Nodal n'est
+ * pas ici, et Nodal n'y touche pas.
+ *
+ * Établi depuis le code qui les crée (#1295, à `fcd2afe18`) : la base, les
+ * journaux et l'état des processus (le CLI, `ensureConfigDir`), les dossiers
+ * de travail, les points de restauration, le bac à sable et ses caches (le
+ * runner), le moteur de rendu (le CLI, au démarrage), les liens à usage unique
+ * et les clés WhatsApp (le tableau de bord), le banc (packages/bench).
+ */
+export const NODAL_HOME_FOLDERS = {
+  'pg-data': {}, // la base
+  logs: {}, // les journaux
+  pids: {}, // l'état des processus
+  workspaces: { movedBy: NODAL_HOME_OVERRIDES.workspaces }, // les dossiers de travail
+  checkpoints: { movedBy: NODAL_HOME_OVERRIDES.checkpoints }, // les points de restauration
+  sandbox: { movedBy: NODAL_HOME_OVERRIDES.sandbox }, // les programmes du bac à sable
+  'tool-cache': { movedBy: NODAL_HOME_OVERRIDES['tool-cache'] }, // les caches des gestionnaires de paquets
+  // Pas dans NODAL_HOME_OVERRIDES : cette table-là est écrite dans le registre
+  // des instances, au format strict (packages/page-render/src/install.ts).
+  renderer: { movedBy: 'NODALAI_RENDERER_DIR' }, // le moteur de rendu
+  'launch-claims': {}, // les liens à usage unique déjà servis
+  whatsapp: {}, // les clés des appareils WhatsApp liés
+  bench: {}, // l'état du banc d'essai
+} as const satisfies Record<string, { movedBy?: string }>;
+
+/** Le nom d'un dossier du registre (`NODAL_HOME_FOLDERS`). */
+export type NodalHomeFolder = keyof typeof NODAL_HOME_FOLDERS;
+
+/** Les noms du registre, dans son ordre. */
+export const NODAL_HOME_FOLDER_NAMES = Object.keys(NODAL_HOME_FOLDERS) as NodalHomeFolder[];
+
+/** La variable qui déplace `name`, s'il en a une. */
+function movedByOf(name: NodalHomeFolder): string | undefined {
+  const entry: { movedBy?: string } = NODAL_HOME_FOLDERS[name];
+  return entry.movedBy;
+}
+
 /** Une variable de chemin de Nodal mal réglée. Le message dit laquelle et quoi faire. */
 export class NodalHomeError extends Error {
   readonly code = 'NODALAI_HOME_INVALID';
@@ -109,9 +158,23 @@ export function nodalHome(
   return readPathVariable(env, NODALAI_HOME_ENV, platform) ?? defaultNodalHome(userHome, platform);
 }
 
-/** Un chemin sous le dossier de Nodal (`pids`, `logs`, `secrets.key`…). */
-export function nodalHomePath(...segments: string[]): string {
-  return pathFor(process.platform).join(nodalHome(), ...segments);
+/**
+ * Où vit le dossier `name` du registre : la valeur de sa variable quand elle
+ * est posée (`moved: true`, l'endroit de la personne), sinon sous le dossier
+ * de Nodal. Un CHEMIN seulement : rien n'est créé ni lu. Créer passe par
+ * `nodalHomeFolder` (nodal-instances.ts) ; le scan d'architecture dit qui peut
+ * appeler celle-ci.
+ */
+export function nodalHomeFolderPath(
+  name: NodalHomeFolder,
+  env: Env = process.env,
+  userHome: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): { path: string; moved: boolean } {
+  const variable = movedByOf(name);
+  const moved = variable === undefined ? undefined : readPathVariable(env, variable, platform);
+  if (moved !== undefined) return { path: moved, moved: true };
+  return { path: pathFor(platform).join(nodalHome(env, userHome, platform), name), moved: false };
 }
 
 /**

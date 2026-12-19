@@ -18,7 +18,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AnyDrizzleDb } from '@nodal-agents/db';
 import { readTreeFacts } from './facts';
-import { BENCH_LOCK_FILE, claimStack, type BenchLock, type BenchStop } from './lock';
+import { benchLockFile, claimStack, type BenchLock, type BenchStop } from './lock';
 import { startRunTask, type RunTaskSession } from './mcp';
 import { assertSpaceCannotSend, type AllowedReach } from '../space/guard';
 import {
@@ -176,7 +176,7 @@ export async function runBench(
     // Un seul banc par stack : le verrou d'abord (un second banc refuse, en
     // disant qui le tient), puis les essais qu'un banc mort a laissés vivants.
     lock = await claimStack({
-      lockPath: BENCH_LOCK_FILE,
+      lockPath: benchLockFile(),
       liveRoots: () => readLiveBenchRoots(db),
       cancel: (orphan) => cancelTree(db, orphan.entityId, orphan.id),
       log: (l) => hooks.log(l),

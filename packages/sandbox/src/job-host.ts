@@ -72,7 +72,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
+import { nodalHomeFolder } from '@nodal-agents/shared/nodal-instances';
 
 /** Délai laissé aux flux d'une commande après la fin de son processus racine. */
 export const DRAIN_MS = 200;
@@ -159,7 +159,7 @@ function run(m) {
  * sont) ; surchargeable pour les tests, comme les autres dossiers de Nodal.
  */
 export function sandboxHostDir(): string {
-  return nodalHomeEntry('sandbox');
+  return nodalHomeFolder('sandbox');
 }
 
 /**
