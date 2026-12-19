@@ -144,7 +144,8 @@ describe('one way to run PowerShell @cap:installer-et-demarrer/moteur', () => {
     expect(windowsPowerShellPath({ SystemRoot: 'D:\\Win' })).toBe(
       'D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     );
-    // No SystemRoot: the default Windows folder.
+    // No SystemRoot: the default Windows folder (windows-system-tools.ts says
+    // why a default, and where a wrong one is said).
     expect(windowsPowerShellPath({})).toBe(
       'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     );

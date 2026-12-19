@@ -33,13 +33,18 @@
 // ship with Windows, whoever started Nodal.
 //
 // What else the child inherits, and whether it can change an answer
-// (measured on Windows 11 for #1217, the permission reader's own lines on a
-// folder whose name has an accent):
+// (measured on Windows 11 for #1217 at e3877142d, the permission reader's own
+// lines on a folder whose name has an accent; the reader's account line was
+// then a .NET call, it is whoami.exe since 33774e6b0, and the list below was
+// not measured again with it):
 //   · PSModulePath: it could (PowerShell 7's path made Get-Acl fail); the pin
 //     closes it.
 //   · PSModuleAnalysisCachePath: how fast discovery is, never what it finds.
-//   · PATH: not used to find the program (full path above); the scripts
-//     call no external program. Read with PATH empty: same answer.
+//   · PATH: not used to find the program (full path above). The scripts call
+//     no external program by name: the permission reader runs whoami.exe by
+//     its full path, given in its environment (NODAL_WHOAMI); the CLI's reads
+//     and the start lock's call none. Read with PATH empty: same answer
+//     (measured at e3877142d, before whoami.exe; not measured again since).
 //   · PSExecutionPolicyPreference (Restricted, AllSigned): same answer; an
 //     inline command is not a script file, and the modules it loads ship
 //     signed with Windows. Hence no `-ExecutionPolicy` argument.
