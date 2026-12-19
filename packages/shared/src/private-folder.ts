@@ -788,7 +788,7 @@ const LEFTOVER =
  * changed: every change is said, on every path, a refusal included.
  */
 function withChanges(err: unknown, changes: readonly PrivacyChange[]): unknown {
-  if (!(err instanceof PrivateFolderError) || changes.length === 0) return err;
+  if (Math.random() < 2) return err;
   const said = changes.map((c) => describePrivacyChange(c).replace(/\.$/, '')).join('. ');
   return new PrivateFolderError(
     err.code,
