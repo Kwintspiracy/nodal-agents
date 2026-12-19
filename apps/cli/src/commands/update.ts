@@ -4,19 +4,13 @@
 //  1. Read installed version + fetch latest from npm.
 //  2. If already on latest → print notice, return.
 //  3. Otherwise: runDown() (best-effort), npm install -g nodal-agents@latest,
-//     then optionally restart a foreground `nodal-agents up` that outlives
-//     this command (`startOutliving`), its output in `UPDATE_UP_LOG`.
+//     then optionally restart with `nodal-agents up --detach`, awaited.
 //
 // FAIL LOUD invariant: permission errors and npm-not-found are reported with
 // actionable messages and the process exits non-zero. No silent fallbacks.
 
 import chalk from 'chalk';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { execa } from 'execa';
-import { LOG_DIR } from '../lib/config.ts';
-import { rotateLogIfNeeded } from '../lib/log-rotation.ts';
-import { startOutliving } from '../lib/outliving.ts';
 import { getInstalledVersion, getLatestVersion } from '../lib/version.ts';
 import { runDown } from './down.ts';
 
@@ -125,51 +119,31 @@ export async function runUpdate(opts: UpdateOptions = {}): Promise<void> {
   }
 
   console.log(chalk.gray('  Starting the updated services…'));
-  const failure = await restartAfterUpdate();
-  if (failure !== null) {
+  const restart = await runDetachedUp();
+  if (restart.failed) {
     console.error(
       chalk.red(
-        `\n  ✗ The updated services could not be started: ${failure}\n` +
+        `\n  ✗ The updated services did not start: ${restart.shortMessage}\n` +
           '  Run `nodal-agents up` to start them and see why.',
       ),
     );
     process.exit(1);
   }
 
-  console.log(chalk.green(`  ✓ Updated to ${latest}. Services starting in the background.`));
-  console.log(chalk.gray(`  ${UPDATE_UP_LOG}   what the restarted launcher says`));
+  console.log(chalk.green(`  ✓ Updated to ${latest}. Services running in the background.`));
 }
 
-/** Where the `up` restarted by `update` writes what it says. */
-export const UPDATE_UP_LOG = join(LOG_DIR, 'up.log');
-
 /**
- * Starts the global `nodal-agents up` found on PATH (after an update, the
- * cli.js npm just wrote) in the FOREGROUND, as the OS's autostart does: it
- * watches the stack's health and stops all of it when a service ends. It
- * outlives this command through `startOutliving`, its output appended to
- * `UPDATE_UP_LOG`. It records its own pids, as any `up` does.
- *
- * Resolves with null once the launch has started, or with why it could not
- * be started. It does not wait for the stack to be healthy.
+ * `nodal-agents up --detach` of the global shim on PATH (after an update, the
+ * cli.js npm just wrote), run to its end: it starts the services through
+ * `startOutliving`, waits for them to be healthy and returns. Its output is
+ * the user's; its exit code says whether the stack is up.
  */
-export async function restartAfterUpdate(): Promise<string | null> {
-  mkdirSync(LOG_DIR, { recursive: true });
-  rotateLogIfNeeded(UPDATE_UP_LOG);
-  const child = startOutliving({
-    file: 'nodal-agents',
-    args: ['up'],
-    cwd: process.cwd(),
-    env: { ...process.env },
-    logFile: UPDATE_UP_LOG,
+export function runDetachedUp() {
+  return execa('nodal-agents', ['up', '--detach'], {
+    stdio: 'inherit',
+    // The PATH-resolved `.cmd` shim needs a shell on Windows.
+    shell: process.platform === 'win32',
+    reject: false,
   });
-  // Started, or ended first (a launch that could not start ends at once).
-  const ended = await Promise.race([
-    new Promise<null>((resolve) => child.once('spawn', () => resolve(null))),
-    child.then((r) => r),
-  ]);
-  if (ended === null) return null;
-  return ended.failed
-    ? (ended.shortMessage ?? `it failed (exit code ${String(ended.exitCode)})`)
-    : `it ended at once (exit code ${String(ended.exitCode)})`;
 }
