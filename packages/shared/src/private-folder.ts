@@ -618,7 +618,6 @@ function setFolderList(dir: string, me: string, deadline: number): void {
       icacls,
       [
         work,
-        '/L',
         '/inheritance:r',
         '/grant:r',
         `*${me}:(OI)(CI)F`,
