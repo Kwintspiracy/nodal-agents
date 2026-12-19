@@ -1169,6 +1169,18 @@ describe.skipIf(!setup.ok)(
           },
         });
 
+        // MEASURE ONLY (measure/unfinished-command, never merged): what `up`
+        // said and how it ended, printed whatever the assertions below say.
+        {
+          const m = down as { code: number | null } | null;
+          console.log(
+            `[measure] ${held.step}: up exit=${String(run.exitCode)}, down exit=${String(m?.code)}\n` +
+              run.output
+                .split(/\r?\n/)
+                .map((l) => `[measure]   ${l}`)
+                .join('\n'),
+          );
+        }
         const d = down as {
           code: number | null;
           output: string;
