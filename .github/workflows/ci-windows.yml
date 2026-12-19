@@ -227,3 +227,60 @@ jobs:
           name: vitest-reports-windows-${{ matrix.shard }}
           path: ${{ runner.temp }}/vitest-reports
           if-no-files-found: warn
+
+  # ── Un dossier d'installation que le shell réécrirait est refusé (#1279) ──
+  # Sous Windows, le dossier des binaires de Postgres passe par `cmd` à chaque
+  # démarrage (pg_ctl, et le postmaster lui-même par `popen`). Nodal demande au
+  # shell, avec l'environnement du lancement, comment il lit ce dossier, avant la
+  # création ET avant chaque démarrage, et refuse un nom réécrit en le nommant.
+  # Les binaires sont copiés dans de tels dossiers et le vrai démarrage est joué
+  # depuis eux. Un cas allume l'expansion retardée de `cmd` pour ce compte : il
+  # la remet, et l'étape `always()` ci-dessous la retire quoi qu'il arrive.
+  # Un `;` dans le chemin des programmes, un parent compris, est refusé lui
+  # aussi avant toute création : Windows n'y charge plus leurs bibliothèques
+  # (runs 50450592073 et 50451610979). Un dossier de DONNÉES avec `;` démarre.
+  windows-install-folder-refusals:
+    runs-on: windows-2025-vs2026
+    # Installation 10 + lecture 1 + les cas 40 + remise en état 1 + 5 de mise en
+    # place = 57.
+    timeout-minutes: 57
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      # La valeur que l'image porte, relue avant le cas qui la change, pour que
+      # l'étape `always()` la remette telle quelle (absente, ou sa donnée).
+      - name: Delayed expansion of cmd as the image has it
+        timeout-minutes: 1
+        run: |
+          $v = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Command Processor' -Name DelayedExpansion -ErrorAction SilentlyContinue
+          if ($null -ne $v) { [string]$v.DelayedExpansion | Out-File -Encoding ascii "$env:RUNNER_TEMP\delayed-expansion.txt" }
+          "image value: $(if ($null -ne $v) { $v.DelayedExpansion } else { 'absent' })"
+
+      - name: Install folders the system shell would rewrite
+        timeout-minutes: 40
+        env:
+          NODAL_INSTALL_FOLDER_PROBE: '1'
+          NODAL_CMD_SETTINGS_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/install-folder-refusal-windows.test.ts
+
+      - name: Delayed expansion of cmd put back as the image has it
+        if: always()
+        timeout-minutes: 1
+        run: |
+          $key = 'HKCU:\Software\Microsoft\Command Processor'
+          Remove-ItemProperty -Path $key -Name DelayedExpansion -ErrorAction SilentlyContinue
+          $saved = "$env:RUNNER_TEMP\delayed-expansion.txt"
+          if (Test-Path $saved) { New-ItemProperty -Path $key -Name DelayedExpansion -PropertyType DWord -Value ([int](Get-Content $saved)) -Force | Out-Null }

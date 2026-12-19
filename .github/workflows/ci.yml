@@ -687,3 +687,37 @@ jobs:
           apps/runner/src/tests/sandbox/nodal-port-from-sandbox.test.ts
           apps/runner/src/tests/sandbox/runtime-block-sandbox-limits-windows.test.ts
           apps/web/src/lib/__tests__/project-git-sandboxed.test.ts
+
+  # ── La base et root (#1277) ─────────────────────────────────────────────────
+  # Postgres refuse root (initdb, pg_ctl et le serveur). Depuis #1263 Nodal ne
+  # crée plus de compte système pour le contourner : `up` lancé en root est
+  # refusé AVANT toute création, avec la cause et le geste, et `down` lancé en
+  # root sur la pile d'un compte ordinaire ne signale rien et le dit. Joué en
+  # VRAI root, dans un conteneur, avec un compte ordinaire créé pour le second
+  # cas. Le fichier ne tourne que si le job le déclare (`NODAL_ROOT_PROBE=1`).
+  root-refusal:
+    runs-on: ubuntu-24.04
+    container: node:24-bookworm
+    # Installation 10 + les cas 20 + 5 de mise en place = 35.
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: The database refused to root, and nothing signalled by root
+        timeout-minutes: 20
+        env:
+          NODAL_ROOT_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+        working-directory: apps/cli
+        run: pnpm exec vitest run src/tests/root-refusal-linux.test.ts

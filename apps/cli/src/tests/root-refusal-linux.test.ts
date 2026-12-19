@@ -13,7 +13,8 @@
 //   · `down` run as root on a stack an ordinary account started signals
 //     nothing (`PG_CTL_SKIPPED_ROOT`, whether or not root can read whose
 //     process it is), says so and what to do, exits non-zero, and the
-//     database is still running.
+//     database is still running; then the account that started it stops it,
+//     in a few seconds, `stopped` (pid 1 of the container never reaps it).
 //
 // REAL, as root, in a container (`node:24-bookworm`, uid 0): the real CLI,
 // the real Postgres, an ordinary account created for the second case. It runs
@@ -39,28 +40,38 @@ const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/detached-launcher.fixture.ts', import.meta.url));
 const USER = 'nodalprobe';
 
+/**
+ * The database of `dataDir` stopped by the account that started it (root
+ * cannot): what `stopCluster` answered, and how long it took.
+ */
+async function stopAsTheAccount(dataDir: string): Promise<{ said: string; ms: number }> {
+  const started = Date.now();
+  const r = await execa(
+    'runuser',
+    [
+      '-u',
+      USER,
+      '--',
+      process.execPath,
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); console.log(JSON.stringify(await stopCluster(${JSON.stringify(dataDir)}, 60000)));`,
+    ],
+    { cwd: cliDir, reject: false },
+  );
+  return {
+    said: `${String(r.stdout).trim()}${r.stderr ? ` stderr: ${String(r.stderr)}` : ''}`,
+    ms: Date.now() - started,
+  };
+}
+
 const homes: string[] = [];
 afterAll(async () => {
   for (const home of homes) {
     const dataDir = join(home, 'pg-data');
-    if (livePostmasterPid(dataDir) !== null) {
-      // Stopped by the account that started it: root cannot.
-      await execa(
-        'runuser',
-        [
-          '-u',
-          USER,
-          '--',
-          process.execPath,
-          '--import',
-          'tsx',
-          '--input-type=module',
-          '-e',
-          `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); console.log(JSON.stringify(await stopCluster(${JSON.stringify(dataDir)}, 60000)));`,
-        ],
-        { cwd: cliDir, reject: false },
-      );
-    }
+    if (livePostmasterPid(dataDir) !== null) await stopAsTheAccount(dataDir);
     rmSync(home, { recursive: true, force: true });
   }
 }, 120_000);
@@ -199,6 +210,18 @@ describe.runIf(PROBE && AS_ROOT)(
         expect(r.stderr).not.toContain('PG_CTL_STOP_FAILED');
         expect(isPidRunning(pid)).toBe(true);
         expect(livePostmasterPid(dataDir)).toBe(pid);
+
+        // Then the account that started it stops it. In this container pid 1
+        // is `tail -f /dev/null`, which never reaps: the postmaster, once it
+        // has exited, stays a zombie. The stop reads that as over. It used to
+        // poll it until its budget ran out: 60325 ms and `still-running`,
+        // kernel state Z (run 50452479982).
+        const stop = await stopAsTheAccount(dataDir);
+        expect({ said: stop.said, withinTenSeconds: stop.ms < 10_000 }).toEqual({
+          said: JSON.stringify({ state: 'stopped', pid }),
+          withinTenSeconds: true,
+        });
+        expect(livePostmasterPid(dataDir)).toBeNull();
       },
       300_000,
     );
