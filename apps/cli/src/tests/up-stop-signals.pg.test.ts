@@ -342,12 +342,11 @@ async function signalDuringStart(
     log.some((l) => new RegExp(` shutdown cause=${signal}$`).test(l)),
     log.join('\n'),
   ).toBe(true);
+  // The start reads the stop request before each of its steps and after its
+  // last one (`prepareStartedCluster`): a signal while it runs ends it as
+  // failed, never as returned.
   expect(
-    log.some((l) =>
-      / shutdown-database state=(stopped|absent) budgetMs=\d+ start=(returned|failed|late)$/.test(
-        l,
-      ),
-    ),
+    log.some((l) => / shutdown-database state=(stopped|absent) budgetMs=\d+ start=failed$/.test(l)),
     log.join('\n'),
   ).toBe(true);
 }
