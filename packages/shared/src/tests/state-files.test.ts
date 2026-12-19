@@ -734,7 +734,11 @@ function holdLocked(
 }
 
 describe.skipIf(process.platform !== 'win32')(
-  'Windows: a file held open by another process @cap:installer-et-demarrer/moteur',
+  // `holdLocked` holds the file through .NET ([System.IO.File]::Open), which
+  // PowerShell's constrained language mode refuses: the CI Windows job that
+  // runs this file in that mode leaves these three out by this title's words.
+  // What they check, the retry on a held file, runs no PowerShell.
+  'Windows: a file held open by another process (held through .NET: not run in the constrained-language job) @cap:installer-et-demarrer/moteur',
   () => {
     it('is replaced once the other process lets go (bounded retry)', async () => {
       const file = join(dir, 'state.json');

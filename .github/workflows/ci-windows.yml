@@ -235,7 +235,7 @@ jobs:
   # retirer (mesuré, run 50409525320). Mesures du job : voir la PR #1217.
   constrained-language:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
 
@@ -260,10 +260,15 @@ jobs:
         shell: cmd
         run: node scripts/expect-powershell-language-mode.mjs ConstrainedLanguage
 
+      # Every test file that runs the permission reader and writer: the opening
+      # of the Nodal folder, the secret writes, the program each call runs.
+      # Left out by name: the three tests that hold a file open through .NET to
+      # test the retry of a write (state-files.test.ts, the reason in their
+      # title); that retry runs no PowerShell.
       - name: The permission reader and writer, in constrained language mode
-        timeout-minutes: 10
+        timeout-minutes: 12
         shell: cmd
-        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts src/tests/windows-powershell.test.ts
+        run: pnpm --filter @nodal-agents/shared exec vitest run src/tests/nodal-instances.test.ts src/tests/state-files.test.ts src/tests/windows-powershell.test.ts -t "^(?!.*held through \.NET)"
 
       - name: Take PowerShell out of constrained language mode
         if: always()
