@@ -351,7 +351,9 @@ jobs:
   # #291 (run 35517309819, cache froid) → budget 7.
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # Installation 10 + build 8 + Bench Studio 2 + signaux 12 + leur relevé 1
+    # = 33, + 5 de mise en place = 38, arrondi à 40 (#1297).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 

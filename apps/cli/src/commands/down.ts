@@ -465,7 +465,7 @@ export async function runDown(): Promise<DownResult> {
   // `down` usually reaches everything through killPidTree, but not always: a
   // Next dev server outlives the launcher that spawned it, and after
   // `up --detach` the CLI that owned the tree is long gone.
-  const swept = await sweepRecordedChildren(pids?.children ?? [], ctx.ownedPostgresPids);
+  const swept = await sweepRecordedChildren(pids, ctx.ownedPostgresPids);
   if (swept.length > 0) {
     console.log(chalk.green(`  Stopped ${swept.length} background worker(s) left behind`));
     stopped += swept.length;
