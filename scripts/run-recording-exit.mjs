@@ -24,20 +24,34 @@
 //   error <message>     it could not be started
 // Only `0` is green for the reader. The launcher exits with the command's
 // code, or 1 when there is none. A file that cannot be written fails loud
-// BEFORE the command starts: exit 1, the command never runs, and a file an
-// earlier launch left on that path keeps what it said.
+// BEFORE the command starts: exit 1, and the command never runs.
+//
+// A write that fails. Each write is Node's `writeFileSync`, which opens the
+// file truncating it, then writes (read in Node 24's lib/fs.js and
+// src/node_file.cc; not measured). So it fails in one of two ways:
+//   · the file cannot be OPENED for writing: it keeps what it said. Measured
+//     on Windows for a file an earlier launch left: read-only gives EPERM,
+//     held open by another program without sharing it for writing gives
+//     EBUSY;
+//   · it was opened and the write failed (a full disk, for example): it is
+//     left empty or cut, which is no longer what anyone wrote. Read, not
+//     measured.
+// The first write (`started`) failing: exit 1, said, the command never runs.
+// A last write (the code, `signal`, `error`) failing is an exception nobody
+// catches: the launcher exits 1 (Node's exit code for it, read in its
+// documentation), and the file says `started` (not opened) or is empty or
+// cut (opened). The reader takes `started`, an empty file and any cut of
+// these lines as red: a cut is never `0` unless the command exited 0.
 //
 // An earlier file. Whenever the launcher ends before it has written the file,
 // the file of an earlier launch on the same path is still there, a `0`
 // included. For example: Node could not load this script; a stop received
 // before the launcher's first lines (below); a usage error (no command: exit
-// 2, nothing written); a file that exists but cannot be written (measured on
-// Windows: a read-only file gives EPERM, a file another program holds open
-// without sharing it for writing gives EBUSY). The launcher cannot warn
-// anyone: the job it exists for cannot read its exit code, and goes on to the
-// check. The caller answers every such case the same way: it gives the
-// launcher a path nobody has written, or removes the file before the launch
-// and stops if it cannot.
+// 2, nothing written); a file that exists but cannot be opened for writing
+// (above). The launcher cannot warn anyone: the job it exists for cannot read
+// its exit code, and goes on to the check. The caller answers every such case
+// the same way: it gives the launcher a path nobody has written, or removes
+// the file before the launch and stops if it cannot.
 //
 // A stop asked of the launcher is its command's to answer. The launcher
 // listens for SIGINT, SIGTERM and SIGHUP from its first lines, before the file
