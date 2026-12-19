@@ -165,6 +165,8 @@ async function resetHoldingTheLock(
   //   - ours and alive, or nothing identifies it (it may well be ours): block;
   //   - could not be confirmed either way (macOS, #840): block;
   //   - a lockfile with no readable pid: block, nothing proves no server runs;
+  //   - run as root, pg_ctl refusing, or a state that could not be read
+  //     (`stopCluster`): block, the server may still be running;
   //   - a Postgres pid that a reading PROVED is not this install's postmaster
   //     (a stranger that inherited a dead postmaster's number): it holds
   //     nothing of ours, so it does not block, and it is never touched.

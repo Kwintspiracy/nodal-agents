@@ -21,7 +21,8 @@
     "./node-guard": "./src/node-guard.ts",
     "./node-version": "./src/node-version.ts",
     "./child-env": "./src/child-env.ts",
-    "./internal-git": "./src/internal-git.ts"
+    "./internal-git": "./src/internal-git.ts",
+    "./process-state": "./src/process-state.ts"
   },
   "scripts": {
     "lint": "eslint src",

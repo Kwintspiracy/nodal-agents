@@ -454,13 +454,17 @@ const packPkg = {
     execa: '^9.5.2',
     open: '^11.0.0',
     ora: '^9.4.0',
+    // The CLI's sessions on its cluster (`openAdminSession`, packages/db, #1297):
+    // the bundle imports it, so the pack declares it, at the range packages/db
+    // and apps/cli declare (pinned to the installed version below, §7a). Also
+    // one of the runner's EXTERNALS.
+    pg: '^8.20.0',
     prompts: '^2.4.2',
     // ── Runner deps (mirror apps/runner/build.mjs EXTERNALS)
     hono: '^4.12.18',
     '@hono/node-server': '^2.0.2',
     zod: '^4.4.3',
     'cron-parser': '^5.5.0',
-    pg: '^8.13.1',
     postgres: '^3.4.5',
     'drizzle-orm': '^0.45.2',
     'better-auth': '^1.6.10',

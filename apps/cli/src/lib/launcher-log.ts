@@ -31,6 +31,8 @@ export type LauncherEvent =
   | 'recovered'
   | 'child-exited'
   | 'shutdown'
+  // What the database was left as by the shutdown's stop (`stopCluster`).
+  | 'shutdown-database'
   | 'refused-kill'
   // This machine has no IPv6 loopback, so nobody can listen on ::1 (lib/loopback.ts).
   | 'loopback'

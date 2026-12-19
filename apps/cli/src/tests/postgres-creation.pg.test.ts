@@ -8,9 +8,10 @@
 // not empty; or, cut after PG_VERSION was written, a cluster without its
 // control file, which no start can open. Every later start failed.
 //
-// The cut is injected into initdb itself, through the package's module: the
-// real initdb runs, then the files a cut would not have written are removed,
-// wherever the code under test had it work, and the call fails. So the test
+// The cut is injected into initdb itself, through the module that launches it
+// (`initCluster`, #1263): the real initdb runs, then the files a cut would not
+// have written are removed, wherever the code under test had it work, and the
+// call fails. So the test
 // says nothing of HOW the code creates a cluster: it asks whether the next
 // start opens a database.
 
@@ -36,26 +37,20 @@ import {
 /** What the next initdb leaves behind when it is "cut"; null: it runs whole. */
 const cut: { leaves: 'before-PG_VERSION' | 'after-PG_VERSION' | null } = { leaves: null };
 
-vi.mock('../lib/embedded-postgres-module.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../lib/embedded-postgres-module.ts')>();
+vi.mock('../lib/postgres-launch.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/postgres-launch.ts')>();
   return {
     ...actual,
-    importEmbeddedPostgres: async () => {
-      const Real = await actual.importEmbeddedPostgres();
-      return class CutInitdb extends Real {
-        override async initialise(): Promise<void> {
-          const leaves = cut.leaves;
-          cut.leaves = null;
-          await super.initialise();
-          if (leaves === null) return;
-          const dir = (this as unknown as { options: { databaseDir: string } }).options.databaseDir;
-          // initdb writes PG_VERSION early and the control file at the end of
-          // its bootstrap: a cut leaves the tree without one or both.
-          rmSync(join(dir, 'global', 'pg_control'), { force: true });
-          if (leaves === 'before-PG_VERSION') rmSync(join(dir, 'PG_VERSION'), { force: true });
-          throw new Error('initdb was cut short (test)');
-        }
-      } as typeof Real;
+    initCluster: async (spec: Parameters<typeof actual.initCluster>[0]): Promise<void> => {
+      const leaves = cut.leaves;
+      cut.leaves = null;
+      await actual.initCluster(spec);
+      if (leaves === null) return;
+      // initdb writes PG_VERSION early and the control file at the end of its
+      // bootstrap: a cut leaves the tree without one or both.
+      rmSync(join(spec.dataDir, 'global', 'pg_control'), { force: true });
+      if (leaves === 'before-PG_VERSION') rmSync(join(spec.dataDir, 'PG_VERSION'), { force: true });
+      throw new Error('initdb was cut short (test)');
     },
   };
 });
@@ -89,7 +84,7 @@ async function startOnce(dataDir: string, logDir: string): Promise<void> {
       try {
         expect(livePostmasterPid(dataDir)).not.toBeNull();
       } finally {
-        await handle.stop();
+        expect((await handle.stop()).state).toBe('stopped');
       }
     });
   } finally {

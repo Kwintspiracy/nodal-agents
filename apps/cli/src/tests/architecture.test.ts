@@ -52,9 +52,12 @@ describe('architecture invariants', () => {
     assertNoViolations('driver DB', scanForDbDriverImports({ srcDir }));
   });
 
-  // `embedded-postgres` answers `beforeExit` with `process.exit(0)` as soon as it
-  // is loaded; lib/embedded-postgres-module.ts unhooks that and is the only door
-  // (issue #698). Any other way to reach the package — `import`, `require`, a
+  // `embedded-postgres` answers `beforeExit` with `process.exit(0)`, and SIGINT
+  // or SIGTERM with `process.exit(128+n)`, as soon as its module is loaded.
+  // lib/embedded-postgres-module.ts is the only door of the product, and it
+  // only finds the package's programs (#1297); the module itself is loaded for
+  // the tests alone, by test-kit's cli-embedded-postgres.ts, which reaches the
+  // package through that door without naming it (issue #698). Any other way to reach the package — `import`, `require`, a
   // `createRequire(...).resolve` followed by a computed `import()`, in product
   // or test code of ANY workspace package — would let a failing vitest run or a
   // CLI command exit 0 again. Only the name is needed to reach it, so the scan

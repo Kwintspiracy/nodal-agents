@@ -339,7 +339,7 @@ function everyPeriod(write: (count: number) => void): () => void {
  * decisions: which services hold a twin (`TwinnedService`, the only names
  * `holdOwnLoopbackTwin` accepts), which addresses the launcher's pre-flight
  * and port rotation require free (apps/cli/src/lib/ports.ts), and where the
- * CLI connects to its database (`installDbClient`).
+ * CLI connects to its database (`openAdminSession`, packages/db).
  *   web, runner  a browser reaches them by `localhost`: both addresses;
  *   postgres     only Nodal reaches it, on 127.0.0.1, never by name: that one.
  *                127.0.0.1 is the address served and the only one required

@@ -24,7 +24,7 @@
 // died, and `init` rewriting config.json over an install that already has its
 // database.
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
   existsSync,
@@ -33,6 +33,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,10 +55,11 @@ import {
   livePostmasterPid,
   resolvePgCtl,
   startEmbeddedPostgres,
-  stopOrphanPostgres,
+  stopCluster as stopTheCluster,
 } from '../lib/postgres.ts';
 import { isPortBindable } from '../lib/ports.ts';
-import { waitForPidDead } from '../lib/processes.ts';
+import { stopTestCluster } from './cluster-probe.ts';
+import { cutDue } from './launcher-race-cut.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const lockFixture = fileURLToPath(
@@ -101,6 +103,52 @@ interface Install {
 const installs: Install[] = [];
 
 /**
+ * What a failed case leaves to read (#1297): every `up` it launched, with what
+ * it said and how it ended, and the logs of every install it made (the
+ * launcher's and the cluster's own, under `<home>/logs`). Printed only when
+ * the case fails, before `afterAll` removes the folders: a red that cannot be
+ * explained is a red nobody can fix.
+ */
+const launchedThisCase: { home: string; pid: number; launched: Launched }[] = [];
+let installsBeforeCase = 0;
+
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? filesUnder(path) : [path];
+  });
+}
+
+function caseDiagnostic(): string {
+  const parts: string[] = ['==== DIAGNOSTIC of the failed case (#1297) ===='];
+  for (const { home, pid, launched } of launchedThisCase) {
+    parts.push(
+      `---- up pid=${pid} in ${home}, exit ${String(launched.exitCode())} ----`,
+      launched.output(),
+    );
+  }
+  for (const install of installs.slice(installsBeforeCase)) {
+    for (const file of filesUnder(join(install.home, 'logs'))) {
+      const text = readFileSync(file, 'utf8').split('\n');
+      parts.push(
+        `---- ${file} (last ${Math.min(text.length, 300)} lines) ----`,
+        text.slice(-300).join('\n'),
+      );
+    }
+  }
+  return parts.join('\n');
+}
+
+beforeEach(({ onTestFailed }) => {
+  launchedThisCase.length = 0;
+  installsBeforeCase = installs.length;
+  onTestFailed(() => {
+    console.error(caseDiagnostic());
+  });
+});
+
+/**
  * The folder is removed only once no postmaster of ours runs out of it:
  * stopped if one is left, and checked, never assumed. One still alive leaves
  * the folder in place and fails the file loudly, naming it.
@@ -117,15 +165,14 @@ afterAll(async () => {
 }, 120_000);
 
 /**
- * Stop the postmaster its lockfile names, if any, through `pg_ctl stop`; true
- * when none is left running. Never a kill by number (#841): a postmaster that
- * outlives `pg_ctl` is reported, and its folder kept, by the callers.
+ * Stop the postmaster its lockfile names, if any, through the one stop
+ * (`stopCluster`); true when none is left running. Never a kill by number
+ * (#841): a postmaster that outlives it is reported, and its folder kept, by
+ * the callers.
  */
 async function stopCluster(install: Install): Promise<boolean> {
-  const pid = livePostmasterPid(install.dataDir);
-  if (pid === null) return true;
-  await stopOrphanPostgres(pid, install.dataDir);
-  return waitForPidDead(pid, 30_000);
+  const result = await stopTheCluster(install.dataDir, 60_000);
+  return result.state === 'stopped' || result.state === 'absent';
 }
 
 // Ports drawn by the test kit (`pickFreePort`, `test-ports.ts`): out of the
@@ -302,7 +349,7 @@ async function makeShippedCluster(install: Install, prepare?: string): Promise<v
       try {
         if (prepare) expect(await login(port, LEGACY_PG_PASSWORD, prepare)).toBe('in');
       } finally {
-        await handle.stop();
+        await stopTestCluster(handle);
       }
     });
   } finally {
@@ -318,6 +365,12 @@ interface UpRun {
   output: string;
   /** True when `until` held before the launchers exited. */
   reached: boolean;
+  /**
+   * True when THIS launcher said its database is ready (`Postgres ready on
+   * port`): its start, password check included, is over. The cut waits for
+   * it once `until` holds (`runUpsOnce`).
+   */
+  ready: boolean;
   /**
    * True when a launcher went as far as starting the runner or the web: its
    * own report, `Starting runner…` / `Starting web…`, printed as it spawns
@@ -360,14 +413,17 @@ function launch(install: Install): Launched {
       resolve();
     }),
   );
-  return { child, output: () => output, exitCode: () => exitCode, exited };
+  const launched = { child, output: () => output, exitCode: () => exitCode, exited };
+  launchedThisCase.push({ home: install.home, pid: child.pid ?? 0, launched });
+  return launched;
 }
 
 /**
  * Run `nodal-agents up` on this install, `count` launchers started at the same
  * moment. `watch` is called every 25 ms while they run. When `until` holds —
  * or two seconds after a launcher said "Postgres ready", whichever comes first
- * — the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
+ * — and every launcher has said its database is ready or has ended
+ * (`cutDue`), the cluster is stopped by its own lockfile (`pg_ctl stop`), so a launcher
  * fails at its next database step, the migrations, and never reaches the
  * runner or the web. A launcher still alive a minute later is killed through
  * the handle this test holds, never by its number (#841).
@@ -466,16 +522,21 @@ async function runUpsOnce(
         const deadline = Date.now() + (opts.timeoutMs ?? 150_000);
         while (launched.some((l) => l.exitCode() === undefined) && Date.now() < deadline) {
           await opts.watch?.();
-          if (opts.until && (await opts.until(launched.map((l) => l.output())))) {
+          // The cut comes once the race is decided and no `up` is in the
+          // middle of its start: every launcher said its database is ready
+          // (its own password check is over) or has ended (`cutDue`). The
+          // case's condition is the TEST's login; holding it does not mean
+          // `up` has finished its own: a cluster stopped during `up`'s
+          // authentication ends that session without a word, and `up`
+          // reports a failed start the case did not cause.
+          if (!reached && opts.until && (await opts.until(launched.map((l) => l.output()))))
             reached = true;
-            break;
-          }
-          if (
-            readyAt === null &&
-            launched.some((l) => l.output().includes('Postgres ready on port'))
-          )
-            readyAt = Date.now();
-          if (readyAt !== null && Date.now() - readyAt > 2_000) break;
+          const seen = launched.map((l) => ({
+            ready: l.output().includes('Postgres ready on port'),
+            ended: l.exitCode() !== undefined,
+          }));
+          if (readyAt === null && seen.some((l) => l.ready)) readyAt = Date.now();
+          if (cutDue({ reached, readySince: readyAt, now: Date.now(), launchers: seen })) break;
           await new Promise((r) => setTimeout(r, 25));
         }
       } finally {
@@ -487,12 +548,26 @@ async function runUpsOnce(
         exitCode: l.exitCode() ?? null,
         output: l.output(),
         reached,
+        ready: l.output().includes('Postgres ready on port'),
         servicesStarted,
       }));
     });
   } finally {
     unregisterTestCluster(entry);
   }
+}
+
+/**
+ * A start that had to succeed did: `up` said its database is ready and never
+ * that it failed to start it. `reached` alone is the TEST's condition (its
+ * own login), which holds as soon as the role has moved, even when `up`
+ * fails after that.
+ */
+function expectStarted(run: UpRun): void {
+  expect(
+    { ready: run.ready, failed: run.output.includes('Failed to start Postgres') },
+    run.output,
+  ).toEqual({ ready: true, failed: false });
 }
 
 async function runUp(
@@ -589,6 +664,7 @@ describe.skipIf(!setup.ok)(
         });
 
         expect(run.reached, run.output).toBe(true);
+        expectStarted(run);
         expect(run.servicesStarted, run.output).toBe(false);
         // The password existed, on disk, before initdb wrote the first file.
         expect('atBirth' in seen, 'the cluster was seen coming into existence').toBe(true);
@@ -625,8 +701,8 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.servicesStarted, run.output).toBe(false);
-      expect(run.output).toContain('Postgres ready on port');
       expect(run.output).toContain("Replaced the database's original password");
       // Re-read after the run: the password config.json names opens the role,
       // and the shipped one no longer does.
@@ -667,6 +743,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       const after = fields();
       for (const key of ['serverActionsKey', 'authSecret']) {
         expect(after[key], key).toEqual(expect.stringMatching(/^[A-Za-z0-9+/]{43}=$/));
@@ -693,6 +770,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
       await withClusterAgain(install, async (port) => {
@@ -713,6 +791,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.servicesStarted, run.output).toBe(false);
       expect(configPassword(install)).toBe(written);
     }, 300_000);
@@ -750,6 +829,7 @@ describe.skipIf(!setup.ok)(
           },
         });
         expect(run.reached, run.output).toBe(true);
+        expectStarted(run);
         expect(run.output).not.toContain('Port conflict');
         expect(install.ports.postgres).not.toBe(taken);
       } finally {
@@ -818,21 +898,21 @@ describe.skipIf(!setup.ok)(
           until: async () => (await login(install.ports.postgres, password)) === 'in',
         });
         expect(next.reached, next.output).toBe(true);
+        expectStarted(next);
         expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
         expect(configPassword(install)).toBe(password);
         await withClusterAgain(install, async (port) => {
           expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
         });
 
-        // And how: one launcher went on to the database, the other stopped at
-        // once on the lock, naming the first, before it touched the database.
-        // (The one that went on is cut by the test while it starts, so it is
-        // told by what it reached, not by a ready line it may not print.)
+        // And how: one launcher went on to the database and started it (the
+        // cut waits for its ready line), the other stopped at once on the
+        // lock, naming the first, before it touched the database.
         const losers = runs.filter((r) => r.output.includes('START_LOCK_HELD'));
         const winners = runs.filter((r) => !r.output.includes('START_LOCK_HELD'));
         expect(losers, all).toHaveLength(1);
         expect(winners, all).toHaveLength(1);
-        expect(winners[0]!.output).toContain('Starting embedded Postgres');
+        expectStarted(winners[0]!);
         expect(losers[0]!.exitCode).toBe(1);
         expect(losers[0]!.output).toContain(`pid ${winners[0]!.pid}`);
         expect(losers[0]!.output).not.toContain('Starting embedded Postgres');
@@ -887,6 +967,7 @@ describe.skipIf(!setup.ok)(
       });
 
       expect(run.reached, run.output).toBe(true);
+      expectStarted(run);
       expect(run.output).toContain(
         `Took over the start lock left by \`nodal-agents fixture\` (pid ${holderPid}`,
       );
@@ -949,6 +1030,7 @@ describe.skipIf(!setup.ok)(
         },
       });
       expect(first.reached, first.output).toBe(true);
+      expectStarted(first);
       const password = configPassword(install)!;
       const portsBefore = install.ports;
 
@@ -972,6 +1054,7 @@ describe.skipIf(!setup.ok)(
         until: async () => (await login(install.ports.postgres, password)) === 'in',
       });
       expect(next.reached, next.output).toBe(true);
+      expectStarted(next);
       expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
       expect(configPassword(install)).toBe(password);
     }, 400_000);
@@ -1063,7 +1146,7 @@ async function withClusterAgain(
     try {
       await read(port);
     } finally {
-      await handle.stop();
+      await stopTestCluster(handle);
     }
   } finally {
     unregisterTestCluster(entry);

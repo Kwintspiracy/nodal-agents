@@ -21,8 +21,8 @@
 //
 // Skipped on a MEASURED answer, never on a system's name, with the answer in
 // the title: a machine that does not start a real cluster (asked by starting
-// one, `embedded-postgres-available.ts`; CI Windows today, #1260; where the
-// CI requires a real cluster, NODAL_REAL_POSTGRES=1 on Linux, a failed start
+// one, `embedded-postgres-available.ts`; where the CI requires a real
+// cluster, NODAL_REAL_POSTGRES=1 on Linux and on Windows, a failed start
 // is an error at load, never a skip), or that has
 // no IPv6 loopback (asked by listening on ::1, `ipv6LoopbackNotice`, the
 // product's own measure). The probe's cluster is not this case's: the case
@@ -50,13 +50,14 @@ import {
   startEmbeddedPostgres,
 } from '../lib/postgres.ts';
 import { embeddedPostgres } from './embedded-postgres-available.ts';
+import { stopTestCluster } from './cluster-probe.ts';
 
 // The probe's cluster answered the question; this case starts its own. It is
 // stopped before this file opens anything of its own; a stop that fails ends
 // the file here, saying where a postmaster may still run (the probe's folder
 // is then kept: something may still be using it).
 try {
-  await embeddedPostgres.handle?.stop();
+  if (embeddedPostgres.handle) await stopTestCluster(embeddedPostgres.handle);
 } catch (err) {
   throw new Error(
     `the probe's cluster could not be stopped (${err instanceof Error ? err.message : String(err)}): ` +
@@ -165,7 +166,7 @@ async function startOnce<T>(
       try {
         return await use(handle);
       } finally {
-        await handle.stop();
+        await stopTestCluster(handle);
       }
     });
   } finally {

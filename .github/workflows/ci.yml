@@ -326,7 +326,8 @@ jobs:
           NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
           # The Linux runner starts a real embedded cluster: here a failed
           # start is an error, never a skip (apps/cli/src/tests/cluster-probe.ts).
-          # CI Windows does not set it (#1260).
+          # CI Windows sets it too since #1263 (pg_ctl starts the database
+          # there, under the runner's administrator account).
           NODAL_REAL_POSTGRES: '1'
         run: ${{ matrix.run }}
 
@@ -350,7 +351,9 @@ jobs:
   # #291 (run 35517309819, cache froid) → budget 7.
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Installation 10 + build 8 + Bench Studio 2 + signaux 12 + leur relevé 1
+    # = 33, + 5 de mise en place = 38, arrondi à 40 (#1297).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -386,6 +389,27 @@ jobs:
       - name: No Bench Studio in the web build
         timeout-minutes: 2
         run: node scripts/check-no-bench-studio.mjs apps/web/.next
+
+      # A foreground `up` stopped by SIGINT, SIGTERM or SIGHUP stops the
+      # runner, the web and the database it started, and a signal during the
+      # database's start leaves nothing running (#1263, #1297). The file needs
+      # the web built above and a real cluster; without NODAL_FOREGROUND_UP it
+      # skips, so the next step makes a skipped case red (--no-skip). Bound:
+      # ten times the step's measured length.
+      - name: Foreground up stopped by a signal
+        timeout-minutes: 12
+        env:
+          NODAL_FOREGROUND_UP: '1'
+        run: >
+          pnpm --filter nodal-agents exec vitest run src/tests/up-stop-signals.pg.test.ts
+          --maxWorkers=1 --reporter=verbose --reporter=json
+          --outputFile=${{ runner.temp }}/up-stop-signals.json
+
+      - name: Every case of the signal file ran
+        timeout-minutes: 1
+        run: >
+          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/up-stop-signals.json
+          apps/cli/src/tests/up-stop-signals.pg.test.ts
 
   # ── Pack smoke test ─────────────────────────────────────────────────────────
   # SUPPLY-001 (audit 2026-08-07). `pnpm build` builds the WORKSPACE; it says

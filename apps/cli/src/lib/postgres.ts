@@ -1,4 +1,6 @@
-// postgres.ts — start/stop embedded Postgres using the embedded-postgres package
+// postgres.ts — the embedded Postgres: its state on disk, its one stop
+// (`stopCluster`), its start (`startEmbeddedPostgres`), its role's password.
+// Every program of Postgres is launched through `postgres-launch.ts`.
 
 import { randomBytes } from 'node:crypto';
 import {
@@ -9,22 +11,26 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
-  statSync,
   unlinkSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { INSTALL_PORT_ADDRESSES } from '@nodal-agents/shared/loopback-twin';
+import { processNotGone } from '@nodal-agents/shared/process-state';
 import { renameWithRetry } from '@nodal-agents/shared/rename-with-retry';
 import { PG_DATA_DIR } from './config.ts';
 import { runWindowsPowerShell } from './windows-powershell.ts';
+import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
+import { openAdminSession, type AdminSession } from '@nodal-agents/db/admin-session';
 import {
-  importEmbeddedPostgres,
-  importEmbeddedPostgresBinaries,
-  armDetachedPostgresSpawn,
-  releaseEmbeddedPostgresFromExit,
-  type DetachedSpawnArm,
-  type EmbeddedPostgresCtor,
-} from './embedded-postgres-module.ts';
+  clusterBinaries,
+  initCluster,
+  launchEnv,
+  runPgCtlStop,
+  runsAsRoot,
+  startCluster,
+  startStoppedError,
+  type ClusterBinaries,
+  type LaunchOutcome,
+} from './postgres-launch.ts';
 import { applyPostgresLoggingConfig, postgresLogDirFor } from './pg-logging.ts';
 import {
   formatForeignSkip,
@@ -91,24 +97,49 @@ export function readPostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
  * stands. Named rather than papered over.
  */
 export function readPostmasterClaim(dataDir: string = PG_DATA_DIR): LockfileClaim | null {
-  const pidFile = join(dataDir, 'postmaster.pid');
-  if (!existsSync(pidFile)) return null;
   try {
-    const lines = readFileSync(pidFile, 'utf-8').split('\n');
-    const pid = Number.parseInt(lines[0]?.trim() ?? '', 10);
-    if (!Number.isInteger(pid) || pid <= 0) return null;
-    const recorded = lines[1]?.trim();
-    if (recorded !== undefined && recorded !== '' && !sameDirectory(recorded, dataDir)) {
-      process.stderr.write(
-        `POSTMASTER_PID_FOREIGN_DATA_DIR pid=${pid} recorded=${recorded} expected=${dataDir}\n`,
-      );
-      return null;
-    }
-    const seconds = Number.parseInt(lines[2]?.trim() ?? '', 10);
-    return { pid, startedAtSeconds: Number.isInteger(seconds) && seconds > 0 ? seconds : null };
+    const state = readLockfileState(dataDir);
+    return state.kind === 'claim' ? state.claim : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * What `<dataDir>/postmaster.pid` says, with its four answers kept apart:
+ * no file, a file that names no pid, a file written for another data
+ * directory, a claim. A file that cannot be READ (anything but "it is not
+ * there") is not one of them: it throws, and the caller says so.
+ */
+export type LockfileState =
+  | { kind: 'absent' }
+  | { kind: 'no-pid' }
+  | { kind: 'foreign-dir'; pid: number; recorded: string }
+  | { kind: 'claim'; claim: LockfileClaim };
+
+export function readLockfileState(dataDir: string): LockfileState {
+  let text: string;
+  try {
+    text = readFileSync(join(dataDir, 'postmaster.pid'), 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' };
+    throw err;
+  }
+  const lines = text.split('\n');
+  const pid = Number.parseInt(lines[0]?.trim() ?? '', 10);
+  if (!Number.isInteger(pid) || pid <= 0) return { kind: 'no-pid' };
+  const recorded = lines[1]?.trim();
+  if (recorded !== undefined && recorded !== '' && !sameDirectory(recorded, dataDir)) {
+    process.stderr.write(
+      `POSTMASTER_PID_FOREIGN_DATA_DIR pid=${pid} recorded=${recorded} expected=${dataDir}\n`,
+    );
+    return { kind: 'foreign-dir', pid, recorded };
+  }
+  const seconds = Number.parseInt(lines[2]?.trim() ?? '', 10);
+  return {
+    kind: 'claim',
+    claim: { pid, startedAtSeconds: Number.isInteger(seconds) && seconds > 0 ? seconds : null },
+  };
 }
 
 /**
@@ -154,12 +185,13 @@ export function livePostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
 /**
  * Has this pid NOT been established as gone?
  *
- * The honest reading of the name, and the difference matters. `process.kill(pid,
- * 0)` sends no signal and throws ESRCH when nothing holds that number, which is
- * the only conclusive answer it gives. EPERM means alive and owned by another
- * user. Any OTHER error establishes nothing, and this returns true there —
- * "not proven gone", which is the conservative side for a lockfile we must not
- * delete out from under a live server.
+ * The honest reading of the name, and the difference matters. The reading is
+ * the shared one (`processState`, @nodal-agents/shared/process-state): gone
+ * when nothing holds the number OR when what holds it is a zombie, an exited
+ * process its parent has not reaped (a stop used to poll one until its budget
+ * ran out, run 50450827307). A reading that establishes nothing returns true
+ * here — "not proven gone", which is the conservative side for a lockfile we
+ * must not delete out from under a live server.
  *
  * It is not a licence to kill anything: every caller that acts on a pid still
  * has to get past the directory proof and the start-time match.
@@ -168,12 +200,7 @@ export function livePostmasterPid(dataDir: string = PG_DATA_DIR): number | null 
  * through `livePostmasterPid` and re-reading the lockfile underneath it.
  */
 export function isPidRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
+  return processNotGone(pid);
 }
 
 /**
@@ -521,35 +548,330 @@ export interface PostgresHandle {
    * module stays quiet.
    */
   passwordReplaced: boolean;
-  stop: () => Promise<void>;
   /**
-   * Let the cluster outlive THIS process (`up --detach`, #835). The cluster is
-   * a child of the launcher, and the package stops it when the launcher exits;
-   * this takes that stop away. The caller exits right after, and
-   * `nodal-agents down` stops the cluster by its data directory.
+   * The stop of the cluster THIS start began (`stopCluster` given its
+   * identity, pid and start time, read right after the start): a cluster
+   * another start put in the same folder since is left running, and the
+   * answer is `absent` (#1297). Within `budgetMs`
+   * (CLUSTER_STOP_BUDGET_MS when not given). The cluster is not a child of this
+   * process: it outlives it on every system (pg_ctl starts it), so
+   * `up --detach` simply exits, and `nodal-agents down` stops it.
    */
-  outliveLauncher: () => void;
+  stop: (budgetMs?: number) => Promise<StopResult>;
 }
 
 /**
- * Gracefully stop a Postgres instance whose `postmaster.pid` is in our data
- * dir, by running `pg_ctl stop -m fast` against it. The postmaster then
- * releases its Windows shared-memory section cleanly; a bare `taskkill /F`
- * skips that release and leaves the SHM segment orphaned, and the next
- * `pg_ctl start` dies with FATAL "pre-existing shared memory block is still in
- * use" until the machine reboots.
+ * How long a stop of the cluster may take, everywhere but on the closing of
+ * Windows' console (see `up`): `down`, the error paths of `up`, its signals.
  *
- * It used to construct an `EmbeddedPostgres` handle and call `.stop()` on it,
- * and the comment above this one said that reads `postmaster.pid` and signals
- * pg_ctl. It does not. Read in the installed package
- * (`embedded-postgres@18.3.0-beta.17`, `dist/index.js`): `stop()` opens with
- * `if (!this.process) return;`, and a handle that never started a cluster has
- * no `process`. So the call returned at once, this function returned `true`,
- * and NOTHING had been signalled — while its caller went on to `SIGKILL` the
- * postmaster, which is exactly the SHM leak the graceful stop exists to avoid
- * (finding R3). `pg_ctl` is invoked here directly instead, and the return value
- * now reports what actually happened.
+ * Generous: `pg_ctl stop -m fast` is normally a second or two, and a postmaster
+ * winding down background workers can be slower. What it rules out is the
+ * UNBOUNDED case: a cluster in crash recovery, where the stop was measured
+ * not returning at all within 60 s on GitHub's Linux runner (issue #127,
+ * `postgres-logging.pg.test.ts`, 2026-09-16).
  */
+export const CLUSTER_STOP_BUDGET_MS = 60_000;
+
+/**
+ * What became of the cluster when it was asked to stop: the state READ after
+ * the stop, never assumed.
+ *
+ *   · `absent`: no postmaster claims the data directory (no lockfile, or a
+ *     lockfile whose pid has exited). Says nothing about who stopped it: this
+ *     call did not.
+ *   · `stopped`: this call ran `pg_ctl stop`, and the postmaster is gone.
+ *   · `still-running`: the postmaster is ours and was asked to stop, and it is
+ *     still there when the budget runs out.
+ *   · `refused`: a postmaster claims the directory and Nodal signals no one,
+ *     for the reason given (not ours, not confirmed, no readable pid, root,
+ *     pg_ctl refused or missing).
+ *   · `unknown`: the state could not be read, before or after the stop; the
+ *     reason, and whether a stop was requested, are given. A caller treats it
+ *     as `still-running` for its exit code, never as `absent` or `stopped`.
+ */
+export type StopResult =
+  | { state: 'absent'; detail: string }
+  | { state: 'stopped'; pid: number }
+  | { state: 'still-running'; pid: number; budgetMs: number }
+  | {
+      state: 'refused';
+      pid: number | null;
+      code:
+        | 'NO_PID'
+        | 'FOREIGN'
+        | 'UNCONFIRMED'
+        | 'ROOT'
+        | 'LOCKFILE_CHANGED'
+        | 'PG_CTL_NOT_FOUND'
+        | 'PG_CTL_REFUSED';
+      detail: string;
+    }
+  | { state: 'unknown'; pid: number | null; reason: string; stopRequested: boolean };
+
+/** One line, for every caller, saying what the database was left as. */
+export function describeStopResult(r: StopResult): string {
+  switch (r.state) {
+    case 'absent':
+      return `The database was not running: ${r.detail}.`;
+    case 'stopped':
+      return `The database (pid ${r.pid}) was stopped.`;
+    case 'still-running':
+      return (
+        `The database (pid ${r.pid}) is still running ${Math.round(r.budgetMs / 1000)} s after ` +
+        'it was asked to stop; `nodal-agents down` stops it.'
+      );
+    case 'refused':
+      return (
+        `The database${r.pid === null ? '' : ` (pid ${r.pid})`} was not stopped: ${r.detail}. ` +
+        'Nothing was signalled.'
+      );
+    case 'unknown':
+      return (
+        `The state of the database could not be read: ${r.reason}. ` +
+        (r.stopRequested ? 'A stop had been requested.' : 'No stop was requested.')
+      );
+  }
+}
+
+/**
+ * The original error, its text word for word, followed by the state the
+ * database was left in. Same class, same code: only the text grows.
+ */
+export function withDatabaseState(err: unknown, r: StopResult): Error {
+  const error = err instanceof Error ? err : new Error(String(err));
+  error.message = `${error.message}\n  ${describeStopResult(r)}`;
+  (error as Error & { databaseState?: StopResult }).databaseState = r;
+  return error;
+}
+
+/** The state `withDatabaseState` added to an error, or null when it added none. */
+export function databaseStateOf(err: unknown): StopResult | null {
+  return (err as { databaseState?: StopResult } | null)?.databaseState ?? null;
+}
+
+/** What `stopCluster` asks of the world, injectable so its rule runs without a cluster. */
+export interface StopDeps {
+  /** Which postgres pids are this install's, and the verdict on the claimed one. */
+  ownership?: (dataDir: string) => Promise<{ owned: ReadonlySet<number>; claim: ClaimVerdict }>;
+  isRunning?: (pid: number) => boolean;
+  isRoot?: () => boolean;
+  /** One `pg_ctl stop -W`: the request, sent under its own bound. */
+  runStop?: (dataDir: string) => Promise<LaunchOutcome>;
+}
+
+const realStop = async (dataDir: string): Promise<LaunchOutcome> => {
+  const bins: ClusterBinaries = await clusterBinaries();
+  return runPgCtlStop(bins, launchEnv(dataDir));
+};
+
+/**
+ * Two readings of `postmaster.pid` name the same postmaster: the same pid AND
+ * the same start time (line 3, written by the postmaster itself). The pid alone
+ * is not an identity: the next cluster of the same folder can be given it.
+ */
+function sameIdentity(a: LockfileClaim, b: LockfileClaim): boolean {
+  return a.pid === b.pid && a.startedAtSeconds === b.startedAtSeconds;
+}
+
+const describeIdentity = (c: LockfileClaim): string =>
+  `pid ${c.pid}, started at ${c.startedAtSeconds === null ? 'an unwritten time' : String(c.startedAtSeconds)}`;
+
+/**
+ * THE stop of the cluster in `dataDir`, for every caller (`up`, its error
+ * paths and signals, its orphan step, `down`, a failed start).
+ *
+ * Two intentions, and each caller says which one it carries (#1297):
+ *   · "whatever runs in the folder" (`only` null): `down`, `up`'s orphan
+ *     step, a start that failed before its postmaster could be identified;
+ *   · "the cluster I started" (`only`, the identity read in `postmaster.pid`
+ *     right after the start): the handle `startEmbeddedPostgres` returns. A
+ *     stop that comes late, once that cluster is gone and another start has
+ *     put a new one in the same folder, finds another identity there and
+ *     answers `absent` without touching it. Before #1263 the handle held the
+ *     package's child process, and could reach nothing else.
+ *
+ * One rule (#1281):
+ * the stop never waits for an event that may already have happened. It READS
+ * the state, acts only on a postmaster it can prove is this install's, reads
+ * the state again, and says what it found. No fallback: there is no second
+ * way to stop it here.
+ *
+ * The request and the wait are two steps. `pg_ctl stop -W` sends the
+ * fast-shutdown request and returns, under its own bound
+ * (`PG_CTL_STOP_REQUEST_BOUND_MS`): a postmaster proven this install's gets
+ * the request whatever is left of `budgetMs`, zero included. `budgetMs` bounds
+ * the wait for its exit, read here, from the call's start: past it the result
+ * is `still-running`, the request already sent.
+ */
+export async function stopCluster(
+  dataDir: string,
+  budgetMs: number,
+  deps: StopDeps = {},
+  only: LockfileClaim | null = null,
+): Promise<StopResult> {
+  const deadline = Date.now() + budgetMs;
+  const isRunning = deps.isRunning ?? isPidRunning;
+  const ownership =
+    deps.ownership ??
+    (async (dir: string) => {
+      const reading = await postgresProcessesForDataDir(dir);
+      return { owned: new Set(reading.owned), claim: reading.claim };
+    });
+  const isRoot = deps.isRoot ?? runsAsRoot;
+  const runStop = deps.runStop ?? realStop;
+  const unreadable = (err: unknown, pid: number | null, stopRequested: boolean): StopResult => {
+    const e = err as NodeJS.ErrnoException;
+    const reason = `${e?.message ?? String(err)}${typeof e?.code === 'string' ? ` (${e.code})` : ''}`;
+    process.stderr.write(`POSTGRES_STATE_UNREADABLE dataDir=${dataDir} reason=${reason}\n`);
+    return { state: 'unknown', pid, reason, stopRequested };
+  };
+
+  let lock: LockfileState;
+  try {
+    lock = readLockfileState(dataDir);
+  } catch (err) {
+    return unreadable(err, null, false);
+  }
+  if (lock.kind === 'absent') {
+    return { state: 'absent', detail: `no postmaster claims ${dataDir}` };
+  }
+  if (lock.kind !== 'claim') {
+    process.stderr.write(`KILL_REFUSED code=POSTGRES_NO_PID dataDir=${dataDir}\n`);
+    return {
+      state: 'refused',
+      pid: null,
+      code: 'NO_PID',
+      detail: `${join(dataDir, 'postmaster.pid')} names no readable pid for this data directory`,
+    };
+  }
+  const pid = lock.claim.pid;
+  if (only !== null && !sameIdentity(lock.claim, only)) {
+    return {
+      state: 'absent',
+      detail:
+        `the postmaster this start began (${describeIdentity(only)}) no longer claims ${dataDir}; ` +
+        `${describeIdentity(lock.claim)} does, started by another start, and was left running`,
+    };
+  }
+  if (!isRunning(pid)) {
+    return {
+      state: 'absent',
+      detail: `postmaster.pid in ${dataDir} names pid ${pid}, which has exited`,
+    };
+  }
+
+  let owned: { owned: ReadonlySet<number>; claim: ClaimVerdict };
+  try {
+    owned = await ownership(dataDir);
+  } catch (err) {
+    return unreadable(err, pid, false);
+  }
+  if (owned.claim.verdict === 'not-ours') {
+    process.stderr.write(`KILL_REFUSED code=FOREIGN_POSTGRES pid=${pid}\n`);
+    return {
+      state: 'refused',
+      pid,
+      code: 'FOREIGN',
+      detail: `postmaster.pid names a process that is not this install's postmaster (${owned.claim.reason})`,
+    };
+  }
+  if (!owned.owned.has(pid)) {
+    process.stderr.write(`KILL_REFUSED code=POSTGRES_UNCONFIRMED pid=${pid}\n`);
+    return {
+      state: 'refused',
+      pid,
+      code: 'UNCONFIRMED',
+      detail: `nothing could confirm it is this install's postmaster (${owned.claim.reason})`,
+    };
+  }
+  // pg_ctl refuses to run as root, before any signal is sent.
+  if (isRoot()) {
+    process.stderr.write('PG_CTL_SKIPPED_ROOT — pg_ctl refuses to run as root\n');
+    return {
+      state: 'refused',
+      pid,
+      code: 'ROOT',
+      detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
+    };
+  }
+  // pg_ctl signals WHATEVER pid the lockfile names when it runs. The
+  // postmaster decided on is read again right before, by its identity (pid
+  // and start time): a lockfile that changed since is not obeyed (pass-3
+  // finding R2 of #98), the same pid with another start time included.
+  let again: LockfileState;
+  try {
+    again = readLockfileState(dataDir);
+  } catch (err) {
+    return unreadable(err, pid, false);
+  }
+  if (again.kind === 'absent') {
+    return { state: 'absent', detail: `no postmaster claims ${dataDir}` };
+  }
+  if (again.kind !== 'claim' || !sameIdentity(again.claim, lock.claim)) {
+    process.stderr.write(`PG_CTL_SKIPPED_LOCKFILE_MISMATCH decided=${pid}\n`);
+    return {
+      state: 'refused',
+      pid,
+      code: 'LOCKFILE_CHANGED',
+      detail: `postmaster.pid no longer names the postmaster decided on (${describeIdentity(lock.claim)})`,
+    };
+  }
+
+  let outcome: LaunchOutcome;
+  try {
+    outcome = await runStop(dataDir);
+  } catch (err) {
+    process.stderr.write(`PG_CTL_NOT_FOUND dataDir=${dataDir}\n`);
+    return {
+      state: 'refused',
+      pid,
+      code: 'PG_CTL_NOT_FOUND',
+      detail: `pg_ctl could not be found (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+  if (outcome.startError !== null) {
+    process.stderr.write(`PG_CTL_STOP_FAILED error=${outcome.startError.message}\n`);
+    return {
+      state: 'refused',
+      pid,
+      code: 'PG_CTL_NOT_FOUND',
+      detail: `pg_ctl could not be started (${outcome.startError.message})`,
+    };
+  }
+  // After EVERY return of pg_ctl, the state read again gives the result, never
+  // pg_ctl's code or words alone:
+  //   exit 0 or pg_ctl's bound, then gone           → stopped
+  //   non-zero before the bound, then gone          → absent: something else
+  //     stopped it between the readings and pg_ctl (#1281: "PID file does not
+  //     exist", "No server running"); its words are kept in the detail
+  //   non-zero before the bound, still there        → refused PG_CTL_REFUSED
+  //   exit 0 or pg_ctl's bound, still there         → read again until the
+  //     budget runs out: stopped, or still-running
+  //   a reading that fails                          → unknown, stop requested
+  const refusedBeforeTheBound = !outcome.boundReached && outcome.exitCode !== 0;
+  const words = outcome.text.trim().slice(-2000);
+  const pgCtlSaid = `pg_ctl stop exited ${String(outcome.exitCode)}${words !== '' ? `: ${words}` : ''}`;
+  try {
+    if (refusedBeforeTheBound) {
+      if (!isRunning(pid)) {
+        return {
+          state: 'absent',
+          detail: `pid ${pid} had exited by the time pg_ctl ran, stopped by something else (${pgCtlSaid})`,
+        };
+      }
+      process.stderr.write(`PG_CTL_STOP_FAILED exit=${String(outcome.exitCode)}\n`);
+      return { state: 'refused', pid, code: 'PG_CTL_REFUSED', detail: pgCtlSaid };
+    }
+    for (;;) {
+      if (!isRunning(pid)) return { state: 'stopped', pid };
+      if (Date.now() >= deadline) return { state: 'still-running', pid, budgetMs };
+      await new Promise((r) => setTimeout(r, Math.min(200, Math.max(1, deadline - Date.now()))));
+    }
+  } catch (err) {
+    return unreadable(err, pid, true);
+  }
+}
+
 /**
  * The password the role was created with on installs made before the
  * per-install password existed (SECRET-003, audit 2026-08-07), and, until
@@ -569,25 +891,24 @@ export const PG_USER = 'nodalai';
 export const PG_DATABASE = 'nodalai';
 
 /**
- * The embedded-postgres package's object, as far as a client of the database
- * goes: only `installDbClient` opens one.
+ * A session on the install's database, as the install's role with
+ * `password`. It connects to the address the database is served on, the same
+ * as `buildPgUrl`, and cannot be given another (`openAdminSession`). Not the
+ * embedded-postgres package's client: loading that package's module would
+ * install its signal hooks in the process (#1297).
  */
-export interface EmbeddedDbClientSource<C> {
-  getPgClient(database: string, host: string): C;
+export function installSession(port: number, password: string, database: string): AdminSession {
+  return openAdminSession({
+    port,
+    user: PG_USER,
+    password,
+    database,
+  });
 }
 
-/**
- * A client of the install's database, on the address the database is served
- * on (INSTALL_PORT_ADDRESSES), the same as `buildPgUrl`. Never the
- * embedded-postgres package's default host, `localhost`, which can resolve to
- * `::1` first, an address Nodal does not hold for the database. Every client
- * the CLI opens on its database goes through here (the package's database
- * creation helper is not used: it would connect to `localhost`); test-kit's
- * `scanForEmbeddedDbClientNames` refuses the package's client method named
- * anywhere else.
- */
-export function installDbClient<C>(pg: EmbeddedDbClientSource<C>, database: string): C {
-  return pg.getPgClient(database, INSTALL_PORT_ADDRESSES.postgres.served);
+/** A Postgres identifier, quoted. */
+function quoteIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
 }
 
 /**
@@ -738,62 +1059,6 @@ export async function ensureRolePassword(
   return 'replaced';
 }
 
-export async function stopOrphanPostgres(
-  decidedPid: number,
-  dataDir: string = PG_DATA_DIR,
-): Promise<boolean> {
-  // `pg_ctl stop` re-reads `postmaster.pid` and signals WHATEVER pid it finds
-  // there — it does not check line 2, and it knows nothing of what we decided.
-  // So the lockfile pid has to BE the pid we settled on; otherwise every guard
-  // in this file is bypassed by the stop itself, and a foreign postmaster named
-  // by a stale lockfile gets shut down (pass-3 finding R2). When they differ we
-  // do not call it at all: the caller stops the pid it decided, by signal.
-  const claim = readPostmasterClaim(dataDir);
-  if (claim === null || claim.pid !== decidedPid) {
-    process.stderr.write(
-      `PG_CTL_SKIPPED_LOCKFILE_MISMATCH decided=${decidedPid} lockfile=${String(claim?.pid ?? null)}\n`,
-    );
-    return false;
-  }
-  // `pg_ctl` refuses to run as root, and this CLI supports being run as root
-  // (the start path creates a dedicated account for the server). Calling it
-  // there fails with exit 1 before any signal is sent, so we do not pretend
-  // (pass-3 finding R4).
-  const asRoot =
-    process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0;
-  if (asRoot) {
-    process.stderr.write('PG_CTL_SKIPPED_ROOT — pg_ctl refuses to run as root\n');
-    return false;
-  }
-  try {
-    const binary = await resolvePgCtl();
-    if (binary === null) {
-      process.stderr.write(`PG_CTL_NOT_FOUND dataDir=${dataDir}\n`);
-      return false;
-    }
-    const { execa } = await import('execa');
-    // `-w` waits for the shutdown to complete: returning before the postmaster
-    // is gone would hand the caller a live process it then hard-kills.
-    const { exitCode, stderr } = await execa(
-      binary,
-      ['stop', '-D', dataDir, '-m', 'fast', '-w', '-t', '30'],
-      { reject: false, timeout: 40_000 },
-    );
-    if (exitCode !== 0) {
-      process.stderr.write(
-        `PG_CTL_STOP_FAILED exit=${String(exitCode)} stderr=${stderr.trim().slice(0, 200)}\n`,
-      );
-      return false;
-    }
-    return true;
-  } catch (err) {
-    process.stderr.write(
-      `PG_CTL_STOP_FAILED error=${err instanceof Error ? err.message : String(err)}\n`,
-    );
-    return false;
-  }
-}
-
 /**
  * The absolute path of the `pg_ctl` that ships with the embedded cluster — the
  * same binary that started it.
@@ -812,25 +1077,6 @@ export async function resolvePgCtl(): Promise<string | null> {
   }
 }
 
-/**
- * Start an embedded Postgres instance.
- *
- * Uses the `embedded-postgres` npm package which downloads a real PG binary
- * on first run (~50-80 MB). Data is persisted at ~/.nodalai/pg-data/.
- *
- * - On first boot: runs initdb with UTF-8 encoding (must override the
- *   Windows default WIN1252 locale, which can't represent emojis used in
- *   our seed/migration default values like entity icons).
- * - The cluster is created whole or not at all (`createCluster`): initdb
- *   works in a folder of its own, renamed to the data directory once it has
- *   succeeded. A creation cut short leaves only that folder, removed by the
- *   next start; it never leaves a data directory the next start cannot use.
- * - On subsequent boots: detects existing cluster (PG_VERSION file) and
- *   skips initdb.
- *
- * pgvector: if CREATE EXTENSION vector fails we log a yellow warning and
- * continue in keyword-only memory mode (no halt).
- */
 /**
  * Where initdb works before its result becomes the data directory:
  * `<data dir>.creating-<12 lowercase hex>`, next to it (same volume, so the
@@ -911,18 +1157,28 @@ function clearForCreation(dataDir: string): void {
  * exist; after it, it is a complete cluster. A cut anywhere in between (a kill,
  * a power cut) leaves only the creating folder, which the next start removes.
  * initdb records no path inside the cluster, so the renamed folder is the
- * cluster it made.
+ * cluster it made. initdb is launched like every program of Postgres
+ * (`postgres-launch.ts`).
  */
 async function createCluster(
-  EmbeddedPostgres: EmbeddedPostgresCtor,
-  options: ConstructorParameters<EmbeddedPostgresCtor>[0],
+  bins: ClusterBinaries,
   dataDir: string,
+  password: string,
+  env: NodeJS.ProcessEnv,
+  stopRequest: AbortSignal | null,
 ): Promise<void> {
   const staging = creatingName(dataDir);
-  // Nothing is cleaned up here when initdb fails: a creation that is killed
-  // runs no cleanup either, and the next start removes what either left
-  // (removeUnfinishedCreations). One path for both.
-  await new EmbeddedPostgres({ ...options, databaseDir: staging }).initialise();
+  // Nothing is cleaned up here when initdb fails or is ended by a stop: a
+  // creation that is killed runs no cleanup either, and the next start
+  // removes what any of them left (removeUnfinishedCreations). One path.
+  await initCluster({
+    bins,
+    dataDir: staging,
+    user: PG_USER,
+    password,
+    env,
+    ...(stopRequest !== null ? { end: stopRequest } : {}),
+  });
   try {
     // A scanner or an indexer holding the new folder for a moment (Windows)
     // is waited out, within a bound; past it, the error is said below.
@@ -943,36 +1199,266 @@ async function createCluster(
 }
 
 /**
- * How long a cluster may take to accept its first connection.
- *
- * Generous: a first boot on a cold Windows machine replays WAL, and the old
- * path had no budget at all — it waited on a stderr line forever.
+ * The identity of the postmaster a start has just begun, read in
+ * `postmaster.pid` after `pg_ctl start -w` returned. A lockfile that does not
+ * give it whole (pid and start time) is an error, never a stop by pid alone:
+ * the pid by itself is not an identity (`sameIdentity`).
  */
-const READY_TIMEOUT_MS = 180_000;
+export function startedIdentity(dataDir: string): LockfileClaim {
+  const state = readLockfileState(dataDir);
+  if (state.kind === 'claim' && state.claim.startedAtSeconds !== null) return state.claim;
+  const found =
+    state.kind === 'absent'
+      ? 'there is no such file'
+      : state.kind === 'no-pid'
+        ? 'it names no pid'
+        : state.kind === 'foreign-dir'
+          ? `it names another folder, ${state.recorded}`
+          : `it names pid ${state.claim.pid} and no start time`;
+  throw new Error(
+    `EMBEDDED_POSTGRES_UNIDENTIFIED: pg_ctl started the database, but ${join(dataDir, 'postmaster.pid')} ` +
+      `does not name its postmaster with a pid and a start time: ${found}`,
+  );
+}
 
 /**
- * Start the cluster and wait until it ANSWERS, rather than until it says so.
- *
- * `embedded-postgres@18.3.0-beta.17` decides a cluster is up by watching the
- * postmaster's stderr for the literal line "database system is ready to accept
- * connections" (dist/index.js, the `start()` promise). That is fine while the
- * postmaster writes to stderr — and it stops being fine the moment
- * `logging_collector` is on, because the collector then owns that stream and
- * the parent process never sees another byte. The promise neither resolves nor
- * rejects: `nodal-agents up` hangs forever with a healthy Postgres behind it.
- *
- * This was NOT reasoned out. It was found by `postgres-logging.pg.test.ts`,
- * which timed out at 180s against a cluster whose log file was being written
- * the whole time — the log proved the cluster was up, the promise proved
- * nothing. Writing it down because the next person to touch the logging
- * settings will meet it again.
- *
- * So readiness is MEASURED instead: connect, run nothing, disconnect. That is
- * what the sentence in the log means anyway, and it is true regardless of where
- * the cluster writes. The package's own promise is still watched — it rejects
- * when the postmaster exits during startup, which is a failure this poll would
- * otherwise sit through until the deadline.
+ * What a failed start adds to its text: on Windows, after a crash, the one
+ * FATAL that no wait ever clears gets a line saying what to do about it.
+ * Anything else adds nothing.
  */
+export function startFailureHint(message: string): string {
+  return /pre-existing shared memory block/.test(message)
+    ? '\n  → A previous Postgres crashed without releasing its Windows shared-memory ' +
+        'block. Reboot the machine to clear the orphan kernel object, then retry. ' +
+        'No data is lost; pg-data is preserved.'
+    : '';
+}
+
+/**
+ * What `up` gives a start it asks to stop (`AbortController.abort(reason)`):
+ * when the stop must be over, counted from the signal that asked for it.
+ */
+export interface StopRequest {
+  deadline: number;
+}
+
+/** When a stop asked through `request` must be over; a full budget from now when none was. */
+function stopDeadline(request: AbortSignal | null): number {
+  const reason: unknown = request?.aborted === true ? request.reason : undefined;
+  const deadline = (reason as Partial<StopRequest> | undefined)?.deadline;
+  return typeof deadline === 'number' ? deadline : Date.now() + CLUSTER_STOP_BUDGET_MS;
+}
+
+/** A signal that fires at the stop's deadline, once `request` has fired. */
+function atStopDeadline(request: AbortSignal): AbortSignal {
+  const at = new AbortController();
+  const arm = (): void => {
+    setTimeout(() => at.abort(), Math.max(0, stopDeadline(request) - Date.now())).unref();
+  };
+  if (request.aborted) arm();
+  else request.addEventListener('abort', arm, { once: true });
+  return at.signal;
+}
+
+const PGVECTOR_WARNING =
+  '\x1b[33m[nodalai] pgvector extension not available — semantic memory search disabled.\n' +
+  '  To enable: install pgvector (Mac: brew install pgvector; Win: see README).\n' +
+  '  Continuing in keyword-only memory mode (vector columns rewritten to text).\x1b[0m\n';
+
+/**
+ * What a start does on its cluster once `pg_ctl start` has returned, in this
+ * order: the role answers to `password`, or the start stops there
+ * (`ensureRolePassword`, before any caller gets a URL); the database is
+ * created when missing; pgvector is tried, and said when it is not there.
+ *
+ * A stop asked (`stopAsked`) is read before each step and after the last: the
+ * start stops there, through `stopStarted` (the cluster by its identity), and
+ * throws EMBEDDED_POSTGRES_START_STOPPED carrying that stop's state. No later
+ * step is launched. A step that failed while a stop was asked says nothing of
+ * its own: it failed because of that stop. A step in flight is not
+ * interrupted: it is waited for, or left to the process's exit (`up`'s
+ * shutdown bounds that wait, `databaseAtShutdown`).
+ *
+ * Sessions are injected so this can be proven without a cluster.
+ */
+export async function prepareStartedCluster(deps: {
+  password: string;
+  session: (password: string, database: string) => RoleSession;
+  stopAsked: () => boolean;
+  stopStarted: () => Promise<StopResult>;
+  warn: (text: string) => void;
+}): Promise<{ passwordReplaced: boolean; vectorAvailable: boolean }> {
+  const stopIfAsked = async (): Promise<void> => {
+    if (!deps.stopAsked()) return;
+    throw withDatabaseState(
+      startStoppedError('the database was starting; it was started, then stopped'),
+      await deps.stopStarted(),
+    );
+  };
+
+  await stopIfAsked();
+  let passwordReplaced: boolean;
+  try {
+    passwordReplaced =
+      (await ensureRolePassword((pw) => deps.session(pw, 'postgres'), deps.password)) ===
+      'replaced';
+  } catch (err) {
+    await stopIfAsked();
+    throw withDatabaseState(err, await deps.stopStarted());
+  }
+
+  await stopIfAsked();
+  const admin = deps.session(deps.password, 'postgres');
+  try {
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${quoteIdentifier(PG_DATABASE)}`);
+  } catch {
+    // Database already exists — ignore
+  } finally {
+    await admin.end().catch(() => {});
+  }
+
+  await stopIfAsked();
+  let vectorAvailable = false;
+  const client = deps.session(deps.password, PG_DATABASE);
+  try {
+    await client.connect();
+    await client.query('CREATE EXTENSION IF NOT EXISTS vector');
+    vectorAvailable = true;
+  } catch {
+    if (!deps.stopAsked()) deps.warn(PGVECTOR_WARNING);
+  } finally {
+    await client.end().catch(() => {});
+  }
+
+  await stopIfAsked();
+  return { passwordReplaced, vectorAvailable };
+}
+
+/**
+ * Start the embedded cluster of `dataDir`, creating it first when it does not
+ * exist, and hand back its URL and its one stop.
+ *
+ * In this order:
+ *   1. a missing cluster is created whole (`createCluster`);
+ *   2. the logging settings are written (issue #111), a stale lockfile is
+ *      removed, and the cluster is started by `pg_ctl start -w`
+ *      (`startCluster`). A failed start shows what Postgres wrote for THIS
+ *      start, captured before any statement is sent: what the server writes
+ *      about a later statement is never part of it;
+ *   3. the identity of the postmaster it began is read (`startedIdentity`):
+ *      the handle's stop reaches that postmaster and no other;
+ *   4. the role answers to `password` (`ensureRolePassword`), the database
+ *      exists, pgvector is tried.
+ * Nothing is refused before the first launch: a start as root reaches initdb,
+ * which refuses it (#1277).
+ * Any failure after a launch stops the cluster (`stopCluster`) and adds the
+ * state it was left in to the original text (`withDatabaseState`).
+ *
+ * A stop asked through `stopRequest` (a signal reached `up`) ends the start,
+ * and the start stops what it launched, by that same path, within the
+ * request's deadline (`StopRequest`):
+ *   · initdb is ended at once, through its handle: no server runs in its
+ *     folder, which the next start removes (`removeUnfinishedCreations`);
+ *   · `pg_ctl start` is waited for, up to the deadline: once it has returned,
+ *     the postmaster it launched has claimed its folder and `stopCluster`
+ *     finds it. Ended earlier, pg_ctl could leave a postmaster that had not
+ *     claimed it yet, which no reading would find;
+ *   · a start that has returned from pg_ctl stops its postmaster by its
+ *     identity before its next step and before handing anything back
+ *     (`prepareStartedCluster`).
+ * Each ends in an EMBEDDED_POSTGRES_START_STOPPED error, carrying the state
+ * of the database when a launch happened (`databaseStateOf`).
+ */
+export async function startEmbeddedPostgres(
+  dataDir: string = PG_DATA_DIR,
+  port: number = 25432,
+  // No default: a cluster is created with this password, and on every start
+  // the role is made to answer to it (`ensureRolePassword`). The caller holds
+  // it — `up` reads it from config.json, where it was written BEFORE initdb.
+  password: string,
+  // Derived from the data directory, one subdirectory per cluster: the file
+  // name is a day and a day name is TRUNCATED when it comes round, so two
+  // clusters sharing one directory would blank each other's crash history
+  // (review pass 2 of #114). Still overridable, so a test can start a cluster
+  // without writing into the user's own `~/.nodalai/logs/`.
+  logDirectory: string = postgresLogDirFor(dataDir),
+  stopRequest: AbortSignal | null = null,
+): Promise<PostgresHandle> {
+  const stopAsked = (): boolean => stopRequest?.aborted === true;
+  // What a stop of this start may take: what remains of the request's
+  // deadline once one was made, the full budget otherwise.
+  const stopBudget = (): number => Math.max(0, stopDeadline(stopRequest) - Date.now());
+  const bins = await clusterBinaries();
+  const env = launchEnv(dataDir);
+  // A cluster already exists when the data directory has its PG_VERSION: this
+  // version creates the data directory whole, by rename (createCluster).
+  const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
+
+  let started = false;
+  // The postmaster this start began, as `postmaster.pid` names it once
+  // `pg_ctl start -w` has returned: what the handle stops, and nothing else.
+  let identity: LockfileClaim;
+  try {
+    if (!alreadyInitialised) {
+      // What a cut creation left is removed, and a data directory holding
+      // files but no cluster stops the start, deleting nothing.
+      removeUnfinishedCreations(dataDir);
+      clearForCreation(dataDir);
+      await createCluster(bins, dataDir, password, env, stopRequest);
+    }
+    // The cluster keeps its OWN log from here on (issue #111). Written after
+    // initdb — the data directory does not exist before it — and before every
+    // start, not once, so a cluster created by an older version gets it too.
+    applyPostgresLoggingConfig(dataDir, logDirectory);
+    // A stale postmaster.pid (its pid is dead) stops Postgres from starting.
+    clearStalePostmasterPid(dataDir);
+    if (stopAsked()) throw startStoppedError('the database was about to start; it was not started');
+    started = true;
+    await startCluster({
+      bins,
+      dataDir,
+      port,
+      logDirectory,
+      env,
+      ...(stopRequest !== null ? { end: atStopDeadline(stopRequest) } : {}),
+    });
+    identity = startedIdentity(dataDir);
+  } catch (err) {
+    const message = err instanceof Error && err.message ? err.message : String(err);
+    const failed = new Error(
+      `Postgres ${alreadyInitialised ? 'start' : 'init+start'} failed: ${message}${startFailureHint(message)}`,
+      { cause: err },
+    );
+    // pg_ctl can give up waiting while the server is still coming up: it is
+    // stopped, and the text says what it was left as. Intention: whatever runs
+    // in the folder. The postmaster could not be identified, and this start
+    // holds the start lock, so no other start can have put one there.
+    if (started) throw withDatabaseState(failed, await stopCluster(dataDir, stopBudget()));
+    throw failed;
+  }
+
+  // The role answers to `password`, the database exists, pgvector is tried,
+  // a stop asked on the way stopping the start there.
+  const { passwordReplaced, vectorAvailable } = await prepareStartedCluster({
+    password,
+    session: (pw, database) => installSession(port, pw, database),
+    stopAsked,
+    // Intention: the cluster this start began.
+    stopStarted: () => stopCluster(dataDir, stopBudget(), {}, identity),
+    warn: (text) => process.stderr.write(text),
+  });
+  const url = buildPgUrl(port, password);
+
+  return {
+    url,
+    vectorAvailable,
+    passwordReplaced,
+    // Intention: the cluster this start began, never the next one of the folder.
+    stop: (budgetMs = CLUSTER_STOP_BUDGET_MS) => stopCluster(dataDir, budgetMs, {}, identity),
+  };
+}
+
 /**
  * Is this connection error an AUTHENTICATION refusal rather than "not ready
  * yet"?
@@ -995,424 +1481,6 @@ const READY_TIMEOUT_MS = 180_000;
 export function isPostgresAuthFailure(err: unknown): boolean {
   const code = (err as { code?: unknown } | null | undefined)?.code;
   return typeof code === 'string' && code.length === 5 && code.startsWith('28');
-}
-
-/**
- * Les lignes par lesquelles le POSTMASTER dit qu'il a renoncé au démarrage.
- *
- * Même argument que la classe 28 juste au-dessus, sur un autre cas : aucune de
- * ces conditions ne devient vraie en attendant. Le postmaster est déjà sorti
- * quand il les écrit, et la boucle d'attente ne fait plus que compter jusqu'à
- * 180 s au-dessus d'un cadavre.
- *
- * Mesuré le 18/09/2026 en reproduisant l'issue #130 : sous `pnpm test`
- * complet, le troisième démarrage de `postgres-auth-stop.pg.test.ts` écrivait
- * `FATAL: pre-existing shared memory block is still in use` À LA PREMIÈRE
- * SECONDE, puis le test attendait ses 120 s et mourait sur « Test timed out »
- * — sans un mot du message que le journal portait depuis le début. Le
- * diagnostic était déjà écrit dans ce fichier (`sharedMemHint`) ; il était
- * seulement injoignable.
- *
- * La liste est COURTE et littérale à dessein. Un `FATAL` quelconque ne veut pas
- * dire que le cluster est mort — une session refusée en écrit un pendant qu'il
- * tourne très bien — et traiter toute la catégorie comme fatale transformerait
- * un démarrage lent en démarrage raté, c'est-à-dire le défaut inverse.
- */
-export const POSTMASTER_GAVE_UP: readonly RegExp[] = [
-  // Windows : la section de mémoire partagée d'un postmaster tué sans ménage
-  // est encore attachée. Elle est indexée par le DATA DIR, pas par le port.
-  /pre-existing shared memory block is still in use/i,
-  // Le port est pris, ou le système refuse de l'attribuer.
-  /could not create any TCP\/IP sockets/i,
-];
-
-/**
- * La ligne par laquelle le postmaster a renoncé, ou `null`. Pure, pour être
- * éprouvée sans cluster.
- */
-export function postmasterGaveUp(lines: readonly string[]): string | null {
-  for (const line of lines) {
-    if (POSTMASTER_GAVE_UP.some((pattern) => pattern.test(line))) return line.trim();
-  }
-  return null;
-}
-
-/** Ce que l'attente de démarrage a besoin de savoir de son cluster. */
-export interface StartWatchers {
-  /** Ce que le postmaster a écrit jusqu'ici. Vide par défaut. */
-  logs?: () => readonly string[];
-  /**
-   * Un arrêt GRACIEUX du cluster, s'il y en a un. Rend false quand il n'a pas
-   * abouti, et l'appelant retombe alors sur celui du paquet.
-   *
-   * Il existe parce que `embedded-postgres@18.3.0-beta.17` arrête un cluster
-   * sous Windows par `taskkill /pid … /f /t` (dist/index.js, `stop()`) — un
-   * tir à balle réelle qui NE relâche PAS la section de mémoire partagée. Le
-   * prochain démarrage sur ce data dir meurt alors sur le FATAL ci-dessus.
-   * C'est le même raisonnement que `stopOrphanPostgres`, appliqué au cluster
-   * qu'on tient soi-même.
-   */
-  gracefulStop?: () => Promise<boolean>;
-}
-
-/** Arrête, sans jamais coûter l'erreur qu'on est en train de rapporter. */
-async function stopQuietly(
-  pg: { stop?: () => Promise<void> },
-  watchers: StartWatchers,
-): Promise<void> {
-  try {
-    if (watchers.gracefulStop && (await watchers.gracefulStop())) return;
-  } catch {
-    /* on retombe sur l'arrêt du paquet */
-  }
-  try {
-    await pg.stop?.();
-  } catch {
-    /* the failure being reported is the one worth reporting */
-  }
-}
-
-export async function startAndWaitUntilReady(
-  pg: {
-    start: () => Promise<void>;
-    stop?: () => Promise<void>;
-  } & EmbeddedDbClientSource<{ connect: () => Promise<void>; end: () => Promise<void> }>,
-  watchers: StartWatchers = {},
-): Promise<void> {
-  const readLogs = watchers.logs ?? ((): readonly string[] => []);
-  let exitedEarly: unknown = null;
-  let resolvedItself = false;
-  // Attached SYNCHRONOUSLY, before any await: an unobserved rejection here
-  // would take the whole CLI down through `unhandledRejection`.
-  const started = pg.start().then(
-    () => {
-      resolvedItself = true;
-    },
-    (err: unknown) => {
-      exitedEarly = err ?? new Error('the postmaster exited during startup');
-    },
-  );
-
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  for (;;) {
-    if (exitedEarly !== null) throw exitedEarly;
-    // FAIL LOUD, IMMEDIATELY (invariant #4). Le postmaster a dit qu'il
-    // renonçait ; le journal le porte déjà, et attendre ne le défera pas.
-    const gaveUp = postmasterGaveUp(readLogs());
-    if (gaveUp !== null) {
-      await stopQuietly(pg, watchers);
-      throw new Error(`Postgres gave up during startup: ${gaveUp}`);
-    }
-    // `postgres` always exists after initdb; `nodalai` may not yet.
-    const probe = installDbClient(pg, 'postgres');
-    try {
-      await probe.connect();
-      await probe.end();
-      return;
-    } catch (err) {
-      await probe.end().catch(() => {});
-      // A password refusal is an ANSWER: the server is up and ran the
-      // authentication, which is all this wait is about. Whether the role
-      // takes this password is the next question, and `ensureRolePassword`
-      // asks it right after — it moves a role still on the shipped password,
-      // and otherwise fails at once and stops the cluster (invariant #4).
-      // Returning here keeps the property of #114: a refusal is never
-      // retried until the deadline.
-      if (isPostgresAuthFailure(err)) return;
-    }
-    if (resolvedItself) {
-      // The package saw its line, so the cluster is up even if this probe is
-      // still being refused (a role or auth problem, not a readiness one).
-      await started;
-      return;
-    }
-    if (Date.now() > deadline) {
-      // Same reason as the auth path: whatever we give up on, we do not leave a
-      // postmaster running that no handle of ours can stop.
-      await stopQuietly(pg, watchers);
-      throw new Error(
-        `Postgres did not accept a connection within ${READY_TIMEOUT_MS / 1000}s of starting`,
-      );
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-}
-
-/**
- * The last lines the cluster wrote into its own log directory, newest file
- * first. Empty when there is nothing to read — this runs on the failure path
- * and must never replace the original error with a second one.
- */
-function tailLogDirectory(logDirectory: string, lines = 40): string[] {
-  try {
-    const files = readdirSync(logDirectory)
-      .map((name) => join(logDirectory, name))
-      .map((path) => ({ path, mtime: statSync(path).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-    const newest = files[0];
-    if (!newest) return [];
-    return readFileSync(newest.path, 'utf-8')
-      .split(/\r?\n/)
-      .filter((l) => l.trim() !== '')
-      .slice(-lines);
-  } catch {
-    return [];
-  }
-}
-
-export async function startEmbeddedPostgres(
-  dataDir: string = PG_DATA_DIR,
-  port: number = 25432,
-  // No default: a cluster is created with this password, and on every start
-  // the role is made to answer to it (`ensureRolePassword`). The caller holds
-  // it — `up` reads it from config.json, where it was written BEFORE initdb.
-  password: string,
-  // Derived from the data directory, one subdirectory per cluster: the file
-  // name is a day and a day name is TRUNCATED when it comes round, so two
-  // clusters sharing one directory would blank each other's crash history
-  // (review pass 2 of #114). Still overridable, so a test can start a cluster
-  // without writing into the user's own `~/.nodalai/logs/`.
-  logDirectory: string = postgresLogDirFor(dataDir),
-  // `detached`: the cluster must outlive THIS process (`up --detach`, #835). It
-  // is spawned detached at OS level; `handle.outliveLauncher()` then removes the
-  // package's stop-at-exit. A foreground start leaves both alone, so that
-  // Ctrl+C and a crash of the launcher still take the cluster with them.
-  options: { detached?: boolean } = {},
-): Promise<PostgresHandle> {
-  // Dynamic import — embedded-postgres is a runtime-only dep, loaded through
-  // the one helper that keeps it from rewriting the process exit code
-  const EmbeddedPostgres = await importEmbeddedPostgres();
-
-  // embedded-postgres@18.3.0-beta.17 sometimes rejects `pg.start()` with
-  // literal `undefined` — the real diagnostic only flows through `onLog`
-  // (e.g. "FATAL: pre-existing shared memory block is still in use" after a
-  // crashed Windows postgres leaves a kernel object). Capture every log line
-  // and pull out FATAL/PANIC/ERROR markers ourselves so the user sees the
-  // actionable message instead of "Error: undefined".
-  const capturedLogs: string[] = [];
-  const capturedErrors: string[] = [];
-  const verboseLog = process.env['NODALAI_PG_LOG'] === '1';
-
-  // Postgres refuses to run as root for safety. When the CLI is launched
-  // as root (e.g. inside a CI container, or by an init system that runs
-  // services as root), we ask embedded-postgres to spin up a dedicated
-  // `postgres` system user on first boot. process.getuid is undefined on
-  // Windows — guard accordingly.
-  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
-
-  const pgOptions: ConstructorParameters<typeof EmbeddedPostgres>[0] = {
-    databaseDir: dataDir,
-    user: PG_USER,
-    // On FIRST boot this is what initdb sets the role's password to: the
-    // cluster is born with it. On later boots the cluster already exists, and
-    // `ensureRolePassword` below makes the role answer to it.
-    password,
-    port,
-    persistent: true,
-    createPostgresUser: isRoot,
-    // Force UTF-8 encoding regardless of host locale — needed on Windows
-    // where the default LC_* (e.g. English_United States.1252) breaks on
-    // any non-Western char (emojis, accented chars beyond Latin-1, etc.).
-    initdbFlags: ['--encoding=UTF8', '--locale=C'],
-    onError: (e) => {
-      const msg = e instanceof Error ? e.message : String(e);
-      capturedErrors.push(msg);
-    },
-    onLog: (m) => {
-      capturedLogs.push(m);
-      if (verboseLog) process.stdout.write('[pg] ' + m + '\n');
-    },
-  };
-  const pg = new EmbeddedPostgres(pgOptions);
-
-  // A cluster already exists when the data directory has its PG_VERSION: this
-  // version creates the data directory whole, by rename (createCluster).
-  // Before a creation, what a cut one left is removed, and a data directory
-  // holding files but no cluster stops the start, deleting nothing.
-  const alreadyInitialised = existsSync(join(dataDir, 'PG_VERSION'));
-  if (!alreadyInitialised) {
-    removeUnfinishedCreations(dataDir);
-    clearForCreation(dataDir);
-  }
-
-  // Clear any stale postmaster.pid (the recorded PID is dead). Postgres won't
-  // start while it's there, and the embedded-postgres package surfaces the
-  // failure as a useless `Error: undefined` — see startup logs.
-  if (alreadyInitialised) clearStalePostmasterPid(dataDir);
-  let arm: DetachedSpawnArm | null = null;
-  try {
-    if (!alreadyInitialised) {
-      await createCluster(EmbeddedPostgres, pgOptions, dataDir);
-    }
-    // The cluster keeps its OWN log from here on (issue #111). Written after
-    // initdb — the data directory does not exist before it — and before every
-    // start, not once, so a cluster created by an older version gets it too.
-    //
-    // It is the last thing done before `start()` on purpose: a start that
-    // crashes is exactly the start whose log is worth having, and until
-    // 2026-09-15 that log did not exist. The only trace of two crashes that day
-    // was the runner's side of the disconnect.
-    applyPostgresLoggingConfig(dataDir, logDirectory);
-    arm = options.detached ? await armDetachedPostgresSpawn() : null;
-    try {
-      await startAndWaitUntilReady(pg, {
-        logs: () => capturedLogs,
-        gracefulStop: () => stopThisCluster(dataDir),
-      });
-    } finally {
-      arm?.disarm();
-    }
-  } catch (err) {
-    const errMsg = err instanceof Error && err.message ? err.message : String(err);
-    // The actionable failure is usually in the FATAL log lines, not the
-    // thrown error (embedded-postgres v18.3.0-beta.17 throws undefined).
-    //
-    // TWO sources since #111, and both are needed. The collector owns stderr
-    // once the cluster is up, so `capturedLogs` only ever holds what was
-    // written before it took over — which is exactly where a data-directory or
-    // shared-memory FATAL lands, so it is still the right place to look first.
-    // Anything later is in the file, and the file is new.
-    const fatalLines = [...capturedLogs, ...tailLogDirectory(logDirectory)].filter((l) =>
-      /\b(FATAL|PANIC|ERROR)\b/.test(l),
-    );
-    const detail = [
-      capturedErrors.length
-        ? `Captured Postgres errors:\n    ${capturedErrors.join('\n    ')}`
-        : null,
-      fatalLines.length ? `Postgres log:\n    ${fatalLines.join('\n    ')}` : null,
-    ]
-      .filter(Boolean)
-      .join('\n  ');
-
-    // Hint for the common Windows-after-crash case so the user knows what to do
-    // instead of seeing a bare FATAL line.
-    const sharedMemHint = fatalLines.some((l) => /pre-existing shared memory block/.test(l))
-      ? '\n  → A previous Postgres crashed without releasing its Windows shared-memory ' +
-        'block. Reboot the machine to clear the orphan kernel object, then retry. ' +
-        'No data is lost; pg-data is preserved.'
-      : '';
-
-    throw new Error(
-      `Postgres ${alreadyInitialised ? 'start' : 'init+start'} failed: ${errMsg}` +
-        (detail ? `\n  ${detail}` : '') +
-        sharedMemHint,
-    );
-  }
-
-  // A detached start that never saw its spawn detached is a cluster that will die
-  // with the launcher: the package's spawn no longer has the shape the arm was
-  // written against. Said NOW, before anything reports healthy, and the cluster
-  // just started is stopped rather than left to the launcher's exit (#835).
-  if (arm !== null && !arm.matched()) {
-    await stopQuietly(pg, {
-      logs: () => capturedLogs,
-      gracefulStop: () => stopThisCluster(dataDir),
-    });
-    throw new Error(
-      'EMBEDDED_POSTGRES_SPAWN_NOT_DETACHED: the postgres binary was started without going ' +
-        'through the detached spawn, so this cluster would die with the launcher. The ' +
-        'embedded-postgres package no longer spawns postgres the way this release was written ' +
-        'against (pinned to an exact version for that reason): do not use --detach with it ' +
-        'until that is fixed.',
-    );
-  }
-
-  // The role answers to `password`, or the start stops here — before the
-  // database is created, before pgvector, before any caller gets a URL. A
-  // session with another password goes through a second package instance:
-  // the package's client takes the password from the instance's options, and only
-  // packages/db may import a driver (dep-cruiser `only-db-imports-pg`). That
-  // instance is never started; `persistent: true` because the package deletes
-  // the data directory on `stop()` otherwise.
-  // On the served address, like every client of the install's database
-  // (`installDbClient`).
-  const sessionAs = (pw: string): RoleSession =>
-    installDbClient(
-      new EmbeddedPostgres({
-        databaseDir: dataDir,
-        user: PG_USER,
-        password: pw,
-        port,
-        persistent: true,
-        onLog: () => {},
-        onError: () => {},
-      }),
-      'postgres',
-    );
-  let passwordReplaced: boolean;
-  try {
-    passwordReplaced = (await ensureRolePassword(sessionAs, password)) === 'replaced';
-  } catch (err) {
-    await stopQuietly(pg, {
-      logs: () => capturedLogs,
-      gracefulStop: () => stopThisCluster(dataDir),
-    });
-    throw err;
-  }
-
-  // Create the database if it doesn't exist. Not the package's own helper: it
-  // connects to `localhost` (installDbClient).
-  const admin = installDbClient(pg, 'postgres');
-  try {
-    await admin.connect();
-    await admin.query(`CREATE DATABASE ${admin.escapeIdentifier(PG_DATABASE)}`);
-  } catch {
-    // Database already exists — ignore
-  } finally {
-    await admin.end().catch(() => {});
-  }
-
-  const url = buildPgUrl(port, password);
-
-  // Try to enable pgvector; if unavailable, warn and continue
-  let vectorAvailable = false;
-  try {
-    const client = installDbClient(pg, PG_DATABASE);
-    await client.connect();
-    await client.query('CREATE EXTENSION IF NOT EXISTS vector');
-    await client.end();
-    vectorAvailable = true;
-  } catch {
-    process.stderr.write(
-      '\x1b[33m[nodalai] pgvector extension not available — semantic memory search disabled.\n' +
-        '  To enable: install pgvector (Mac: brew install pgvector; Win: see README).\n' +
-        '  Continuing in keyword-only memory mode (vector columns rewritten to text).\x1b[0m\n',
-    );
-  }
-
-  return {
-    url,
-    vectorAvailable,
-    passwordReplaced,
-    stop: async () => {
-      // GRACIEUX D'ABORD. `embedded-postgres@18.3.0-beta.17` arrête un cluster
-      // sous Windows par `taskkill /pid … /f /t` (dist/index.js, `stop()`) :
-      // le postmaster ne relâche alors pas sa section de mémoire partagée,
-      // indexée par le DATA DIR, et le démarrage SUIVANT sur ce dossier meurt
-      // sur « pre-existing shared memory block is still in use ». Ce fichier
-      // écrivait déjà tout cela à propos de `stopOrphanPostgres` ; le cluster
-      // qu'on tient soi-même passait pourtant encore par le tir à balle
-      // réelle. Mesuré le 18/09/2026 en reproduisant l'issue #130.
-      if (await stopThisCluster(dataDir)) return;
-      await pg.stop();
-    },
-    outliveLauncher: () => releaseEmbeddedPostgresFromExit(),
-  };
-}
-
-/**
- * Arrête le cluster de CE data dir par `pg_ctl stop -m fast`, le seul arrêt qui
- * relâche la mémoire partagée. Rend false quand il n'a pas abouti — l'appelant
- * retombe alors sur l'arrêt du paquet, et le refus a déjà écrit son code.
- */
-async function stopThisCluster(dataDir: string): Promise<boolean> {
-  const claim = readPostmasterClaim(dataDir);
-  if (claim === null) {
-    // Aucun postmaster ne réclame ce dossier : il n'y a rien à arrêter
-    // gracieusement, et `pg_ctl` n'aurait rien à signaler.
-    return false;
-  }
-  return stopOrphanPostgres(claim.pid, dataDir);
 }
 
 // ─── Drizzle migrations ───────────────────────────────────────────────────────

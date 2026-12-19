@@ -154,7 +154,7 @@ describe('`up` starts the download only after the services are healthy', () => {
     const healthy = up.indexOf("healthSpinner.succeed(chalk.green('All services healthy'))");
     const ready = up.indexOf('Nodal-Agents ready at');
     const call = up.indexOf('ensureRendererAtStart({');
-    const detachedExit = up.indexOf('pg.outliveLauncher();');
+    const detachedExit = up.indexOf("logLauncherEvent('detached'");
     const awaited = up.indexOf('await rendererStart;');
     expect(healthy).toBeGreaterThan(0);
     expect(call).toBeGreaterThan(healthy);

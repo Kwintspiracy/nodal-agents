@@ -94,7 +94,7 @@ function clusterClient(cluster: EmbeddedPostgresLike, database: string): PgClien
  * Résout `embedded-postgres` comme apps/cli le voit. Lève avec le chemin
  * cherché quand il manque — c'est l'information dont on a besoin pour réparer.
  *
- * Le paquet est chargé par `importEmbeddedPostgres` d'apps/cli, jamais par un
+ * Le paquet est chargé par `importEmbeddedPostgres` (cli-embedded-postgres.ts), jamais par un
  * `import` direct : à son chargement, il pose un `beforeExit` qui finit le
  * processus par `process.exit(0)`. Chargé ainsi dans le processus PRINCIPAL de
  * vitest (`pg-global-setup.ts`), il rendait 0 à tout run rouge contenant un

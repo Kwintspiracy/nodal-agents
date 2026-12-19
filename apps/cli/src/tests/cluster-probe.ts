@@ -9,19 +9,34 @@
 //     cannot be stopped is not an answer about the machine: it throws, naming
 //     its folder.
 //   - `decideClusterProbe`: what a file does with the answer. Where a real
-//     cluster is REQUIRED (`NODAL_REAL_POSTGRES=1`, set wherever a Linux
-//     workflow runs the CLI's test files: ci.yml's unit-test step, qa.yml's
-//     per-package coverage step), a failed start is an error, with the reason
-//     the start gave: a regression that breaks the start turns the run red
-//     instead of skipping the proof. Elsewhere a failed start is a skip, with
-//     that reason in it (CI Windows today, #1260; a contributor's machine).
+//     cluster is REQUIRED (`NODAL_REAL_POSTGRES=1`, set wherever a workflow
+//     runs the CLI's test files: ci.yml's unit-test step, qa.yml's
+//     per-package coverage step, and, since #1263, CI Windows' unit-test step),
+//     a failed start is an error, with the reason the start gave: a regression
+//     that breaks the start turns the run red instead of skipping the proof.
+//     Elsewhere a failed start is a skip, with that reason in it (a
+//     contributor's machine).
+
+import { describeStopResult, type StopResult } from '../lib/postgres.ts';
 
 /** The variable that says a real cluster is required on this machine. */
 export const REAL_POSTGRES_REQUIRED_ENV = 'NODAL_REAL_POSTGRES';
 
-/** The part of a started cluster the probe acts on. */
+/** The part of a started cluster the probe acts on: its one stop, which says what it found. */
 export interface StartedCluster {
-  stop: () => Promise<void>;
+  stop: () => Promise<StopResult>;
+}
+
+/**
+ * Stop a cluster a test started, and throw unless it is gone. The stop never
+ * throws: it says what it found (`stopCluster`), so a caller that dropped its
+ * result would leave a running postmaster unseen.
+ */
+export async function stopTestCluster(handle: StartedCluster): Promise<void> {
+  const result = await handle.stop();
+  if (result.state !== 'stopped' && result.state !== 'absent') {
+    throw new Error(describeStopResult(result));
+  }
 }
 
 /** What the probe acts on, passed in. */
@@ -69,7 +84,7 @@ export async function probeCluster<H extends StartedCluster>(
     const reason = messageOf(err);
     if (started.handle !== null) {
       try {
-        await started.handle.stop();
+        await stopTestCluster(started.handle);
       } catch (stopErr) {
         throw new Error(
           `the probe started a cluster, then failed (${reason}), and could not stop it ` +
