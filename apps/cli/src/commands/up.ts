@@ -1067,6 +1067,32 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
   running.web = webProcess;
   webSpinner.succeed(chalk.green('Web started'));
 
+  /**
+   * A start that fails once the services are spawned. Both are tree-killed,
+   * awaited, so no orphan node.exe survives to hold the port (the next `up`
+   * would fail at health check: the new runner can't bind on :3001 because
+   * the old one is still alive behind a dead cmd.exe parent); then the
+   * database. A server that ended its start BECAUSE another program listens on
+   * the other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
+   * the pre-flight's refusal, word for word, naming who holds it now
+   * (`conflictSaidByServer`); any other exit is reported as itself. `hint`
+   * is said, once everything is stopped, for a failure that is not an exit.
+   */
+  const stopStartedAndThrow = async (err: unknown, hint?: string): Promise<never> => {
+    await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
+    const database = await pg.stop(CLUSTER_STOP_BUDGET_MS);
+    clearPids();
+    if (err instanceof ServiceExitedError) {
+      const late = await conflictSaidByServer(err, config.ports);
+      if (late.length > 0) {
+        throw withDatabaseState(new Error(portConflictRefusal(late, CONFIG_FILE)), database);
+      }
+    } else if (hint !== undefined) {
+      console.error(chalk.yellow(hint));
+    }
+    throw withDatabaseState(err, database);
+  };
+
   // The pids recorded for `down`: the services themselves. Detached on
   // Windows, the processes spawned are the cmd.exe that start them
   // (`startOutliving`), read in the process table, both in each reading.
@@ -1082,8 +1108,8 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       webPid = pids.get('web') ?? 0;
     } catch (err) {
       console.error(chalk.red(`  ${err instanceof Error ? err.message : String(err)}`));
-      await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
-      return stopDatabaseAndThrow(err);
+      if (err instanceof ServiceExitedError) printLogTail(err.service, 20);
+      return stopStartedAndThrow(err);
     }
   } else {
     runnerPid = runnerProcess.pid ?? 0;
@@ -1221,36 +1247,15 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       const name = svc === 'web page render' ? 'web' : svc;
       printLogTail(name, 20);
     }
-    // IMPORTANT: tree-kill BOTH children (and await) so no orphan node.exe
-    // survives to hold the port. Skipping this is what causes the next
-    // `nodal-agents up` to fail at health check: the new runner can't bind on
-    // :3001 because the old one is still alive behind a dead cmd.exe parent.
-    await Promise.allSettled([killSilent(runnerProcess), killSilent(webProcess)]);
-    const database = await pg.stop(CLUSTER_STOP_BUDGET_MS);
-    clearPids();
-    if (err instanceof ServiceExitedError) {
-      // A server that ended its start BECAUSE another program listens on the
-      // other loopback address of its port (exit LOOPBACK_TWIN_IN_USE) gets
-      // the pre-flight's refusal, word for word, naming who holds it now; our
-      // own processes are stopped above. Any other exit is reported as itself
-      // (`conflictSaidByServer`): said above, with the log tail.
-      const late = await conflictSaidByServer(err, config.ports);
-      if (late.length > 0) {
-        throw withDatabaseState(new Error(portConflictRefusal(late, CONFIG_FILE)), database);
-      }
-      throw withDatabaseState(err, database);
-    }
     // The first run on a fresh machine is slow (Postgres binary fetched at
     // runtime, a large module graph loaded off a cold disk cache). A retry runs
     // warm — binary cached, modules loaded — and usually comes up fast.
-    console.error(
-      chalk.yellow(
-        '\n  First run on a fresh machine can take a while to warm up.\n' +
-          '  → Run `nodal-agents up` again — it starts much faster the second time.\n' +
-          '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
-      ),
+    return stopStartedAndThrow(
+      err,
+      '\n  First run on a fresh machine can take a while to warm up.\n' +
+        '  → Run `nodal-agents up` again — it starts much faster the second time.\n' +
+        '  → Still timing out after a retry? Raise the budget: set NODALAI_RUNNER_HEALTH_MS=600000\n',
     );
-    throw withDatabaseState(err, database);
   }
 
   // ── 7.5 Non-blocking version notice ──────────────────────────────────────
