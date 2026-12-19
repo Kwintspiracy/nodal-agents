@@ -40,6 +40,9 @@
 // `src/tests/no-kill-by-pid.test.ts` refuse un `process.kill(pid, signal)` écrit
 // ailleurs qu'ici.
 
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { type as kernelName } from 'node:os';
 import type * as KoffiModule from 'koffi';
 
 /** Un processus surveillé par le test. `release()` quand le test en a fini. */
@@ -71,13 +74,42 @@ interface Kernel32 {
   GetLastError(): number;
 }
 
+/**
+ * Le système qui tourne VRAIMENT, lu une fois au chargement et au noyau
+ * (`os.type()`, uname), jamais à `process.platform` (#1322). Des tests simulent
+ * un autre système en remplaçant `process.platform` (`down-single-reading`
+ * joue Windows sous Linux) ; une veille qui le lisait chargeait kernel32 sur un
+ * Linux, ou, à l'inverse, sous Windows, ne tenait rien en se croyant sous Unix.
+ * `os.platform()` ne convient pas : il rend `process.platform`, remplacé compris.
+ * Le paramètre `platform` des fonctions ci-dessous reste pour les tests du kit.
+ */
+const HOST_PLATFORM = (
+  kernelName() === 'Windows_NT' ? 'win32' : kernelName().toLowerCase()
+) as NodeJS.Platform;
+
+/**
+ * koffi choisit son module natif d'après `process.platform`, lu quand il est
+ * chargé (`detectPlatform`) : chargé pendant qu'un test simule Linux sous
+ * Windows, il cherchait le module Linux et levait (#1322). Il est donc chargé
+ * d'un seul tenant, synchrone, avec le vrai système remis le temps du
+ * chargement : aucun code du test ne s'exécute entre les deux.
+ */
+function koffiOfThisSystem(): typeof KoffiModule {
+  const said = Object.getOwnPropertyDescriptor(process, 'platform');
+  const simulated = said !== undefined && process.platform !== HOST_PLATFORM;
+  if (simulated) Object.defineProperty(process, 'platform', { ...said, value: HOST_PLATFORM });
+  try {
+    return createRequire(import.meta.url)('koffi') as typeof KoffiModule;
+  } finally {
+    if (simulated) Object.defineProperty(process, 'platform', said);
+  }
+}
+
 let kernel32: Promise<Kernel32> | undefined;
 
 function loadKernel32(): Promise<Kernel32> {
   kernel32 ??= (async (): Promise<Kernel32> => {
-    // koffi est CommonJS : son export est `default` sous `import()`.
-    const imported = (await import('koffi')) as unknown as { default?: unknown };
-    const koffi = (imported.default ?? imported) as typeof KoffiModule;
+    const koffi = koffiOfThisSystem();
     const lib = koffi.load('kernel32.dll');
     koffi.pointer('TESTKIT_HANDLE', koffi.opaque());
     // BOOL est un entier de 4 octets : `int`, pas le `bool` de C.
@@ -126,12 +158,12 @@ function unixAlive(pid: number): boolean {
  * `process.kill` accepte, un entier signé de 32 bits : 2147483647 (au-delà, Node
  * lève `ERR_INVALID_ARG_TYPE` ; le `pid_max` de Linux est bien en dessous).
  */
-export function maxPidOf(platform: NodeJS.Platform = process.platform): number {
+export function maxPidOf(platform: NodeJS.Platform = HOST_PLATFORM): number {
   return platform === 'win32' ? 4_294_967_295 : 2_147_483_647;
 }
 
 /** `n` peut-il désigner un processus sur `platform` : un entier de 1 à `maxPidOf(platform)`. */
-export function isPid(n: number, platform: NodeJS.Platform = process.platform): boolean {
+export function isPid(n: number, platform: NodeJS.Platform = HOST_PLATFORM): boolean {
   return Number.isInteger(n) && n >= 1 && n <= maxPidOf(platform);
 }
 
@@ -148,7 +180,7 @@ export function isPid(n: number, platform: NodeJS.Platform = process.platform): 
  */
 export async function watchProcess(
   pid: number,
-  platform: NodeJS.Platform = process.platform,
+  platform: NodeJS.Platform = HOST_PLATFORM,
 ): Promise<ProcessWatch> {
   if (!isPid(pid, platform)) {
     throw new Error(
@@ -272,9 +304,16 @@ export async function mustDie(
   if (!wait.dead) throw new Error(survivalMessage(watch, wait, what, after));
 }
 
-/** Les veilles d'un fichier de test : `hold(pid)` à chaque pid lu, `releaseAll()` dans `afterEach`. */
+/**
+ * Les veilles d'un fichier de test : `hold(pid)` à chaque pid lu, `of(pid)`
+ * pour relire celle d'un pid tenu, `releaseAll()` dans `afterEach`.
+ *
+ * `of` lève sur un pid que le registre ne tient pas : un cas qui lirait la
+ * mort d'un processus qu'il n'a jamais tenu la lirait sur son numéro (#1319).
+ */
 export function watchRegistry(): {
   hold(pid: number): Promise<ProcessWatch>;
+  of(pid: number): ProcessWatch;
   releaseAll(): void;
 } {
   const open: ProcessWatch[] = [];
@@ -284,8 +323,53 @@ export function watchRegistry(): {
       open.push(watch);
       return watch;
     },
+    of(pid) {
+      const watch = open.find((w) => w.pid === pid);
+      if (watch === undefined) throw new Error(`watchRegistry: pid ${String(pid)} is not held`);
+      return watch;
+    },
     releaseAll() {
       for (const w of open.splice(0)) w.release();
     },
   };
+}
+
+/**
+ * Un processus TERMINÉ dont le numéro reste tenu (#1319) : le « titulaire mort »
+ * qu'un test donne à un verrou, ou le pid qu'il donne pour « disparu ».
+ *
+ * Lancé, tenu dès que son numéro est connu, puis terminé par son handle. Tant
+ * que la veille rendue est ouverte, sous Windows, ce numéro ne peut nommer aucun
+ * autre processus : un numéro pris à un processus terminé SANS veille peut déjà
+ * servir à un inconnu quand le cas le lit, et le cas ne teste plus ce qu'il dit.
+ * Sous Unix la veille ne tient rien, et un numéro n'y revient pas à l'échelle
+ * d'un test (voir plus haut). L'appelant relâche la veille quand le cas n'a plus
+ * besoin du numéro.
+ */
+export async function endedProcess(): Promise<ProcessWatch> {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', () => resolve());
+    child.once('error', reject);
+  });
+  let watch: ProcessWatch;
+  try {
+    watch = await watchProcess(child.pid as number);
+  } finally {
+    // Par son handle, jamais par le numéro (#841) ; tenu ou non, il s'arrête.
+    child.kill('SIGKILL');
+  }
+  // Borné, et lu sur la veille : un processus qui survivrait à son kill fait
+  // échouer l'appel en le disant, il ne le suspend pas.
+  const wait = await waitForDeath(watch, 10_000);
+  if (!wait.dead) {
+    watch.release();
+    throw new Error(survivalMessage(watch, wait, 'endedProcess', 'SIGKILL'));
+  }
+  await exited;
+  return watch;
 }
