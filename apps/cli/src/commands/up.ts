@@ -33,7 +33,7 @@ import {
   type StopRequest,
 } from '../lib/postgres.ts';
 import { databaseAtShutdown, shutdownReport, stopSignalsOf } from '../lib/stop-signals.ts';
-import { exitAfterWrites, writeTolerant } from '../lib/exit-after-writes.ts';
+import { absorbWriteErrors, exitAfterWrites, writeTolerant } from '../lib/exit-after-writes.ts';
 import {
   probeEmbeddedPostgres,
   hydrateEmbeddedPostgres,
@@ -895,6 +895,11 @@ async function startHoldingTheLock(opts: RunUpOptions, startLock: StartLock): Pr
       // Written BEFORE the teardown, not after: a shutdown that hangs or is
       // itself killed must still have said why it started (issue #111, point 3).
       logLauncherEvent('shutdown', `cause=${cause}`);
+      // From here on, a standard output or error that takes nothing more (its
+      // reader gone: a closed terminal, a supervisor's closed pipe) cannot
+      // turn the shutdown into an uncaught error (`absorbWriteErrors`).
+      absorbWriteErrors(process.stdout);
+      absorbWriteErrors(process.stderr);
       console.log('\n' + chalk.yellow('  Stopping Nodal-Agents…'));
       stopRequest.abort({ deadline: stopDeadline } satisfies StopRequest);
       // The start is waited for up to the deadline, never longer; then the

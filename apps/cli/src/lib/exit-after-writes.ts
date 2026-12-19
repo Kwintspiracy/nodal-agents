@@ -10,9 +10,13 @@
 //
 // A stream that takes nothing more (its reader is gone: `up | head`, a
 // supervisor that closed its pipe, a terminal closed) answers a write with an
-// error, and emits 'error', which throws when nothing listens. Every write
-// made here goes through `writeTolerant`, which listens first: the error is
-// absorbed, the write counts as done, and the exit comes with the code asked.
+// error, and emits 'error', which throws when nothing listens. Node's console
+// listens around its own writes, but not in every runtime: under tsx a
+// `console.log` to such a pipe ended the process with an uncaught EPIPE
+// (measured on Node 26.4, Windows). `absorbWriteErrors` puts a listener on a
+// stream for the rest of the process; `writeTolerant` does it before it
+// writes. The error is absorbed, the write counts as done, and the exit comes
+// with the code asked.
 
 /** How long the exit waits for the streams, at most. */
 export const EXIT_WRITE_BOUND_MS = 2_000;
@@ -23,19 +27,25 @@ export interface WriteSink {
   on(event: 'error', listener: (err: Error) => void): unknown;
 }
 
-const absorbing = new WeakSet<WriteSink>();
+const absorbing = new WeakSet<Pick<WriteSink, 'on'>>();
 
 /**
- * Writes `text` to `stream` so that nothing the stream answers can throw: an
- * 'error' listener is put on the stream once, before its first write, and
- * kept until the process ends. `done` is called once the write is over,
+ * From now until the process ends, an error `stream` emits is absorbed: an
+ * 'error' listener is put on it, once.
+ */
+export function absorbWriteErrors(stream: Pick<WriteSink, 'on'>): void {
+  if (absorbing.has(stream)) return;
+  stream.on('error', () => {});
+  absorbing.add(stream);
+}
+
+/**
+ * Writes `text` to `stream` so that nothing the stream answers can throw
+ * (`absorbWriteErrors` first). `done` is called once the write is over,
  * whatever its outcome.
  */
 export function writeTolerant(stream: WriteSink, text: string, done: () => void = () => {}): void {
-  if (!absorbing.has(stream)) {
-    stream.on('error', () => {});
-    absorbing.add(stream);
-  }
+  absorbWriteErrors(stream);
   try {
     stream.write(text, () => done());
   } catch {
