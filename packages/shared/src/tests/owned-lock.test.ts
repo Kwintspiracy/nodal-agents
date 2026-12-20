@@ -13,8 +13,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { untilAnswered } from '@nodal-agents/test-kit';
 import {
   OwnedLockError,
+  PROBE_TIMEOUT_MS,
   birthMark,
   birthMarkSync,
   isPidRunning,
@@ -31,6 +33,7 @@ import {
   type OwnedLock,
   type OwnedLockOptions,
 } from '../owned-lock';
+import { RENAME_RETRY_MS } from '../rename-with-retry';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..', '..', '..');
@@ -43,6 +46,53 @@ function newDir(): string {
   mkdirSync(dir);
   return dir;
 }
+
+/**
+ * The real OS readings of a case share ONE budget: a reading that does not
+ * answer in time (null, LOCK_UNCONFIRMED) is asked again, never asserted to
+ * answer within the product's bound (#1330).
+ *
+ * The timeout of such a case is ONE addition, written below once:
+ * untilAnswered starts no question once its budget is spent, so past it one
+ * question at most is in flight; to it are added what the case does outside
+ * its questions, and a margin for the processes it starts and kills. When a
+ * budget is spent, the case fails naming what was never answered, never by
+ * its timeout.
+ */
+const CASE_READ_BUDGET_MS = 30_000;
+/** The holder fixture's budget for its own mark, given to it (argv). */
+const HOLDER_READ_BUDGET_MS = 10_000;
+/** One reading of a mark. */
+const READ_MS = PROBE_TIMEOUT_MS;
+/** A take: this process's own mark the first time, then the holder's (owned-lock.ts, THE BOUND OF A TAKE). */
+const TAKE_MS = 2 * PROBE_TIMEOUT_MS;
+/** A takeover on Windows: the ended holder's file, then the takeover lock read and removed, each retried up to RENAME_RETRY_MS. */
+const TAKEOVER_MS = 3 * RENAME_RETRY_MS;
+/** A release on Windows: the file read, then removed, each retried up to RENAME_RETRY_MS (owned-lock.ts, `held`). */
+const RELEASE_MS = 2 * RENAME_RETRY_MS;
+/** Starting, booting and killing a process on a loaded runner. */
+const PROCESS_MARGIN_MS = 15_000;
+/** Its questions, the last one in flight, the reading after the child ended. */
+const ON_THIS_SYSTEM_TIMEOUT_MS = CASE_READ_BUDGET_MS + READ_MS + READ_MS + PROCESS_MARGIN_MS;
+/**
+ * The holder reading its own mark (its budget, its last reading in flight),
+ * then the case's questions (the longest is a take), then the take that takes
+ * over (its own mark is already kept, the ended holder's is not read), then
+ * the release.
+ */
+const REAL_HOLDER_TIMEOUT_MS =
+  HOLDER_READ_BUDGET_MS +
+  READ_MS +
+  CASE_READ_BUDGET_MS +
+  TAKE_MS +
+  TAKEOVER_MS +
+  RELEASE_MS +
+  PROCESS_MARGIN_MS;
+function budgetOf(ms: number): () => number {
+  const by = Date.now() + ms;
+  return () => by - Date.now();
+}
+const unread = (mark: string | null): boolean => mark === null;
 
 const MY_BIRTH = 'test:me';
 type Others = Record<number, { running: boolean; birth: string | null }>;
@@ -188,11 +238,24 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
   it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
     'on this system: one process one mark, by both forms; another process another; once ended, its number no longer answers running with its mark, and the lock never judges it alive',
     async () => {
-      const mine = birthMarkSync(process.pid);
-      expect(mine).not.toBeNull();
-      expect(await birthMark(process.pid)).toBe(mine);
-      expect(ownBirthMarkSync()).toBe(mine);
-      expect(await ownBirthMark()).toBe(mine);
+      // Each reading is asked again while it does not answer in time (null,
+      // as the product says); any mark it gives is compared.
+      const left = budgetOf(CASE_READ_BUDGET_MS);
+      const mine = await untilAnswered(
+        'this process, sync',
+        () => birthMarkSync(process.pid),
+        unread,
+        left(),
+      );
+      expect(
+        await untilAnswered('this process, async', () => birthMark(process.pid), unread, left()),
+      ).toBe(mine);
+      expect(await untilAnswered('own mark, sync', () => ownBirthMarkSync(), unread, left())).toBe(
+        mine,
+      );
+      expect(await untilAnswered('own mark, async', () => ownBirthMark(), unread, left())).toBe(
+        mine,
+      );
 
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
         stdio: 'ignore',
@@ -201,10 +264,16 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
       const exited = new Promise<void>((r) => child.once('exit', () => r()));
       let theirs: string | null = null;
       try {
-        theirs = await birthMark(child.pid!);
-        expect(theirs).not.toBeNull();
+        theirs = await untilAnswered(
+          'the child, async',
+          () => birthMark(child.pid!),
+          unread,
+          left(),
+        );
         expect(theirs).not.toBe(mine);
-        expect(birthMarkSync(child.pid!)).toBe(theirs);
+        expect(
+          await untilAnswered('the child, sync', () => birthMarkSync(child.pid!), unread, left()),
+        ).toBe(theirs);
       } finally {
         child.kill('SIGKILL');
         await exited;
@@ -217,7 +286,7 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
       expect(live.running && live.birth === theirs).toBe(false);
       expect(judgeHolder(holder({ pid: child.pid!, birth: theirs }), live).state).not.toBe('alive');
     },
-    60_000,
+    ON_THIS_SYSTEM_TIMEOUT_MS,
   );
 });
 
@@ -546,24 +615,52 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
       ).href;
       const child = spawn(
         process.execPath,
-        ['--import', tsx, join(here, 'fixtures', 'hold-owned-lock.fixture.ts'), path],
+        [
+          '--import',
+          tsx,
+          join(here, 'fixtures', 'hold-owned-lock.fixture.ts'),
+          path,
+          String(HOLDER_READ_BUDGET_MS),
+        ],
         { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true },
       );
       const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      let left = (): number => {
+        throw new Error('a question asked before the holder took the lock');
+      };
       try {
         await new Promise<void>((resolve, reject) => {
           child.stdout!.once('data', () => resolve());
           child.once('exit', (code) => reject(new Error(`the holder exited (${code})`)));
         });
+        // The case's questions start here, after the holder's own.
+        left = budgetOf(CASE_READ_BUDGET_MS);
         const written = readLockHolder(path);
         expect(written?.pid).toBe(child.pid);
+        // The holder read its own mark before it took the lock (the fixture
+        // asks again while it does not answer): it is written.
         expect(written?.birth).not.toBeNull();
-        expect(birthMarkSync(child.pid!)).toBe(written!.birth);
-        expect(await birthMark(child.pid!)).toBe(written!.birth);
-        const sync = await refusal(
-          Promise.resolve().then(() => takeOwnedLockSync(path, { purpose: 't' })),
+        expect(
+          await untilAnswered('the holder, sync', () => birthMarkSync(child.pid!), unread, left()),
+        ).toBe(written!.birth);
+        expect(
+          await untilAnswered('the holder, async', () => birthMark(child.pid!), unread, left()),
+        ).toBe(written!.birth);
+        // A take reads the holder's mark too: LOCK_UNCONFIRMED is that reading
+        // not answering in time, asked again; LOCK_HELD is the verdict.
+        const unconfirmed = (err: OwnedLockError): boolean => err.code === 'LOCK_UNCONFIRMED';
+        const sync = await untilAnswered(
+          'a sync take',
+          () => refusal(Promise.resolve().then(() => takeOwnedLockSync(path, { purpose: 't' }))),
+          unconfirmed,
+          left(),
         );
-        const async_ = await refusal(takeOwnedLock(path, { purpose: 't' }));
+        const async_ = await untilAnswered(
+          'an async take',
+          () => refusal(takeOwnedLock(path, { purpose: 't' })),
+          unconfirmed,
+          left(),
+        );
         for (const err of [sync, async_]) {
           expect(err.code).toBe('LOCK_HELD');
           expect(err.message).toContain(`a real holder (pid ${child.pid}`);
@@ -573,14 +670,21 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
         child.kill('SIGKILL');
         await exited;
       }
+      // This process writes the mark it keeps once read: read it first.
+      const mine = await untilAnswered('this process', () => ownBirthMarkSync(), unread, left());
       const lock = takeOwnedLockSync(path, { purpose: 't' });
       expect(lock.tookOver?.pid).toBe(child.pid);
-      expect(readLockHolder(path)).toMatchObject({
-        pid: process.pid,
-        birth: birthMarkSync(process.pid),
-      });
+      expect(readLockHolder(path)).toMatchObject({ pid: process.pid, birth: mine });
+      expect(
+        await untilAnswered(
+          'this process, read again',
+          () => birthMarkSync(process.pid),
+          unread,
+          left(),
+        ),
+      ).toBe(mine);
       lock.release();
     },
-    60_000,
+    REAL_HOLDER_TIMEOUT_MS,
   );
 });

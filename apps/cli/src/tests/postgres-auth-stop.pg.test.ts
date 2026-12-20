@@ -34,6 +34,11 @@ import { resolvePgCtl, startEmbeddedPostgres, livePostmasterPid } from '../lib/p
 import { findFreePort } from '../lib/ports.ts';
 import { stopTestCluster } from './cluster-probe.ts';
 
+// Every stop of a cluster here goes through stopRealCluster (#1330), by
+// stopTestCluster: asked again while the system does not answer, within
+// Q = STOP_QUESTIONS_BUDGET_MS (30 s, pinned in cluster-probe.test.ts). Each
+// timeout is what it had, plus Q per stop, written as a number.
+
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-auth-'));
 const dataDir = join(root, 'pg-data');
 const logDir = join(root, 'logs');
@@ -138,6 +143,6 @@ describe('a refused password leaves nothing running @cap:installer-et-demarrer/m
       });
       expect(livePostmasterPid(dataDir)).toBeNull();
     },
-    120_000,
+    150_000, // 120 s + 1 stop x Q
   );
 });

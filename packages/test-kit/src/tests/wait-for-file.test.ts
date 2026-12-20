@@ -28,7 +28,13 @@ describe('waitForFile', () => {
   it('a file that already exists returns at once', async () => {
     const file = join(dir, 'there.pid');
     writeFileSync(file, '1');
-    expect(await waitForFile(file, { timeoutMs: 5_000 })).toBeLessThan(100);
+    // "At once", by the events: it answers before the event loop turns once,
+    // so before any wait between two readings.
+    const first = await Promise.race([
+      waitForFile(file, { timeoutMs: 5_000 }).then(() => 'the file'),
+      new Promise((r) => setImmediate(() => r('the next turn of the loop'))),
+    ]);
+    expect(first).toBe('the file');
   });
 
   it('a file that never comes THROWS, naming the file, the time waited and the limit', async () => {

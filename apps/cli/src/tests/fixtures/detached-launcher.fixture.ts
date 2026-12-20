@@ -6,7 +6,8 @@
 //   · `exits`: `process.exit(0)` and nothing else, the way `up --detach` ends;
 //   · `stops`: the database's one stop (`pg.stop`, i.e. `stopCluster`), then
 //     `STOPPED state=<result>`, then `process.exit(0)`: a foreground `up` on
-//     Ctrl+C;
+//     Ctrl+C. The stop is asked again while the system does not answer, within
+//     the budget the test gives (`stopRealCluster`, #1330);
 //   · `waits`: waits forever, for the test to kill it: a launcher that is killed;
 //   · `package`: what every version before #1263 did, in its order: the
 //     cluster created and started by the embedded-postgres package itself (a
@@ -19,19 +20,28 @@
 //     cluster runs or stops.
 // The test runs it as a child process and looks at what is left of the cluster.
 //
-//   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <mode>
+//   node --import tsx detached-launcher.fixture.ts <dataDir> <port> <mode> <stop budget ms>
 
 import { loadEmbeddedPostgres } from '@nodal-agents/test-kit';
 import { installSession, readPostmasterPid, startEmbeddedPostgres } from '../../lib/postgres.ts';
+import { stopRealCluster } from '../cluster-probe.ts';
 
 // The same in the test file: importing this script would run it.
 const FIXTURE_PASSWORD = 'detached-launcher-password-0123456789';
 const MODES = ['exits', 'stops', 'waits', 'package'] as const;
 type Mode = (typeof MODES)[number];
 
-const [dataDir, port, mode] = process.argv.slice(2) as [string?, string?, Mode?];
-if (dataDir === undefined || port === undefined || mode === undefined || !MODES.includes(mode)) {
-  console.error(`usage: <dataDir> <port> <${MODES.join('|')}>`);
+const [dataDir, port, mode, budget] = process.argv.slice(2) as [string?, string?, Mode?, string?];
+const stopBudgetMs = Number(budget);
+if (
+  dataDir === undefined ||
+  port === undefined ||
+  mode === undefined ||
+  !MODES.includes(mode) ||
+  !Number.isInteger(stopBudgetMs) ||
+  stopBudgetMs <= 0
+) {
+  console.error(`usage: <dataDir> <port> <${MODES.join('|')}> <stop budget ms>`);
   process.exit(2);
 }
 
@@ -79,7 +89,7 @@ console.log(`READY pid=${readPostmasterPid(dataDir)}`);
 if (mode === 'waits') await forever();
 await go();
 if (mode === 'stops') {
-  const result = await pg.stop();
+  const result = await stopRealCluster('the stop of the launcher', () => pg.stop(), stopBudgetMs);
   console.log(`STOPPED state=${result.state}`);
 }
 process.exit(0);

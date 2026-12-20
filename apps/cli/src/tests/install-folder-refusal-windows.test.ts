@@ -56,6 +56,12 @@ import { importEmbeddedPostgresBinaries } from '../lib/embedded-postgres-module.
 import { findFreePort } from '../lib/ports.ts';
 import { askTheShell } from '../lib/postgres-launch.ts';
 import { livePostmasterPid, startEmbeddedPostgres, stopCluster } from '../lib/postgres.ts';
+import { stopRealCluster, stopTestCluster } from './cluster-probe.ts';
+
+// Every stop of a database here goes through stopRealCluster (#1330): asked
+// again while the system does not answer, within Q = STOP_QUESTIONS_BUDGET_MS
+// (30 s, pinned in cluster-probe.test.ts). A case that stops one has what it
+// had, plus Q, written as a number so that the test keeps its form.
 
 const PROBE = process.env['NODAL_INSTALL_FOLDER_PROBE'] === '1';
 const ON_WINDOWS = process.platform === 'win32';
@@ -95,13 +101,19 @@ async function installIn(name: string): Promise<{ native: string; bin: string; h
 
 const started: string[] = [];
 
+// A database a case left running is stopped through the one stop, asked again
+// while the system does not answer, and one that is still there fails the case
+// (#1330): before, the result was dropped. A case starts one running database
+// at most: the hook's default (60 s) plus one stop's questions.
 afterEach(async () => {
   where.native = null;
   delete process.env[VAR];
   for (const dataDir of started.splice(0)) {
-    if (livePostmasterPid(dataDir) !== null) await stopCluster(dataDir, 60_000);
+    if (livePostmasterPid(dataDir) !== null) {
+      await stopTestCluster({ stop: () => stopCluster(dataDir, 60_000) });
+    }
   }
-});
+}, 90_000); // the default 60 s + 1 stop x Q
 
 afterAll(() => {
   if (root !== '') rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -128,7 +140,7 @@ async function startAndStop(home: string): Promise<string> {
   try {
     const { result } = await startFrom(home);
     const handle = (await result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
-    return (await handle.stop()).state;
+    return (await stopRealCluster(`the stop of ${home}`, () => handle.stop())).state;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
@@ -165,13 +177,15 @@ describe.runIf(PROBE && ON_WINDOWS)(
       const { bin, home } = await installIn(`a%${VAR}%b`);
       const first = await startFrom(home);
       const handle = (await first.result) as Awaited<ReturnType<typeof startEmbeddedPostgres>>;
-      expect((await handle.stop()).state).toBe('stopped');
+      expect((await stopRealCluster(`the stop of ${home}`, () => handle.stop())).state).toBe(
+        'stopped',
+      );
 
       process.env[VAR] = 'x';
       const again = await startFrom(home);
       await expect(again.result).rejects.toThrow(refusal(bin));
       expect(livePostmasterPid(again.dataDir)).toBeNull();
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     // A name the shell would not leave as it is is refused without being
     // handed to it. The question runs in the folder of the binaries: a
@@ -271,7 +285,7 @@ describe.runIf(PROBE && ON_WINDOWS)(
         const { bin, home } = await installIn(name);
         expect.soft(await loadsIn(bin)).toEqual(LOADED);
         expect.soft(await startAndStop(home)).toBe('stopped');
-      }, 300_000);
+      }, 330_000); // 300 s + 1 stop x Q
     }
 
     // A `;` in the folder of the programs, or in a parent: Windows no longer
@@ -295,7 +309,7 @@ describe.runIf(PROBE && ON_WINDOWS)(
       const dataHome = join(home, 'd;e');
       mkdirSync(dataHome);
       expect.soft(await startAndStop(dataHome)).toBe('stopped');
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     it('a shell that cannot be reached stops the start, said: no folder is assumed fine', async () => {
       const { bin, home } = await installIn('plain');
