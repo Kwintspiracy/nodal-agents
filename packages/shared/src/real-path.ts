@@ -11,61 +11,74 @@
 // the disk. The rule here does not: the nearest EXISTING ancestor is resolved,
 // and the rest of the path is appended as written.
 //
-// What is probed (packages/tools markers-unc.test.ts): never `//server` alone
-// (on Windows a synchronous network resolution that can wait on a server that
-// is gone, and the caller's thread with it): the climb stops at the share.
-// Never `C:` alone (the drive's current folder, not its root): `C:/` instead.
-// Never the POSIX root `/`.
+// Separators are the system's: `/` and `\` on Windows, `/` alone elsewhere. On
+// POSIX a backslash is a character of a folder's name: `/srv/a\b` is one folder,
+// `/srv/a/b` another, and an existing folder whose name holds one is found as
+// it is. A relative path is the caller's to resolve first. The answer uses the
+// system's separator.
 //
-// The path is read as written, with `/` or `\`: a relative path is the
-// caller's to resolve first. The answer uses the system's separator.
+// What is probed (real-path-probes.test.ts): never the POSIX root, and on
+// Windows never `//server` alone (a synchronous network resolution that can
+// wait on a server that is gone, and the caller's thread with it: the climb
+// stops at the share) nor `C:` alone (the drive's current folder, not its
+// root: `C:/` instead). On POSIX a path that starts with `//` is no share:
+// it climbs like any other, and stops before the root as any other does.
 //
 // Node only (`node:fs`): exposed by the `@nodal-agents/shared/real-path`
 // subpath, never by the index.
 
 import { realpathSync } from 'node:fs';
-import { sep } from 'node:path';
 
-// `/` separators, no trailing one, except on a root: `C:` alone would be the
-// drive's current folder and `` nothing at all.
-const normalized = (p: string): string => {
-  const out = p.replace(/\\/g, '/').replace(/\/+$/, '');
+/**
+ * The path with `/` as its only separator (Windows: `\` read as one), no
+ * trailing one, except on a root: `C:` alone would be the drive's current
+ * folder, and an empty path nothing at all.
+ */
+function normalized(p: string, windows: boolean): string {
+  const out = (windows ? p.replace(/\\/g, '/') : p).replace(/\/+$/, '');
   if (out === '') return '/';
-  return /^[a-z]:$/i.test(out) ? `${out}/` : out;
-};
-const native = (p: string): string => (sep === '/' ? p : p.replace(/\//g, sep));
+  return windows && /^[a-z]:$/i.test(out) ? `${out}/` : out;
+}
 
 /**
  * The real path of `p`, whether or not it exists: its own when it exists,
  * otherwise its nearest existing ancestor's followed by the rest of `p`. `p`
  * as written when no ancestor can be read.
+ *
+ * `platform` is the system whose separators `p` is read with; the disk read is
+ * this process's (a test of another system's paths replaces it).
  */
-export function realPathOf(p: string): string {
-  const path = normalized(p);
+export function realPathOf(p: string, platform: NodeJS.Platform = process.platform): string {
+  const windows = platform === 'win32';
+  const sep = windows ? '\\' : '/';
+  const native = (x: string): string => (windows ? x.replace(/\//g, sep) : x);
+  const path = normalized(p, windows);
   try {
     return realpathSync.native(path);
   } catch {
     // absent, or an alias of an absent path: one level up.
   }
-  const uncRoot = path.startsWith('//') ? path.split('/').slice(0, 4).join('/') : null;
+  const uncRoot = windows && path.startsWith('//') ? path.split('/').slice(0, 4).join('/') : null;
   let current = path;
   const tail: string[] = [];
   for (;;) {
     const idx = current.lastIndexOf('/');
-    // No ancestor left to try: the POSIX root, a drive root, or a path with
-    // no separator.
+    // No ancestor left to try: a root (POSIX, drive), or a path with no separator.
     if (idx <= 0 || idx === current.length - 1) return native(path);
     const parent = current.slice(0, idx);
+    // Only separators left (`//x` on POSIX): the root, never probed.
+    if (/^\/+$/.test(parent)) return native(path);
     if (uncRoot !== null && parent.length < uncRoot.length) return native(path);
     tail.unshift(current.slice(idx + 1));
     current = parent;
-    const probe = /^[a-z]:$/i.test(current) ? `${current}/` : current;
+    const probe = windows && /^[a-z]:$/i.test(current) ? `${current}/` : current;
     let real: string;
     try {
       real = realpathSync.native(probe);
     } catch {
       continue; // this ancestor does not exist either
     }
-    return `${real.replace(/[\\/]+$/, '')}${sep}${tail.join(sep)}`;
+    const trimmed = real.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+    return `${trimmed}${sep}${tail.join(sep)}`;
   }
 }
