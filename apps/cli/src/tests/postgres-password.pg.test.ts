@@ -74,7 +74,14 @@ import {
   stopCluster as stopTheCluster,
 } from '../lib/postgres.ts';
 import { isPortBindable } from '../lib/ports.ts';
-import { stopTestCluster } from './cluster-probe.ts';
+import { stopRealCluster, stopTestCluster } from './cluster-probe.ts';
+
+// Every stop of a cluster here goes through stopRealCluster (#1330): asked again
+// while the system does not answer, within Q = STOP_QUESTIONS_BUDGET_MS (30 s,
+// pinned in cluster-probe.test.ts). Each timeout is what the case had, plus Q
+// per stop it asks on its way through one attempt (runStage 1, runUp 2 by its
+// teardown, makeShippedCluster 1, withClusterAgain 1), written as a number so
+// that the test keeps its form.
 import { HELD_LINE, RELEASED_LINE, STOPPED_LINE, releaseDue } from './database-stage-gate.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
@@ -181,7 +188,7 @@ afterAll(async () => {
     throw new Error(`postmaster still running, folder left in place: ${survivors.join(', ')}`);
   }
   rmSync(root, { recursive: true, force: true });
-}, 120_000);
+}, 150_000); // 120 s + one install left running x Q
 
 /**
  * Stop the postmaster its lockfile names, if any, through the one stop
@@ -190,7 +197,9 @@ afterAll(async () => {
  * the callers.
  */
 async function stopCluster(install: Install): Promise<boolean> {
-  const result = await stopTheCluster(install.dataDir, 60_000);
+  const result = await stopRealCluster(`the stop of ${install.dataDir}`, () =>
+    stopTheCluster(install.dataDir, 60_000),
+  );
   return result.state === 'stopped' || result.state === 'absent';
 }
 
@@ -791,7 +800,7 @@ describe.skipIf(!setup.ok)(
         // The shipped password never opened this cluster, from its first second.
         expect(shippedAnswers.length).toBeGreaterThan(0);
         expect(shippedAnswers).not.toContain('in');
-      }, 240_000);
+      }, 270_000); // 240 s + 1 stop x Q
     }
 
     it('3. an install created before the fix: `up` replaces the shipped password and goes on', async () => {
@@ -822,7 +831,7 @@ describe.skipIf(!setup.ok)(
         expect(await login(port, configPassword(install)!)).toBe('in');
         expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
       });
-    }, 300_000);
+    }, 390_000); // 300 s + 3 stops x Q
 
     it('a config.json from an older version, without serverActionsKey and authSecret: `up` adds both, under its lock, and nothing else changes', async () => {
       const install = await newInstall('older-config');
@@ -869,7 +878,7 @@ describe.skipIf(!setup.ok)(
       expect(Object.keys(after).sort()).toEqual(
         [...Object.keys(older), 'serverActionsKey', 'authSecret', 'postgresPassword'].sort(),
       );
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     it('4. cut after the write, before ALTER ROLE: the next start moves the role to the written password', async () => {
       const install = await newInstall('written-not-applied');
@@ -888,7 +897,7 @@ describe.skipIf(!setup.ok)(
         expect(await login(port, written)).toBe('in');
         expect(await login(port, LEGACY_PG_PASSWORD)).toBe('28P01');
       });
-    }, 300_000);
+    }, 390_000); // 300 s + 3 stops x Q
 
     it('5. cut after ALTER ROLE: the next start opens the database as it is', async () => {
       const install = await newInstall('applied');
@@ -904,7 +913,7 @@ describe.skipIf(!setup.ok)(
       expect(run.reached, run.output).toBe(true);
       expectStarted(run);
       expect(configPassword(install)).toBe(written);
-    }, 300_000);
+    }, 360_000); // 300 s + 2 stops x Q
 
     it('the harness itself: an error thrown while the database stage runs still ends it, its cluster stopped', async () => {
       const install = await newInstall('harness-throws');
@@ -923,7 +932,7 @@ describe.skipIf(!setup.ok)(
       // Nothing left behind for `afterAll` to delete a folder under.
       expect(livePostmasterPid(install.dataDir)).toBeNull();
       expect(lockHolderPid(install)).toBeNull();
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     it('the harness itself: a port another process holds before `up` is left for another one, and said', async () => {
       const install = await newInstall('port-taken-before-up');
@@ -945,7 +954,7 @@ describe.skipIf(!setup.ok)(
       } finally {
         await holder.close();
       }
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     it('the harness itself: a cluster it starts on a port another process holds starts on another one', async () => {
       const install = await newInstall('port-taken-shipped');
@@ -957,7 +966,7 @@ describe.skipIf(!setup.ok)(
       } finally {
         await holder.close();
       }
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     it('the shipped password cannot be replaced: `up` stops with the named error, and starts nothing', async () => {
       const install = await newInstall('cannot-replace');
@@ -983,7 +992,7 @@ describe.skipIf(!setup.ok)(
       // never went as far as starting the runner or the web.
       expect(livePostmasterPid(install.dataDir)).toBeNull();
       expect(run.output).not.toMatch(/Starting (runner|web)/);
-    }, 300_000);
+    }, 390_000); // 300 s + 3 stops x Q
 
     for (const kind of ['fresh', 'shipped'] as const) {
       const label =
@@ -1026,7 +1035,7 @@ describe.skipIf(!setup.ok)(
         expect(losers[0]!.exitCode).toBe(1);
         expect(losers[0]!.output).toContain(`pid ${winners[0]!.pid}`);
         expect(losers[0]!.output).not.toContain('Starting embedded Postgres');
-      }, 400_000);
+      }, 520_000); // 400 s + 4 stops x Q
     }
 
     it('a start lock held by a live process: `up` stops at once and writes nothing in the folder', async () => {
@@ -1054,7 +1063,7 @@ describe.skipIf(!setup.ok)(
       } finally {
         await holder.kill();
       }
-    }, 120_000);
+    }, 180_000); // 120 s + 2 stops x Q
 
     it('a start lock left by a process that died: the next `up` takes it over and starts', async () => {
       const install = await newInstall('lock-dead');
@@ -1079,7 +1088,7 @@ describe.skipIf(!setup.ok)(
       );
       // And the start released it on its way out.
       expect(lockHolderPid(install)).toBeNull();
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     // `down` does not take the start lock: it is how a start that hangs is
     // stopped. It stops the services of the install, Postgres included, never
@@ -1206,7 +1215,7 @@ describe.skipIf(!setup.ok)(
         // And it released its lock on the way out: nothing to take over.
         expect(lockHolderPid(install)).toBeNull();
         expect(livePostmasterPid(install.dataDir)).toBeNull();
-      }, 400_000);
+      }, 490_000); // 400 s + 3 stops x Q
     }
 
     it('`init --force` on an install that has its database keeps the password: the next start opens it', async () => {
@@ -1246,7 +1255,7 @@ describe.skipIf(!setup.ok)(
       expectStarted(next);
       expect(next.output).not.toContain('EMBEDDED_POSTGRES_PASSWORD');
       expect(configPassword(install)).toBe(password);
-    }, 400_000);
+    }, 460_000); // 400 s + 2 stops x Q
   },
 );
 
@@ -1256,7 +1265,11 @@ describe.skipIf(!setup.ok)(
  * nothing releases the file.
  */
 function holdStartLock(install: Install): { held: Promise<number>; kill: () => Promise<void> } {
-  const child = spawn(process.execPath, ['--import', 'tsx', lockFixture, install.home, 'hold'], {
+  // The holder's budget for its own mark (#1330); the cases that use it have
+  // minutes, far above it.
+  const holderReadBudgetMs = 10_000;
+  const args = ['--import', 'tsx', lockFixture, install.home, 'hold', String(holderReadBudgetMs)];
+  const child = spawn(process.execPath, args, {
     cwd: cliDir,
     env: installEnv(install),
     stdio: ['ignore', 'pipe', 'pipe'],

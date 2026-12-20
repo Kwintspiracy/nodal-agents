@@ -33,6 +33,9 @@
 //                     TENU, jamais sur un pid que Windows a pu redonner (#834).
 //                     Elle refuse ce qui n'est pas un pid du système, et ne lit
 //                     « mort » que ce que le système dit mort (#1278).
+//   until-answered  — une question au vrai système reposée tant que le produit
+//                     répond « pas de réponse à temps », dans le budget du cas ;
+//                     toute autre réponse rendue aussitôt (#1330).
 //   mxc-tier        — un palier MXC que la sonde du SDK n'a pas pu lire fait
 //                     échouer la suite, il ne la saute pas.
 //
@@ -57,6 +60,8 @@ export * from './shared-postgres';
 export * from './complete-lines';
 export * from './counter-process';
 export * from './process-watch';
+// A question to the real system asked again until answered, in the case's budget (#1330).
+export * from './until-answered';
 export * from './mxc-tier';
 export * from './windows-env';
 export * from './stated-limits';

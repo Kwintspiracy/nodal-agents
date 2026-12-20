@@ -58,6 +58,12 @@ describe('realPathOf', () => {
   });
 });
 
+describe('realPathOf — un chemin vide ne nomme aucun dossier', () => {
+  it('rendu vide, jamais une racine du disque', () => {
+    expect(realPathOf('')).toBe('');
+  });
+});
+
 describe('hasMarker', () => {
   it('lit le manifeste sur le disque, et rend faux sans lui', async () => {
     await mkdir(`${brut}/app`, { recursive: true });
