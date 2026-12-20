@@ -17,9 +17,13 @@ name: CI Windows
 #     commands and environment line for line, on `fix`. packages-2 plays
 #     postgres-password.pg.test.ts whole;
 #   - `build-pg`: the `.pg` step of ci.yml's `build` job (up-stop-signals: a
-#     real foreground `up`), on `fix`.
+#     real foreground `up`), on `fix`;
+#   - `logs-case`: the `logs <service>` follow case of unfinished-command.test.ts
+#     alone, 60 times, on `fix` (it failed once in 32 Windows runs when it
+#     wrote a single line; it now writes until one is seen).
 # GREEN BY CONSTRUCTION: every step is `continue-on-error: true` and bounded;
 # the scripts always exit 0; each job's bound is above the sum of its steps'.
+# setup-node never caches (`package-manager-cache: false`).
 # Nothing else: no secret, no artifact, no cache written (caches are only
 # RESTORED, from main's lineages), no publication. Only when dispatched.
 
@@ -76,6 +80,7 @@ jobs:
         timeout-minutes: 5
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Install dependencies
         continue-on-error: true
@@ -138,6 +143,7 @@ jobs:
         timeout-minutes: 5
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - uses: actions/cache/restore@v4
         continue-on-error: true
@@ -213,6 +219,7 @@ jobs:
         timeout-minutes: 5
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - uses: actions/cache/restore@v4
         continue-on-error: true
@@ -256,3 +263,42 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: node scripts/measure/unfinished-command/summary.mjs up-stop-signals
+
+  # ── The `logs <service>` follow case alone, 60 times, on `fix` ──────────────
+  logs-case:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025-vs2026]
+    name: measure logs case (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Steps: 5 + 5 + 5 + 15 + 45 = 75; bound 85.
+    timeout-minutes: 85
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
+
+      - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 5
+
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        continue-on-error: true
+        timeout-minutes: 15
+        run: pnpm install --frozen-lockfile
+
+      - name: Logs case x60
+        continue-on-error: true
+        timeout-minutes: 45
+        run: node scripts/measure/unfinished-command/logs-case.mjs logs-${{ runner.os }} 60
