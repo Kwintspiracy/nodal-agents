@@ -6,12 +6,14 @@ name: CI Windows
 # sandbox package, the shared rule, the projects markers, the touched runner
 # files, and the web sandbox-actions file with a home written through an
 # alias (the runner's TEMP, an 8.3 short name, on Windows; a symbolic link on
-# Linux); then the mutations: the two that put the old key back must go red,
+# Linux); then the mutations, each file played BEFORE the mutation (it must be
+# green: a file already red proves nothing) and after it: the two that put the
+# old key back must go red,
 # and the backslash read as a separator on every system must go red on Linux
 # and leave the real-disk files green on Windows, where it changes nothing.
 #
 # Green by construction: every step is continue-on-error and bounded, the sum
-# of the step bounds (130 min) is below the job bound (140 min), and the
+# of the step bounds (155 min) is below the job bound (165 min), and the
 # summary says which step did not do what it should. Nothing is cached.
 
 on:
@@ -27,7 +29,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 140
+    timeout-minutes: 165
     name: folder-key (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v5
@@ -75,7 +77,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         working-directory: packages/tools
-        run: pnpm exec vitest run src/tests/projects/markers.test.ts src/tests/projects/markers-unc.test.ts src/tests/projects/attach.test.ts src/tests/projects/attach-seam.test.ts
+        run: pnpm exec vitest run src/tests/projects/markers.test.ts src/tests/projects/markers-real-path.test.ts src/tests/projects/attach.test.ts src/tests/projects/attach-seam.test.ts
 
       - name: Runner files
         id: runner
@@ -93,19 +95,19 @@ jobs:
       - name: Mutation, the sandbox key back to resolve() (must go red)
         id: mutation_policy
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: node .github/folder-key-measure/measure.mjs mutation policy
 
       - name: Mutation, the shared rule without the climb (must go red)
         id: mutation_shared
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: node .github/folder-key-measure/measure.mjs mutation shared
 
       - name: Mutation, the backslash read as a separator on every system (red on POSIX, unchanged on Windows)
         id: mutation_backslash
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: node .github/folder-key-measure/measure.mjs mutation backslash
 
       - name: Nothing left mutated

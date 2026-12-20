@@ -11,12 +11,15 @@
 //                                    shared: the shared rule without its
 //                                    climb; backslash: the backslash read as a
 //                                    separator on every system), runs the
-//                                    files that prove the fix, restores the
-//                                    file; exit 0 only if EVERY file did what
-//                                    it should: red, or, for the backslash
-//                                    files on the real disk, red on POSIX and
-//                                    green on Windows, where a backslash IS a
-//                                    separator and the mutation changes nothing
+//                                    files that prove the fix BEFORE it (each
+//                                    must be green: a file already red proves
+//                                    nothing) and after it, restores the file;
+//                                    exit 0 only if EVERY file did what it
+//                                    should: green before, and red after, or,
+//                                    for the backslash files on the real disk,
+//                                    red after on POSIX and green after on
+//                                    Windows, where a backslash IS a separator
+//                                    and the mutation changes nothing
 //   node measure.mjs summary         the outcome of each step, against what
 //                                    it should be; always exit 0
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -118,11 +121,7 @@ const MUTATIONS = {
       ],
       [
         'tools markers tests',
-        () =>
-          vitest('packages/tools', [
-            'src/tests/projects/markers.test.ts',
-            'src/tests/projects/markers-unc.test.ts',
-          ]),
+        () => vitest('packages/tools', ['src/tests/projects/markers.test.ts']),
         'red',
       ],
     ],
@@ -157,6 +156,7 @@ const MUTATIONS = {
 function mutation(mode) {
   const m = MUTATIONS[mode];
   if (!m) throw new Error(`MUTATION_MODE_UNKNOWN: ${mode}`);
+  const before = m.runs.map(([name, run]) => [name, run()]);
   m.apply(m.file);
   const results = [];
   try {
@@ -168,13 +168,17 @@ function mutation(mode) {
     execFileSync('git', ['checkout', '--', m.file], { stdio: 'inherit' });
     console.log(`restored ${m.file}`);
   }
-  for (const [name, status, wantRed] of results) {
+  let ok = true;
+  results.forEach(([name, status, wantRed], i) => {
+    const greenBefore = before[i][1] === 0;
     const red = status !== 0;
+    const fine = greenBefore && red === wantRed;
+    ok &&= fine;
     console.log(
-      `MUTATION ${mode}: ${name} exit ${status} -> ${red ? 'RED' : 'GREEN'}, expected ${wantRed ? 'RED' : 'GREEN'} on ${process.platform}: ${red === wantRed ? 'AS EXPECTED' : 'NOT AS EXPECTED'}`,
+      `MUTATION ${mode}: ${name} before exit ${before[i][1]} (${greenBefore ? 'GREEN' : 'RED, proves nothing'}), after exit ${status} -> ${red ? 'RED' : 'GREEN'}, expected GREEN then ${wantRed ? 'RED' : 'GREEN'} on ${process.platform}: ${fine ? 'AS EXPECTED' : 'NOT AS EXPECTED'}`,
     );
-  }
-  return results.every(([, status, wantRed]) => (status !== 0) === wantRed) ? 0 : 1;
+  });
+  return ok ? 0 : 1;
 }
 
 function summary() {
