@@ -12,12 +12,15 @@
 // reconnaître.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { INSTALLED_PORTS_ENV, installedPorts, portsInConfig } from '../installed-ports';
+import { SHARED_TMPDIR_ENV } from '../shared-tmpdir';
 import {
   bindableOnLoopbacks,
   pickFreePort,
@@ -81,6 +84,65 @@ describe('installedPorts', () => {
 
   it('dans ce processus de test, la base les a passés', () => {
     expect(process.env[INSTALLED_PORTS_ENV]).toBeDefined();
+  });
+
+  // Un `globalSetup` tourne dans le processus PRINCIPAL de vitest, que
+  // `test.env` n'atteint pas : le Postgres partagé des projets `.pg` y lisait
+  // les ports et levait (mesure du 20/12, lots runner et db sous Linux). La base
+  // les pose donc sur l'environnement du processus qui la charge.
+  const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'base-global-setup');
+  const VITEST_BIN = join(
+    dirname(createRequire(import.meta.url).resolve('vitest/package.json')),
+    'vitest.mjs',
+  );
+  /** What the main process of a vitest run merging the base hands to its globalSetup. */
+  const seenByGlobalSetup = (env: NodeJS.ProcessEnv): Record<string, string | null> => {
+    // The nested run writes no report into the outer run's (CI) directory.
+    const own: NodeJS.ProcessEnv = { ...env, NO_COLOR: '1' };
+    delete own['NODAL_VITEST_REPORT_DIR'];
+    const r = spawnSync(
+      process.execPath,
+      [VITEST_BIN, 'run', '--root', FIXTURE, '--config', join(FIXTURE, 'vitest.config.ts')],
+      { cwd: FIXTURE, env: own, encoding: 'utf8', windowsHide: true, timeout: 50_000 },
+    );
+    const output = `${r.stdout}${r.stderr}`;
+    expect(r.status, output).toBe(0);
+    const line = /BASE_RUN_VALUES (.*)/.exec(output);
+    expect(line, output).not.toBeNull();
+    return JSON.parse(line![1]!) as Record<string, string | null>;
+  };
+
+  const homeWithPorts = (): string => {
+    const home = mkdtempSync(join(tmpdir(), 'nodal-base-home-'));
+    roots.push(home);
+    mkdirSync(join(home, '.nodalai'));
+    writeFileSync(
+      join(home, '.nodalai', 'config.json'),
+      JSON.stringify({ ports: { web: 3000, runner: 3001, postgres: 25444 } }),
+    );
+    return home;
+  };
+
+  it('le processus principal d’un run qui fusionne la base, celui des globalSetup, reçoit les ports de l’installation et le dossier temporaire du passage', () => {
+    const home = homeWithPorts();
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+    delete env[INSTALLED_PORTS_ENV];
+    delete env[SHARED_TMPDIR_ENV];
+    expect(seenByGlobalSetup(env)).toEqual({ ports: '3000,3001,25444', shared: tmpdir() });
+  });
+
+  it('un vitest lancé par un test garde les valeurs du passage, sans relire son profil à lui', () => {
+    const home = homeWithPorts();
+    const outer = mkdtempSync(join(tmpdir(), 'nodal-outer-run-'));
+    roots.push(outer);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      [INSTALLED_PORTS_ENV]: '25444',
+      [SHARED_TMPDIR_ENV]: outer,
+    };
+    expect(seenByGlobalSetup(env)).toEqual({ ports: '25444', shared: outer });
   });
 });
 

@@ -7,5 +7,9 @@
     "allowImportingTsExtensions": true
   },
   "include": ["src/**/*"],
-  "exclude": ["src/tests/fixtures/worker-exit/vitest.config.ts"]
+  "exclude": [
+    "src/tests/fixtures/worker-exit/vitest.config.ts",
+    "src/tests/fixtures/base-global-setup/vitest.config.ts",
+    "src/tests/fixtures/profile-lifetime/vitest.config.ts"
+  ]
 }

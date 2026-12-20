@@ -75,11 +75,21 @@ export const TEST_PROFILE_SETUP = fileURLToPath(
 /**
  * Ends each test file the way the runner stops: its job scopes closed, its
  * sandbox backends released (packages/sandbox/src/held-sandbox-work.ts). A
- * broker or a job host left running holds a file of the profile. Right after
- * the profile, so that it runs before the profile is removed.
+ * broker or a job host left running holds a file of the profile. An afterAll
+ * of each file: it runs before the runner removes the profile (PROFILE_RUNNER).
  */
 export const SANDBOX_STOP_SETUP = fileURLToPath(
   new URL('./packages/sandbox/src/setup-stop-sandbox-work.ts', import.meta.url),
+);
+
+/**
+ * vitest's own test runner, plus the removal of each file's profile, whatever
+ * happened to its cases: after the file's hooks, or, for a file whose hooks
+ * vitest does not call (every case skipped, an import that throws), once the
+ * worker has run its files (packages/test-kit/src/profile-runner.ts).
+ */
+export const PROFILE_RUNNER = fileURLToPath(
+  new URL('./packages/test-kit/src/profile-runner.ts', import.meta.url),
 );
 
 /** Where CI wants the report files; unset everywhere else. */
@@ -93,6 +103,29 @@ export function reportName(cwd: string): string {
   return relative(REPO_ROOT, cwd).split(sep).join('__') || 'root';
 }
 
+/**
+ * What the run hands to every process of it, read once, before any profile:
+ * the installation's ports (packages/test-kit/src/installed-ports.ts) and the
+ * run's temporary directory, each file's own being in its profile
+ * (packages/test-kit/src/shared-tmpdir.ts).
+ *
+ * Set on the ENVIRONMENT of vitest's main process when this file is loaded, not
+ * in `test.env`: `test.env` reaches the test files only, and a
+ * `globalSetup` runs in the main process (the shared Postgres of the `.pg`
+ * projects reads the ports there). The workers inherit it.
+ *
+ * `??=`: a value already in the environment is the outer run's. A vitest
+ * started by a test runs in that test's profile, where the home and the
+ * temporary directory are no longer the run's: reading them again there would
+ * replace the installation's ports by none.
+ */
+export function handOverRunValues(env: NodeJS.ProcessEnv, home: string, tmp: string): void {
+  env[INSTALLED_PORTS_ENV] ??= portsInConfig(join(home, '.nodalai', 'config.json')).join(',');
+  env[SHARED_TMPDIR_ENV] ??= tmp;
+}
+
+handOverRunValues(process.env, homedir(), tmpdir());
+
 const reportDir = process.env[REPORT_DIR_ENV];
 const name = reportName(process.cwd());
 
@@ -101,12 +134,7 @@ export const baseConfig = defineConfig({
     globals: true,
     environment: 'node',
     setupFiles: [TEST_PROFILE_SETUP, SANDBOX_STOP_SETUP],
-    env: {
-      [INSTALLED_PORTS_ENV]: portsInConfig(join(homedir(), '.nodalai', 'config.json')).join(','),
-      // The run's temporary directory: each file's own is in its profile
-      // (packages/test-kit/src/shared-tmpdir.ts).
-      [SHARED_TMPDIR_ENV]: tmpdir(),
-    },
+    runner: PROFILE_RUNNER,
     exclude: EXCLUDE,
     testTimeout: TEST_TIMEOUT_MS,
     hookTimeout: TEST_TIMEOUT_MS,

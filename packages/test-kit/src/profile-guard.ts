@@ -106,3 +106,45 @@ export function isolateProfile(
     },
   };
 }
+
+// QUI RETIRE LE PROFIL. Pas un `afterAll` : vitest n'appelle aucun crochet d'un
+// fichier dont tous les cas sont sautés, ni d'un fichier dont l'import lève, et
+// leur profil restait (mesure du 20/12 : un profil laissé par fichier sauté).
+// Le profil est TENU dès sa création (setup-test-profile.ts), et le lanceur de
+// cas de la base (profile-runner.ts) retire ce qui est tenu quand le processus
+// a fini ses fichiers, quoi qu'il leur soit arrivé. Les crochets `afterAll`
+// (l'arrêt du bac à sable) passent avant.
+//
+// Le registre vit sur `globalThis` : le fichier de setup et le lanceur peuvent
+// charger ce module chacun de leur côté, et le registre doit être le même.
+const HELD_PROFILES = Symbol.for('nodal-agents.test-kit.held-profiles');
+
+function heldProfiles(): IsolatedProfile[] {
+  const g = globalThis as unknown as Record<symbol, IsolatedProfile[] | undefined>;
+  return (g[HELD_PROFILES] ??= []);
+}
+
+/** Tient `profile` jusqu'à `removeHeldProfiles`. */
+export function holdProfile(profile: IsolatedProfile): IsolatedProfile {
+  heldProfiles().push(profile);
+  return profile;
+}
+
+/**
+ * Retire chaque profil tenu, et les oublie. Lève TEST_PROFILE_NOT_REMOVED
+ * quand un retrait échoue, après avoir tenté tous les autres.
+ */
+export function removeHeldProfiles(): void {
+  const failures: Error[] = [];
+  for (const profile of heldProfiles().splice(0)) {
+    try {
+      profile.remove();
+    } catch (err) {
+      failures.push(err as Error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, failures.map((f) => f.message).join('\n'));
+  }
+}
