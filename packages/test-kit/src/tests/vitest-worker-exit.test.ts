@@ -31,6 +31,9 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { RunReport } from '../vitest-run-report.ts';
 import { describeWorkerExit, exitReportingForks } from '../vitest-worker-exit.ts';
+import { TEST_PROFILE_PREFIX } from '../profile-guard.ts';
+import { SHARED_TMPDIR_ENV } from '../shared-tmpdir.ts';
+import { TEST_RUN_PREFIX } from '../test-run-dir.ts';
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'worker-exit');
 const VITEST_BIN = join(
@@ -44,11 +47,12 @@ const DYING = ['dies', 'dies-mid-reply'] as const;
 function runFixture(
   which: (typeof DYING)[number] | 'lives',
   reportDir?: string,
-): { status: number | null; output: string } {
+): { status: number | null; output: string; left: string[] } {
   const scratch = mkdtempSync(join(tmpdir(), 'worker-exit-scratch-'));
   // The fixture's workers die on purpose, before their profile is removed
-  // (profile-guard.ts): their temporary directory is this scratch folder,
-  // removed below, so nothing of the run outlives it.
+  // (profile-guard.ts). The run's temporary directory is this scratch folder:
+  // `left` is what is still in it, of the run's folder and its profiles, once
+  // the run is over.
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     WORKER_EXIT_FIXTURE: which,
@@ -56,6 +60,7 @@ function runFixture(
     TEMP: scratch,
     TMP: scratch,
     TMPDIR: scratch,
+    [SHARED_TMPDIR_ENV]: scratch,
     NO_COLOR: '1',
   };
   delete env['NODAL_VITEST_REPORT_DIR'];
@@ -66,7 +71,13 @@ function runFixture(
       [VITEST_BIN, 'run', '--root', FIXTURE, '--config', join(FIXTURE, 'vitest.config.ts')],
       { cwd: FIXTURE, env, encoding: 'utf-8', timeout: 50_000 },
     );
-    return { status: run.status, output: `${run.stdout}${run.stderr}` };
+    return {
+      status: run.status,
+      output: `${run.stdout}${run.stderr}`,
+      left: readdirSync(scratch).filter(
+        (n) => n.startsWith(TEST_RUN_PREFIX) || n.startsWith(TEST_PROFILE_PREFIX),
+      ),
+    };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -92,10 +103,29 @@ describe('a vitest worker that dies on its own says how', () => {
     expect(status).toBe(1);
   });
 
+  // Mesure du 20/12 : un profil restait par worker tué. Le processus principal
+  // survit à ses workers et retire, avec le dossier du run, ce qu'ils n'ont pas
+  // pu retirer (test-run-dir.ts).
+  it.each(DYING)(
+    '%s: the profile of the killed worker does not outlive the run, and the run says it removed it',
+    (which) => {
+      const { status, output, left } = runFixture(which);
+      expect(status, output).toBe(1);
+      expect(left, output).toEqual([]);
+      expect(output).toMatch(
+        new RegExp(
+          `TEST_RUN_LEFTOVERS_REMOVED: 1 entry left in the run folder by workers that did not finish, removed with it: ${TEST_PROFILE_PREFIX}`,
+        ),
+      );
+    },
+  );
+
   it('says nothing for the workers vitest stops itself', () => {
-    const { status, output } = runFixture('lives');
+    const { status, output, left } = runFixture('lives');
     expect(output).toMatch(/Tests\s+1 passed/);
     expect(output).not.toContain('[vitest-worker-exit]');
+    expect(output).not.toContain('TEST_RUN_LEFTOVERS_REMOVED');
+    expect(left, output).toEqual([]);
     expect(status).toBe(0);
   });
 

@@ -10,6 +10,7 @@
   "exclude": [
     "src/tests/fixtures/worker-exit/vitest.config.ts",
     "src/tests/fixtures/base-global-setup/vitest.config.ts",
-    "src/tests/fixtures/profile-lifetime/vitest.config.ts"
+    "src/tests/fixtures/profile-lifetime/vitest.config.ts",
+    "src/tests/fixtures/projects-run-dir/vitest.config.ts"
   ]
 }
