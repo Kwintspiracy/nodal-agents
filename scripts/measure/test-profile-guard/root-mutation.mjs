@@ -3,7 +3,8 @@
 // apps/cli/src/tests/root-refusal-linux.test.ts given back THIS process's
 // environment (`{ ...process.env, NODALAI_HOME: home }`, as before the fix):
 // the file must go red. The lot step before it is the same file green. The
-// file is restored by git whatever happens. The account the lot created is
+// file is written back from the text read before the mutation, whatever
+// happens: git refuses the checkout in the container (exit 128). The account the lot created is
 // deleted first (`userdel -r`, a throwaway container): `useradd` would refuse
 // an existing one, and the file would go red for that reason instead. The
 // line says whether the red comes with the EACCES of root's profile. Always
@@ -19,8 +20,9 @@ const FILE = join(ROOT, 'apps', 'cli', 'src', 'tests', 'root-refusal-linux.test.
 const FROM = '            env: accountEnv(home),';
 const TO = '            env: { ...process.env, NODALAI_HOME: home },';
 
+let text = null;
 try {
-  const text = readFileSync(FILE, 'utf8');
+  text = readFileSync(FILE, 'utf8');
   if (!text.includes(FROM)) {
     say('not run: MUTATION_ANCHOR_MISSING');
   } else {
@@ -58,7 +60,13 @@ try {
 } catch (err) {
   say(`error: ${String(err)}`);
 } finally {
-  execFileSync('git', ['checkout', '--', FILE], { cwd: ROOT, stdio: 'inherit' });
-  say('restored');
+  if (text === null) {
+    say('nothing to restore: the file was never read');
+  } else {
+    writeFileSync(FILE, text);
+    say(
+      `restored: ${readFileSync(FILE, 'utf8') === text ? 'same text as before' : 'NOT the text read before'}`,
+    );
+  }
 }
 process.exit(0);
