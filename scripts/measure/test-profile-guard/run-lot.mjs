@@ -9,7 +9,7 @@
 //
 //   LOT_COMMAND='pnpm exec turbo run test ...' node run-lot.mjs <label>
 //
-// THE RENDERER, around packages-2 only. render.test.ts's case "after a
+// THE RENDERER, around packages-2 and its copies only. render.test.ts's case "after a
 // time-out" went red twice in that lot under Windows, under turbo's load. A
 // sampler (render-sampler.mjs) lists the renderer's processes once a second
 // for the whole lot, and prints them only when render.test.ts is not
@@ -54,7 +54,8 @@ if (!label || !command) {
 }
 
 const log = createWriteStream(join(out, `${label}.log`));
-const SAMPLED = label === 'packages-2';
+// packages-2 and its copies (packages-2-copy-N, the packages-2-copies job).
+const SAMPLED = label.startsWith('packages-2');
 const sampler = SAMPLED ? startSampler(out, 70) : null;
 if (SAMPLED && sampler === null)
   console.log(`MEASURE ${label} render sampler not run: Windows only`);
@@ -119,7 +120,7 @@ function renderVerdict(lines) {
   for (const l of text
     .split(/\r?\n/)
     .filter((l) =>
-      /after a time-out|less than or equal to 34000|TEST_PROFILE_NOT_REMOVED|TEST_RUN_NOT_REMOVED/.test(
+      /after a time-out|less than or equal to 34000|TEST_PROFILE_NOT_REMOVED|TEST_RUN_NOT_REMOVED|MEASURE render-stop/.test(
         l,
       ),
     )) {

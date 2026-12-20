@@ -1,9 +1,8 @@
 // render-sampler.mjs — MEASURE ONLY (branch measure/test-profile-guard, never
 // merged). Lists the page renderer's processes once a second, under Windows,
-// with the query render.test.ts's own `processesWith` makes (Get-CimInstance),
-// plus the renderer's crashpad handler: for each, its pid, its parent, its
-// `--type=` and the renderer profile it carries. Used by render-ab.mjs around
-// each pass and by run-lot.mjs around the packages-2 lot.
+// by Get-CimInstance, filtered on the renderer's program and its crashpad
+// handler: for each, its pid, its parent, its `--type=` and the renderer
+// profile it carries. Used by run-lot.mjs around packages-2 and its copies.
 //
 // Stopped by its pid (`stop()`, taskkill /T on the sampler's own pid). If the
 // process that started it is gone first (a step cut by its bound kills that
