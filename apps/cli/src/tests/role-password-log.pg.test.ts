@@ -46,6 +46,11 @@ import {
 import { embeddedPostgres } from './embedded-postgres-available.ts';
 import { stopTestCluster } from './cluster-probe.ts';
 
+// Every stop of a cluster here goes through stopRealCluster (#1330), by
+// stopTestCluster: asked again while the system does not answer, within
+// Q = STOP_QUESTIONS_BUDGET_MS (30 s, pinned in cluster-probe.test.ts). Each
+// timeout is what it had, plus Q per stop, written as a number.
+
 // The probe's cluster answered the question; each case starts its own.
 try {
   if (embeddedPostgres.handle) await stopTestCluster(embeddedPostgres.handle);
@@ -208,7 +213,7 @@ describe.skipIf(SKIP_REASON !== '')(
       expect(
         filesHolding(install.logDir, "ALTER ROLE nodalai PASSWORD 'SCRAM-SHA-256$4096:"),
       ).not.toEqual([]);
-    }, 300_000);
+    }, 330_000); // 300 s + 1 stop x Q
 
     it('2. the move succeeds: the new password opens, the shipped one is refused, pg_authid holds a verifier, and the log holds no password', async () => {
       const install = await newInstall('alter-succeeds');
@@ -238,7 +243,7 @@ describe.skipIf(SKIP_REASON !== '')(
 
       // And the next start finds the role on the install's password: nothing to move.
       expect(await startOnce(install, password, async (h) => h.passwordReplaced)).toBe(false);
-    }, 300_000);
+    }, 390_000); // 300 s + 3 stops x Q
 
     it('3. a password the server normalises (SASLprep), outside printable ASCII: refused BEFORE the role is touched, no ALTER ROLE in the log, pg_authid unchanged, and the shipped password still opens', async () => {
       const install = await newInstall('normalised');
@@ -283,6 +288,6 @@ describe.skipIf(SKIP_REASON !== '')(
         withRefused: '28P01',
         stored: storedBefore,
       });
-    }, 300_000);
+    }, 360_000); // 300 s + 2 stops x Q
   },
 );

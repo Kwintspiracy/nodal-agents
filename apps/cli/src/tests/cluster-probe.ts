@@ -16,7 +16,13 @@
 //     that breaks the start turns the run red instead of skipping the proof.
 //     Elsewhere a failed start is a skip, with that reason in it (a
 //     contributor's machine).
+//
+// And the one stop of a real cluster by a test, `stopRealCluster`: every test
+// that stops a real cluster goes through it, in an assertion as in a cleanup
+// (#1330).
 
+import { untilAnswered } from '@nodal-agents/test-kit';
+import type { DownResult } from '../commands/down.ts';
 import { describeStopResult, type StopResult } from '../lib/postgres.ts';
 
 /** The variable that says a real cluster is required on this machine. */
@@ -28,12 +34,68 @@ export interface StartedCluster {
 }
 
 /**
+ * The budget of the questions of ONE `stopRealCluster`, part of the addition
+ * of every case that calls it.
+ */
+export const STOP_QUESTIONS_BUDGET_MS = 30_000;
+
+/**
+ * The stop's answer "the system did not answer in time": `refused` with
+ * `UNCONFIRMED`. On Windows it is what the stop says when its reading of the
+ * process table (a PowerShell bounded at 10 s, postgres.ts) gives nothing to
+ * confirm the postmaster with. It is given before anything is signalled
+ * (postgres.ts, `stopCluster`), so asking again changes nothing on the machine.
+ */
+export function unconfirmedStop(result: StopResult): boolean {
+  return result.state === 'refused' && result.code === 'UNCONFIRMED';
+}
+
+/**
+ * The stop of a real cluster by a test: a question to the real system,
+ * asked again while it answers UNCONFIRMED, within `budgetMs` (`untilAnswered`).
+ * Any other answer (stopped, absent, FOREIGN, ROOT, still-running...) is
+ * returned at once, for the case to compare. A test never asserts that the
+ * machine answers within the product's bound.
+ */
+export function stopRealCluster(
+  what: string,
+  stop: () => Promise<StopResult>,
+  budgetMs: number = STOP_QUESTIONS_BUDGET_MS,
+): Promise<StopResult> {
+  return untilAnswered(what, stop, unconfirmedStop, budgetMs);
+}
+
+/**
+ * The same question asked through `down`: `down` stops the cluster through the
+ * same stop, and says UNCONFIRMED as `postgres` left `unconfirmed` (down.ts,
+ * `stopPostgresGracefully`). Asked again while it says that, within
+ * `budgetMs`; any other result is returned at once. A second `down` finds
+ * what the first stopped already stopped.
+ */
+export function downRealCluster(
+  what: string,
+  down: () => Promise<DownResult>,
+  budgetMs: number = STOP_QUESTIONS_BUDGET_MS,
+): Promise<DownResult> {
+  return untilAnswered(
+    what,
+    down,
+    (result) =>
+      result.unstopped.some((u) => u.service === 'postgres' && u.reason === 'unconfirmed'),
+    budgetMs,
+  );
+}
+
+/**
  * Stop a cluster a test started, and throw unless it is gone. The stop never
  * throws: it says what it found (`stopCluster`), so a caller that dropped its
  * result would leave a running postmaster unseen.
  */
-export async function stopTestCluster(handle: StartedCluster): Promise<void> {
-  const result = await handle.stop();
+export async function stopTestCluster(
+  handle: StartedCluster,
+  budgetMs: number = STOP_QUESTIONS_BUDGET_MS,
+): Promise<void> {
+  const result = await stopRealCluster('the stop of a test cluster', () => handle.stop(), budgetMs);
   if (result.state !== 'stopped' && result.state !== 'absent') {
     throw new Error(describeStopResult(result));
   }
