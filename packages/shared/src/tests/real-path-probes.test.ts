@@ -58,11 +58,6 @@ describe('realPathOf — what is probed, Windows paths', () => {
 
   it.each([
     [
-      'a share with a doubled separator after the server',
-      '\\\\srv\\\\share\\app',
-      ['//srv//share/app', '//srv//share'],
-    ],
-    [
       'three leading separators, probed down to the second segment',
       '///srv/share/app',
       ['///srv/share/app', '///srv/share'],
@@ -85,6 +80,38 @@ describe('realPathOf — what is probed, Windows paths', () => {
     ['a drive in its device form', '\\\\?\\C:\\a', ['//?/C:/a', 'C:/']],
   ])('%s: the climb stops where the rule says', (_what, p, expected) => {
     expect(win(p)).toBe(asWritten(p));
+    expect(probes).toEqual(expected);
+  });
+
+  // After the leading run, a run of separators is one separator: the climb
+  // never meets an empty segment, and every spelling has one answer.
+  it.each([
+    'C:\\Users\\RUNNER~1\\a\\b',
+    'C:\\Users\\RUNNER~1\\a\\\\b',
+    'C:\\Users\\RUNNER~1\\\\a\\\\b',
+    'C:/Users//RUNNER~1/a//b/',
+  ])(
+    '%j, absent under an alias: one answer and one climb, whatever the runs of separators',
+    (p) => {
+      answers.set('C:/Users/RUNNER~1', 'C:\\Users\\runneradmin');
+      expect(win(p)).toBe('C:\\Users\\runneradmin\\a\\b');
+      expect(probes).toEqual(['C:/Users/RUNNER~1/a/b', 'C:/Users/RUNNER~1/a', 'C:/Users/RUNNER~1']);
+    },
+  );
+
+  it.each([
+    [
+      'a share with a doubled separator after the server',
+      '\\\\srv\\\\share\\app',
+      ['//srv/share/app', '//srv/share'],
+    ],
+    [
+      'a doubled separator under a share',
+      '\\\\srv\\share\\a\\\\b',
+      ['//srv/share/a/b', '//srv/share/a', '//srv/share'],
+    ],
+  ])('%s: probed and answered with its runs reduced', (_what, p, expected) => {
+    expect(win(p)).toBe(asWritten(expected[0]!));
     expect(probes).toEqual(expected);
   });
 
@@ -114,6 +141,7 @@ describe('realPathOf — what is probed, Windows paths', () => {
     ['\\\\?\\UNC\\srv', '\\\\?\\UNC\\srv'],
     ['\\\\?\\unc\\srv', '\\\\?\\unc\\srv'],
     ['\\\\.\\UNC\\srv', '\\\\.\\UNC\\srv'],
+    ['\\\\?\\UNC\\\\srv', '\\\\?\\UNC\\srv'],
   ])('%j names no folder it could probe: given back as %j, nothing probed', (p, answer) => {
     expect(win(p)).toBe(answer);
     expect(probes).toEqual([]);
@@ -148,6 +176,15 @@ describe('realPathOf — what is probed, POSIX paths', () => {
     expect(posix(p)).toBe(answer);
     expect(probes).toEqual([]);
   });
+
+  it.each(['/tmp/link/a/b', '/tmp/link/a//b', '/tmp//link///a//b'])(
+    '%j, absent under a link: one answer and one climb, whatever the runs of separators',
+    (p) => {
+      answers.set('/tmp/link', '/private/real');
+      expect(posix(p)).toBe('/private/real/a/b');
+      expect(probes).toEqual(['/tmp/link/a/b', '/tmp/link/a', '/tmp/link']);
+    },
+  );
 
   it('the root `/` is not probed', () => {
     const p = '/nowhere/at/all';

@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { realPathOf } from '../real-path';
 
 let base: string;
@@ -42,6 +42,11 @@ describe('realPathOf — one folder, one answer, whether it exists or not', () =
 
   it('an absent folder under an existing one keeps the existing one resolved', () => {
     expect(realPathOf(join(alias, 'exists', 'absent'))).toBe(join(target, 'exists', 'absent'));
+  });
+
+  it('reads a run of separators between two absent levels as one, under an alias', () => {
+    const doubled = `${join(alias, 'absent')}${sep}${sep}deeper`;
+    expect(realPathOf(doubled)).toBe(join(target, 'absent', 'deeper'));
   });
 
   it('reads either separator and a trailing one, and answers with the system one', () => {
