@@ -1256,7 +1256,11 @@ describe.skipIf(!setup.ok)(
  * nothing releases the file.
  */
 function holdStartLock(install: Install): { held: Promise<number>; kill: () => Promise<void> } {
-  const child = spawn(process.execPath, ['--import', 'tsx', lockFixture, install.home, 'hold'], {
+  // The holder's budget for its own mark (#1330); the cases that use it have
+  // minutes, far above it.
+  const holderReadBudgetMs = 10_000;
+  const args = ['--import', 'tsx', lockFixture, install.home, 'hold', String(holderReadBudgetMs)];
+  const child = spawn(process.execPath, args, {
     cwd: cliDir,
     env: installEnv(install),
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -215,7 +215,8 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
     // process, which fire in the order of their due times however late they
     // all are. Never on a measured duration against a constant.
     let cleanupEnded = false;
-    let proxyClosedBeforeCleanupEnded: boolean | undefined;
+    let loopTurned = false;
+    let proxyClosedBeforeLoopTurned: boolean | undefined;
     const brokerClosed: { cleanupEnded?: boolean; past600ms?: boolean } = {};
     let past600ms = false;
     let past900ms = false;
@@ -227,13 +228,16 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
       // Created before the release, so it is due before the release's bound
       // (1 s) however late the loop runs.
       marks.push(setTimeout(() => (past900ms = true), 900));
+      // Armed in the same turn as the call: it runs at the first turn of the
+      // loop after it, before any timer or I/O of the release.
+      setImmediate(() => (loopTurned = true));
       const releasing = releaseWithin(
         {
           now: [
             {
               what: 'the sandbox proxy',
               close: () => {
-                proxyClosedBeforeCleanupEnded = !cleanupEnded;
+                proxyClosedBeforeLoopTurned = !loopTurned;
                 return relay.close();
               },
             },
@@ -264,9 +268,9 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
       // longer.
       expect(past900ms).toBe(true);
       expect(past1200ms).toBe(false);
-      // The proxy waits for no one: closed while the cleanup still ran, and
-      // closed for good once the release has ended.
-      expect(proxyClosedBeforeCleanupEnded).toBe(true);
+      // The proxy waits for no one: closed before the first turn of the loop
+      // after the call, and closed for good once the release has ended.
+      expect(proxyClosedBeforeLoopTurned).toBe(true);
       expect(await refuses(port)).toBe(true);
       // The broker was closed as soon as the probe cleanup ended (its 0.5 s
       // bound), not at the latest.

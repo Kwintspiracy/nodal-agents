@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { untilAnswered } from '@nodal-agents/test-kit';
 import {
   OwnedLockError,
+  PROBE_TIMEOUT_MS,
   birthMark,
   birthMarkSync,
   isPidRunning,
@@ -32,6 +33,7 @@ import {
   type OwnedLock,
   type OwnedLockOptions,
 } from '../owned-lock';
+import { RENAME_RETRY_MS } from '../rename-with-retry';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..', '..', '..');
@@ -46,11 +48,36 @@ function newDir(): string {
 }
 
 /**
- * The real OS readings of a case share ONE budget, below the case's own
- * timeout: a reading that does not answer in time (null, LOCK_UNCONFIRMED) is
- * asked again, never asserted to answer within the product's bound (#1330).
+ * The real OS readings of a case share ONE budget: a reading that does not
+ * answer in time (null, LOCK_UNCONFIRMED) is asked again, never asserted to
+ * answer within the product's bound (#1330).
+ *
+ * The timeout of such a case is ONE addition, written below once:
+ * untilAnswered starts no question once its budget is spent, so past it one
+ * question at most is in flight; to it are added what the case does outside
+ * its questions, and a margin for the processes it starts and kills. When a
+ * budget is spent, the case fails naming what was never answered, never by
+ * its timeout.
  */
-const CASE_READ_BUDGET_MS = 40_000;
+const CASE_READ_BUDGET_MS = 30_000;
+/** The holder fixture's budget for its own mark, given to it (argv). */
+const HOLDER_READ_BUDGET_MS = 10_000;
+/** One reading of a mark. */
+const READ_MS = PROBE_TIMEOUT_MS;
+/** A take: this process's own mark the first time, then the holder's (owned-lock.ts, THE BOUND OF A TAKE). */
+const TAKE_MS = 2 * PROBE_TIMEOUT_MS;
+/** A takeover on Windows: the ended holder's file, then the takeover lock read and removed, each retried up to RENAME_RETRY_MS. */
+const TAKEOVER_MS = 3 * RENAME_RETRY_MS;
+/** Starting, booting and killing a process on a loaded runner. */
+const PROCESS_MARGIN_MS = 15_000;
+/** Its questions, the last one in flight, the reading after the child ended. */
+const ON_THIS_SYSTEM_TIMEOUT_MS = CASE_READ_BUDGET_MS + READ_MS + READ_MS + PROCESS_MARGIN_MS;
+/**
+ * The holder reading its own mark (its budget, its last reading in flight),
+ * then the case's questions (the longest is a take), then the takeover.
+ */
+const REAL_HOLDER_TIMEOUT_MS =
+  HOLDER_READ_BUDGET_MS + READ_MS + CASE_READ_BUDGET_MS + TAKE_MS + TAKEOVER_MS + PROCESS_MARGIN_MS;
 function budgetOf(ms: number): () => number {
   const by = Date.now() + ms;
   return () => by - Date.now();
@@ -249,7 +276,7 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
       expect(live.running && live.birth === theirs).toBe(false);
       expect(judgeHolder(holder({ pid: child.pid!, birth: theirs }), live).state).not.toBe('alive');
     },
-    60_000,
+    ON_THIS_SYSTEM_TIMEOUT_MS,
   );
 });
 
@@ -570,7 +597,6 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
   it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
     'a live holder writes the mark another process reads for it: refused by both forms; killed outright: taken over',
     async () => {
-      const left = budgetOf(CASE_READ_BUDGET_MS);
       const path = join(newDir(), 'x.lock');
       // tsx is not a dependency of this package; the CLI's is used to run
       // the fixture (the real owned-lock.ts) in a child process.
@@ -579,15 +605,26 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
       ).href;
       const child = spawn(
         process.execPath,
-        ['--import', tsx, join(here, 'fixtures', 'hold-owned-lock.fixture.ts'), path],
+        [
+          '--import',
+          tsx,
+          join(here, 'fixtures', 'hold-owned-lock.fixture.ts'),
+          path,
+          String(HOLDER_READ_BUDGET_MS),
+        ],
         { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true },
       );
       const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      let left = (): number => {
+        throw new Error('a question asked before the holder took the lock');
+      };
       try {
         await new Promise<void>((resolve, reject) => {
           child.stdout!.once('data', () => resolve());
           child.once('exit', (code) => reject(new Error(`the holder exited (${code})`)));
         });
+        // The case's questions start here, after the holder's own.
+        left = budgetOf(CASE_READ_BUDGET_MS);
         const written = readLockHolder(path);
         expect(written?.pid).toBe(child.pid);
         // The holder read its own mark before it took the lock (the fixture
@@ -638,6 +675,6 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
       ).toBe(mine);
       lock.release();
     },
-    60_000,
+    REAL_HOLDER_TIMEOUT_MS,
   );
 });

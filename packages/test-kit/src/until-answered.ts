@@ -13,10 +13,17 @@
 // included, is returned at once, for the case to compare: the retry cannot
 // hide a wrong mark. When the budget runs out the case fails, naming what was
 // never answered (invariant #4).
+//
+// The budget bounds the questions STARTED: none starts once it is spent. A
+// question already started is returned when it answers, even past the budget;
+// the case's own timeout bounds it. So past its budget a case has at most ONE
+// question in flight, and its timeout can be written as an addition: the
+// budget, plus its longest question, plus what it does outside the questions.
 
 /**
- * `ask` until `unanswered(answer)` is false; that answer is returned. Throws,
- * naming `what`, when `budgetMs` has passed with no answer.
+ * `ask` until `unanswered(answer)` is false; that answer is returned. A
+ * question starts only while `budgetMs` is not spent (none at all when it is 0
+ * or less); once it is, throws, naming `what`.
  */
 export async function untilAnswered<T>(
   what: string,
@@ -25,14 +32,14 @@ export async function untilAnswered<T>(
   budgetMs: number,
 ): Promise<T> {
   const deadline = Date.now() + budgetMs;
-  for (let tries = 1; ; tries++) {
-    const answer = await ask();
-    if (!unanswered(answer)) return answer;
+  for (let tries = 0; ; tries++) {
     if (Date.now() >= deadline) {
       throw new Error(
         `${what}: no answer after ${String(tries)} tries within ${String(budgetMs)} ms`,
       );
     }
+    const answer = await ask();
+    if (!unanswered(answer)) return answer;
     // One turn of the event loop between two questions: an `ask` that answers
     // at once must not starve the timers (the case's own timeout included).
     await new Promise<void>((r) => setImmediate(r));
