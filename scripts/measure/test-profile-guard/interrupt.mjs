@@ -80,11 +80,13 @@ async function measure(variant) {
   const exited = new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })));
   await sleep(10_000);
   say(`${variant}: before the signal: ${listRun(shared)}`);
+  // kill-by-pid: the group of a child held alive (its exit is awaited below).
   if (variant === 'group') process.kill(-child.pid, 'SIGINT');
   else child.kill('SIGINT');
   const result = await Promise.race([exited, sleep(30_000).then(() => null)]);
   if (result === null) {
     say(`${variant}: the main process did not end within 30 s; stopped by SIGKILL`);
+    // kill-by-pid: the group of a child held alive (its exit is awaited next).
     if (variant === 'group') process.kill(-child.pid, 'SIGKILL');
     else child.kill('SIGKILL');
     await exited;
