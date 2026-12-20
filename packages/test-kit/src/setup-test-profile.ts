@@ -1,9 +1,8 @@
 // setup-test-profile.ts — vitest setupFile of EVERY package (vitest.base.ts):
-// each test file runs in a profile of its own, removed after it
-// (profile-guard.ts says why).
+// each test file runs in a profile of its own (profile-guard.ts says why),
+// held from here and removed by the base's test runner (profile-runner.ts)
+// once the file is done, whatever happened to its cases.
 
-import { afterAll } from 'vitest';
-import { isolateProfile } from './profile-guard';
+import { holdProfile, isolateProfile } from './profile-guard';
 
-const profile = isolateProfile();
-afterAll(() => profile.remove());
+holdProfile(isolateProfile());

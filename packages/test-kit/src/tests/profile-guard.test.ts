@@ -4,7 +4,9 @@
 // first); this file proves the guard is there and what it does.
 
 import { describe, expect, it } from 'vitest';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,6 +17,50 @@ import { CLUSTER_REGISTRY_DIR } from '../cluster-registry';
 import { TEST_PORT_RESERVATIONS } from '../test-ports';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..', '..');
+const LIFETIME_FIXTURE = join(
+  dirname(fileURLToPath(import.meta.url)),
+  'fixtures',
+  'profile-lifetime',
+);
+const VITEST_BIN = join(
+  dirname(createRequire(import.meta.url).resolve('vitest/package.json')),
+  'vitest.mjs',
+);
+
+/** A vitest run of fixtures/profile-lifetime, sharing a temporary directory of its own. */
+function runLifetimeFixture(files?: string): {
+  status: number | null;
+  output: string;
+  left: string[];
+} {
+  const run = mkdtempSync(join(tmpdir(), 'nodal-profile-lifetime-'));
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, [SHARED_TMPDIR_ENV]: run, NO_COLOR: '1' };
+    // The nested run writes no report into the outer run's (CI) directory.
+    delete env['NODAL_VITEST_REPORT_DIR'];
+    if (files !== undefined) env['PROFILE_LIFETIME_FILES'] = files;
+    else delete env['PROFILE_LIFETIME_FILES'];
+    const r = spawnSync(
+      process.execPath,
+      [
+        VITEST_BIN,
+        'run',
+        '--root',
+        LIFETIME_FIXTURE,
+        '--config',
+        join(LIFETIME_FIXTURE, 'vitest.config.ts'),
+      ],
+      { cwd: LIFETIME_FIXTURE, env, encoding: 'utf8', windowsHide: true, timeout: 50_000 },
+    );
+    return {
+      status: r.status,
+      output: `${r.stdout}${r.stderr}`,
+      left: readdirSync(run).filter((n) => n.startsWith(TEST_PROFILE_PREFIX)),
+    };
+  } finally {
+    rmSync(run, { recursive: true, force: true });
+  }
+}
 
 describe('every test file runs in a profile of its own, never the person’s', () => {
   it('in this test process, the profile is a new folder in the run’s temporary directory, with the Nodal folder and the file’s own temporary directory in it', () => {
@@ -34,19 +80,25 @@ describe('every test file runs in a profile of its own, never the person’s', (
     expect(existsSync(join(profile, '.nodalai'))).toBe(true);
   });
 
-  it('the shared base of every vitest config puts the guard in place, first of the setup files, then the stop of the sandbox work', async () => {
+  it('the shared base of every vitest config puts the guard in place, first of the setup files, then the stop of the sandbox work, and its runner', async () => {
     const base = (await import(pathToFileURL(join(ROOT, 'vitest.base.ts')).href)) as {
-      baseConfig: { test?: { setupFiles?: string | string[] } };
+      baseConfig: { test?: { setupFiles?: string | string[]; runner?: string } };
+      PROFILE_RUNNER: string;
       TEST_PROFILE_SETUP: string;
       SANDBOX_STOP_SETUP: string;
     };
     const setup = [base.baseConfig.test?.setupFiles].flat();
     expect(setup.slice(0, 2)).toEqual([base.TEST_PROFILE_SETUP, base.SANDBOX_STOP_SETUP]);
+    // The runner removes the profiles, whatever happened to the file's cases.
+    expect(base.baseConfig.test?.runner).toBe(base.PROFILE_RUNNER);
+    expect(base.PROFILE_RUNNER).toBe(
+      join(ROOT, 'packages', 'test-kit', 'src', 'profile-runner.ts'),
+    );
     expect(base.TEST_PROFILE_SETUP).toBe(
       join(ROOT, 'packages', 'test-kit', 'src', 'setup-test-profile.ts'),
     );
-    // Registered after the profile's removal, it runs before it (afterAll
-    // hooks run in reverse order): no broker nor job host holds the profile any more.
+    // An afterAll of the file: it runs before the runner removes the profile,
+    // so no broker nor job host holds the profile any more.
     expect(base.SANDBOX_STOP_SETUP).toBe(
       join(ROOT, 'packages', 'sandbox', 'src', 'setup-stop-sandbox-work.ts'),
     );
@@ -113,6 +165,38 @@ describe('every test file runs in a profile of its own, never the person’s', (
     } finally {
       rmSync(profile.dir, { recursive: true, force: true });
     }
+  });
+
+  // Mesure du 20/12 : un profil restait dans le dossier temporaire pour CHAQUE
+  // fichier sauté du lot, et aucun ne disait pourquoi. vitest n'appelle aucun
+  // crochet d'un fichier dont tous les cas sont sautés, ni d'un fichier dont
+  // l'import lève : un `afterAll` ne les retire pas.
+  it('no profile outlives its file, whether the file ran, had every case skipped, or failed at its import', () => {
+    const { status, output, left } = runLifetimeFixture();
+    // The broken file is red, as it should be; the two others ran their way.
+    expect(status, output).toBe(1);
+    expect(output).toContain('PROFILE_LIFETIME_BROKEN_IMPORT');
+    expect(output).toMatch(/Test Files\s+1 failed \| 1 passed \| 1 skipped \(3\)/);
+    expect(output).not.toContain('TEST_PROFILE_NOT_REMOVED');
+    expect(left, output).toEqual([]);
+  });
+
+  it('a profile whose removal fails fails its file, naming it, even when every case passed', () => {
+    const { status, output } = runLifetimeFixture('unremovable.fixture.ts');
+    expect(output).toMatch(/Test Files\s+1 failed \(1\)/);
+    expect(output).toMatch(/Tests\s+1 passed \(1\)/);
+    expect(output).toContain(
+      'TEST_PROFILE_NOT_REMOVED: the test profile unremovable-profile could not be removed',
+    );
+    expect(status, output).toBe(1);
+  });
+
+  it('a profile whose removal fails fails the run, naming it, when its file ran no hook', () => {
+    const { status, output } = runLifetimeFixture('unremovable-skipped.fixture.ts');
+    expect(output).toContain(
+      'TEST_PROFILE_NOT_REMOVED: the test profile unremovable-skipped-profile could not be removed',
+    );
+    expect(status, output).toBe(1);
   });
 
   it('the roots a test run writes to (workspaces, tool caches, sandbox scripts) are folders of the file’s profile, removed with it', () => {
