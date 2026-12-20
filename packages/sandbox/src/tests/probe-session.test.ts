@@ -224,6 +224,9 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
     try {
       abort.abort(new Error('deadline'));
       void session.cleanup().then(() => (cleanupEnded = true));
+      // Created before the release, so it is due before the release's bound
+      // (1 s) however late the loop runs.
+      marks.push(setTimeout(() => (past900ms = true), 900));
       const releasing = releaseWithin(
         {
           now: [
@@ -252,11 +255,9 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
         1_000,
       );
       // Between the probe cleanup's bound (0.5 s) and the latest start of the
-      // broker (1 s - 0.3 s); before the release's bound (1 s); between that
-      // bound and a bound that would start only once the cleanup has ended
-      // (1.5 s).
+      // broker (1 s - 0.3 s); between the release's bound (1 s) and a bound
+      // that would start only once the cleanup has ended (1.5 s).
       marks.push(setTimeout(() => (past600ms = true), 600));
-      marks.push(setTimeout(() => (past900ms = true), 900));
       marks.push(setTimeout(() => (past1200ms = true), 1_200));
       await releasing;
       // ONE bound, from the start of the release: it waited for it, and no
