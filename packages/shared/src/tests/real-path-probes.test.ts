@@ -71,7 +71,7 @@ describe('realPathOf — what is probed, Windows paths', () => {
       '\\\\.\\UNC\\srv\\share\\a',
       ['//./UNC/srv/share/a', '//./UNC/srv/share'],
     ],
-    ['a drive in its device form', '\\\\?\\C:\\a', ['//?/C:/a', '//?/C:']],
+    ['a drive in its device form', '\\\\?\\C:\\a', ['//?/C:/a', 'C:/']],
   ])('%s: the climb stops where the rule says, never a server alone', (_what, p, expected) => {
     expect(win(p)).toBe(asWritten(p));
     expect(probes).toEqual(expected);
@@ -106,6 +106,14 @@ describe('realPathOf — what is probed, Windows paths', () => {
     for (const root of ['C:', 'C:\\', 'C:/']) {
       probes.length = 0;
       expect(win(root)).toBe('C:\\');
+      expect(probes).toEqual(['C:/']);
+    }
+  });
+
+  it('a drive alone in its device form is probed as its root `C:/` too, never the volume', () => {
+    for (const root of ['\\\\?\\C:', '\\\\?\\C:\\', '\\\\.\\C:', '//?/C:/']) {
+      probes.length = 0;
+      win(root);
       expect(probes).toEqual(['C:/']);
     }
   });

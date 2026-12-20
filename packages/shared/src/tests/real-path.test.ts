@@ -80,6 +80,22 @@ describe('realPathOf — one folder, one answer, whether it exists or not', () =
   );
 });
 
+// Windows reads a path in its device form (`\\?\C:\...`, `\\.\C:\...`) as the
+// same folder as its plain form. These paths have no meaning on POSIX; what
+// is probed for them is proved on any machine by real-path-probes.test.ts.
+describe.runIf(process.platform === 'win32')(
+  'realPathOf — the device form of a Windows path is the same folder',
+  () => {
+    it('an absent folder, under an alias or right under the drive, gives the plain answer', () => {
+      const drive = base.slice(0, 2);
+      for (const p of [join(alias, 'absent'), `${drive}\\nodal-absent-${process.pid}`]) {
+        expect(realPathOf(`\\\\?\\${p}`)).toBe(realPathOf(p));
+        expect(realPathOf(`\\\\.\\${p}`)).toBe(realPathOf(p));
+      }
+    });
+  },
+);
+
 // On POSIX a backslash is a character of a folder's name, never a separator:
 // `x\y` and `x/y` are two folders. Windows reads it as a separator, so
 // these cases have no meaning there.

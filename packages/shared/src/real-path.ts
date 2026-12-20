@@ -29,7 +29,9 @@
 //     can wait on a server that is gone, and the caller's thread with it: the
 //     climb stops at the share. Any other device path (`//?/C:`, `//./pipe`)
 //     names something from its second segment on.
-// `C:` alone is the drive's current folder, not its root: `C:/` is probed.
+// A drive alone, in any form (`C:`, `//?/C:`, `//./C:`), is probed as its root
+// `C:/`: `C:` alone is the drive's current folder, and the device form of a
+// drive is its volume, which `realpath` does not resolve.
 // A path the rule does not probe is given back as written, with the system's
 // separators: an empty path stays empty, never a root it did not name. On
 // POSIX a path that starts with `//` is no share: it climbs like any other.
@@ -49,6 +51,12 @@ function normalized(p: string, windows: boolean): string {
   if (/^\/+$/.test(slashed)) return slashed;
   const out = slashed.replace(/\/+$/, '');
   return windows && /^[a-z]:$/i.test(out) ? `${out}/` : out;
+}
+
+/** What is probed for `path`: itself, or a drive alone as its root (header). */
+function probeOf(path: string, windows: boolean): string {
+  const drive = windows ? /^(?:\/\/[?.]\/+)?([a-z]:)\/?$/i.exec(path) : null;
+  return drive ? `${drive[1]}/` : path;
 }
 
 /** The rule of what is never probed: see the header. */
@@ -76,7 +84,7 @@ export function realPathOf(p: string, platform: NodeJS.Platform = process.platfo
   const path = normalized(p, windows);
   if (!probed(path, windows)) return native(path);
   try {
-    return realpathSync.native(path);
+    return realpathSync.native(probeOf(path, windows));
   } catch {
     // absent, or an alias of an absent path: one level up.
   }
@@ -90,7 +98,7 @@ export function realPathOf(p: string, platform: NodeJS.Platform = process.platfo
     if (!probed(parent, windows)) return native(path);
     tail.unshift(current.slice(idx + 1));
     current = parent;
-    const probe = windows && /^[a-z]:$/i.test(current) ? `${current}/` : current;
+    const probe = probeOf(current, windows);
     let real: string;
     try {
       real = realpathSync.native(probe);
