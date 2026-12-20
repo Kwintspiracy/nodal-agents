@@ -33,6 +33,9 @@
 //                     TENU, jamais sur un pid que Windows a pu redonner (#834).
 //                     Elle refuse ce qui n'est pas un pid du système, et ne lit
 //                     « mort » que ce que le système dit mort (#1278).
+//   process-table   — les processus qui portent un fragment (le profil d'un
+//                     arbre), et l'attente bornée qu'il n'y en ait plus : une
+//                     table qui ne répond pas n'est jamais lue vide (#1267).
 //   until-answered  — une question au vrai système reposée tant que le produit
 //                     répond « pas de réponse à temps », dans le budget du cas ;
 //                     toute autre réponse rendue aussitôt (#1330).
@@ -60,6 +63,8 @@ export * from './shared-postgres';
 export * from './complete-lines';
 export * from './counter-process';
 export * from './process-watch';
+// The processes carrying a fragment, and the bounded wait for there being none (#1267).
+export * from './process-table';
 // A question to the real system asked again until answered, in the case's budget (#1330).
 export * from './until-answered';
 export * from './mxc-tier';
