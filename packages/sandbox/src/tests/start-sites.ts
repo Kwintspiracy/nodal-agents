@@ -99,28 +99,31 @@ export function startSites(sources: ReadonlyArray<{ file: string; source: string
     const inside = (at: number, ranges: Range[]): string | null =>
       ranges.find((r) => r.file === f.file && r.from <= at && at <= r.to)?.name ?? null;
     const line = (at: number): number => f.code.slice(0, at).split('\n').length;
+    const push = (at: number, rule: Site['rule'], what: string, heldBy: string | null): number =>
+      sites.push({ file: f.file, line: line(at), rule, what, heldBy });
     // Les primitives : celles importées de child_process sous leur nom local, et `.listen(`.
-    const imported = /import\s*\{([^}]*)\}\s*from\s*['"](?:node:)?child_process['"]/.exec(f.source);
-    const locals = (imported?.[1] ?? '')
-      .split(',')
+    // Le module atteint autrement (espace de noms, require, import()) ne se lit pas : rouge.
+    const cp = `\\s*['"](?:node:)?child_process['"]`;
+    const inCode = (re: string): RegExpExecArray[] =>
+      [...f.source.matchAll(new RegExp(re, 'g'))].filter((m) => f.code[m.index] !== ' ');
+    const imports = inCode(`import\\s*(?:type\\s*)?\\{([^}]*)\\}\\s*from${cp}`);
+    const byName = (at: number): boolean =>
+      imports.some((i) => i.index <= at && at < i.index + i[0].length);
+    for (const m of inCode(`\\b(?:from|require\\s*\\(|import\\s*\\()${cp}`))
+      if (!byName(m.index))
+        push(m.index, 'primitive', 'child_process reached other than by a named import', null);
+    const locals = imports
+      .flatMap((m) => m[1]!.split(','))
       .map((s) => s.trim().split(/\s+as\s+/))
       .filter(([n]) => n === 'spawn' || n === 'fork')
-      .map((p) => p[p.length - 1]!);
-    const primitive = new RegExp(
-      `${locals.length ? `(?<![.\\w])(${locals.join('|')})\\s*\\(|` : ''}\\.listen\\s*\\(`,
-      'g',
-    );
-    for (const m of f.code.matchAll(primitive)) {
-      const heldBy = inside(m.index, [...named, ...runToEnd, ...job]);
-      sites.push({ file: f.file, line: line(m.index), rule: 'primitive', what: m[0], heldBy });
-    }
+      .map((p) => `(?<![.\\w])${p[p.length - 1]}\\s*\\(`);
+    for (const m of f.code.matchAll(new RegExp([...locals, '\\.listen\\s*\\('].join('|'), 'g')))
+      push(m.index, 'primitive', m[0], inside(m.index, [...named, ...runToEnd, ...job]));
     const call = new RegExp(`(?<![\\w.])(?:new\\s+)?(${NAMED_STARTS.join('|')})\\s*\\(`, 'g');
     for (const m of f.code.matchAll(call)) {
-      const self = named.find((r) => r.name === m[1] && r.file === f.file && r.from === m.index);
-      if (self || /(class|function)\s+$/.test(f.code.slice(0, m.index))) continue;
+      if (/(class|function)\s+$/.test(f.code.slice(0, m.index))) continue; // sa déclaration
       const others = named.filter((r) => r.name !== m[1]);
-      const heldBy = inside(m.index, [...own, ...job, ...others]);
-      sites.push({ file: f.file, line: line(m.index), rule: 'named start', what: m[0], heldBy });
+      push(m.index, 'named start', m[0], inside(m.index, [...own, ...job, ...others]));
     }
   }
   return sites;
