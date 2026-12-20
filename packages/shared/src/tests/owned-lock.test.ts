@@ -68,16 +68,26 @@ const READ_MS = PROBE_TIMEOUT_MS;
 const TAKE_MS = 2 * PROBE_TIMEOUT_MS;
 /** A takeover on Windows: the ended holder's file, then the takeover lock read and removed, each retried up to RENAME_RETRY_MS. */
 const TAKEOVER_MS = 3 * RENAME_RETRY_MS;
+/** A release on Windows: the file read, then removed, each retried up to RENAME_RETRY_MS (owned-lock.ts, `held`). */
+const RELEASE_MS = 2 * RENAME_RETRY_MS;
 /** Starting, booting and killing a process on a loaded runner. */
 const PROCESS_MARGIN_MS = 15_000;
 /** Its questions, the last one in flight, the reading after the child ended. */
 const ON_THIS_SYSTEM_TIMEOUT_MS = CASE_READ_BUDGET_MS + READ_MS + READ_MS + PROCESS_MARGIN_MS;
 /**
  * The holder reading its own mark (its budget, its last reading in flight),
- * then the case's questions (the longest is a take), then the takeover.
+ * then the case's questions (the longest is a take), then the take that takes
+ * over (its own mark is already kept, the ended holder's is not read), then
+ * the release.
  */
 const REAL_HOLDER_TIMEOUT_MS =
-  HOLDER_READ_BUDGET_MS + READ_MS + CASE_READ_BUDGET_MS + TAKE_MS + TAKEOVER_MS + PROCESS_MARGIN_MS;
+  HOLDER_READ_BUDGET_MS +
+  READ_MS +
+  CASE_READ_BUDGET_MS +
+  TAKE_MS +
+  TAKEOVER_MS +
+  RELEASE_MS +
+  PROCESS_MARGIN_MS;
 function budgetOf(ms: number): () => number {
   const by = Date.now() + ms;
   return () => by - Date.now();

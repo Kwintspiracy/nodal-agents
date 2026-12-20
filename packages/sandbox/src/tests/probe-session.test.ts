@@ -217,6 +217,7 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
     let cleanupEnded = false;
     let loopTurned = false;
     let proxyClosedBeforeLoopTurned: boolean | undefined;
+    let refusesOnceClosed: Promise<boolean> | undefined;
     const brokerClosed: { cleanupEnded?: boolean; past600ms?: boolean } = {};
     let past600ms = false;
     let past900ms = false;
@@ -238,7 +239,11 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
               what: 'the sandbox proxy',
               close: () => {
                 proxyClosedBeforeLoopTurned = !loopTurned;
-                return relay.close();
+                const closed = relay.close();
+                // Asked once its close has returned; the step does not wait
+                // for it (its time would enter the release's bound).
+                refusesOnceClosed = closed.then(() => refuses(port));
+                return closed;
               },
             },
           ],
@@ -269,9 +274,9 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
       expect(past900ms).toBe(true);
       expect(past1200ms).toBe(false);
       // The proxy waits for no one: closed before the first turn of the loop
-      // after the call, and closed for good once the release has ended.
+      // after the call; and once its close has returned, its port refuses.
       expect(proxyClosedBeforeLoopTurned).toBe(true);
-      expect(await refuses(port)).toBe(true);
+      expect(await refusesOnceClosed).toBe(true);
       // The broker was closed as soon as the probe cleanup ended (its 0.5 s
       // bound), not at the latest.
       expect(brokerClosed).toEqual({ cleanupEnded: true, past600ms: false });

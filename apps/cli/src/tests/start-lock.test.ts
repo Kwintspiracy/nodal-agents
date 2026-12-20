@@ -236,15 +236,27 @@ const READ_MS = PROBE_TIMEOUT_MS;
 const START_MS = 2 * PROBE_TIMEOUT_MS;
 /** A takeover on Windows: the ended holder's file, then the takeover lock read and removed, each retried up to RENAME_RETRY_MS. */
 const TAKEOVER_MS = 3 * RENAME_RETRY_MS;
+/** A release on Windows: the file read, then removed, each retried up to RENAME_RETRY_MS (owned-lock.ts, `held`). */
+const RELEASE_MS = 2 * RENAME_RETRY_MS;
 /** Starting, booting and killing a process on a loaded runner. */
 const PROCESS_MARGIN_MS = 15_000;
 /** The holder's own reading (its budget, its last reading in flight). */
 const HOLDER_UP_MS = HOLDER_READ_BUDGET_MS + READ_MS;
-/** The holder up, the starts against it (the last in flight), then the start that takes over. */
+/**
+ * The holder up, the starts against it (the last in flight), then the start
+ * that takes over (its own mark, if no start read it; the ended holder's is not
+ * read), then the release.
+ */
 const HELD_THEN_TAKEN_TIMEOUT_MS =
-  HOLDER_UP_MS + CASE_READ_BUDGET_MS + START_MS + START_MS + TAKEOVER_MS + PROCESS_MARGIN_MS;
-/** The holder up, then its exit. */
-const EXIT_TIMEOUT_MS = HOLDER_UP_MS + PROCESS_MARGIN_MS;
+  HOLDER_UP_MS +
+  CASE_READ_BUDGET_MS +
+  START_MS +
+  READ_MS +
+  TAKEOVER_MS +
+  RELEASE_MS +
+  PROCESS_MARGIN_MS;
+/** The holder up, then its exit, whose hook releases the lock. */
+const EXIT_TIMEOUT_MS = HOLDER_UP_MS + RELEASE_MS + PROCESS_MARGIN_MS;
 
 describe('the start lock with the real OS probes @cap:installer-et-demarrer/moteur', () => {
   const cliDir = fileURLToPath(new URL('../..', import.meta.url));

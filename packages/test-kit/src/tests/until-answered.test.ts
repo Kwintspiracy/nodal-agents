@@ -2,29 +2,30 @@
 // answer at once; a budget spent says what was never answered, and starts no
 // question; one already started is returned when it answers (#1330).
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { untilAnswered } from '../until-answered';
 
 const isNull = (v: string | null): boolean => v === null;
 
-/**
- * Wide enough that the first check, a few statements after the deadline is
- * computed, always comes before it.
- */
-const BUDGET_MS = 500;
+const BUDGET_MS = 1_000;
 
-/** A question that answers `answer` only once `budgetMs` has passed since it started. */
-function pastTheBudget(budgetMs: number, answer: string | null): () => Promise<string | null> {
+/**
+ * A question that answers `answer` once the budget is spent. The clock is the
+ * test's: only `Date` is fake, standing still until the question moves it past
+ * the budget; nothing waits for real time, and `setImmediate` stays real.
+ */
+function pastTheBudget(answer: string | null): () => Promise<string | null> {
   return async () => {
-    // Started after the budget was computed: once this much has passed, so
-    // has the budget.
-    const startedAt = Date.now();
-    while (Date.now() < startedAt + budgetMs) await new Promise((r) => setTimeout(r, 5));
+    vi.setSystemTime(Date.now() + BUDGET_MS);
     return answer;
   };
 }
 
 describe('untilAnswered', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('asks again while the answer is "unanswered", and returns the first real answer', async () => {
     const answers = [null, null, 'win32:1'];
     let asked = 0;
@@ -67,8 +68,9 @@ describe('untilAnswered', () => {
   });
 
   it('a question started within the budget is returned when it answers, even past the budget', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     let asked = 0;
-    const late = pastTheBudget(BUDGET_MS, 'win32:late');
+    const late = pastTheBudget('win32:late');
     const got = await untilAnswered(
       'a mark',
       () => {
@@ -83,8 +85,9 @@ describe('untilAnswered', () => {
   });
 
   it('past the budget no new question starts: one in flight at most', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     let asked = 0;
-    const late = pastTheBudget(BUDGET_MS, null);
+    const late = pastTheBudget(null);
     const err = await untilAnswered(
       'a mark',
       () => {
