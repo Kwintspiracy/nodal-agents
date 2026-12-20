@@ -19,6 +19,8 @@ import {
 } from '../lib/config.ts';
 import {
   startEmbeddedPostgres,
+  checkedClusterBinaries,
+  type CheckedClusterBinaries,
   runMigrations,
   findMigrationGaps,
   repairMigrations,
@@ -41,6 +43,7 @@ import {
   EmbeddedPostgresUnavailableError,
 } from '../lib/embedded-postgres-binaries.ts';
 import { ensureVcRuntime, formatVersion, shippedVcRuntimeDir } from '../lib/vc-runtime.ts';
+import { refuseRoot } from '../lib/postgres-launch.ts';
 import { seedDefaultUserEntityAgent } from '../lib/seed.ts';
 import {
   buildEnvForRunner,
@@ -242,12 +245,20 @@ export async function withStartedDatabase<T>(
   opts: RunUpOptions,
   then: (database: StartedDatabase) => Promise<T>,
 ): Promise<T> {
-  // ── 0. Are the database binaries actually there? (issue #247) ─────────────
+  // ── 0. Not as root (#1277) ────────────────────────────────────────────────
   //
-  // Demandé AVANT tout le reste, config comprise : sans binaires il n'y a rien
-  // à démarrer, et l'erreur qui sortait jusqu'ici venait du postmaster, trois
-  // couches plus bas, sans jamais nommer la porte `allowScripts` des npm
-  // récents ni la commande qui la lève. Le détail du constat est dans
+  // The database cannot run as root, and every start runs it: refused before
+  // anything is written, the binaries' links, the lock and the home included
+  // (lib/postgres-launch.ts, refuseRoot).
+  refuseRoot();
+
+  // ── 0a. Are the database binaries actually there? (issue #247) ─────────────
+  //
+  // Demandé avant tout le reste (le refus de root mis à part), config
+  // comprise : sans binaires il n'y a rien à démarrer, et l'erreur qui
+  // sortait jusqu'ici venait du postmaster, trois couches plus bas, sans
+  // jamais nommer la porte `allowScripts` des npm récents ni la commande
+  // qui la lève. Le détail du constat est dans
   // lib/embedded-postgres-binaries.ts.
   let binaries = await probeEmbeddedPostgres();
   // npm 11.17+ no longer runs install scripts unapproved: the library links the
@@ -260,6 +271,15 @@ export async function withStartedDatabase<T>(
   if (!binaries.ok) {
     throw new EmbeddedPostgresUnavailableError(binaries.reason, binaries.message);
   }
+
+  // ── 0a2. The folder of the binaries (#1279) ──────────────────────────────
+  //
+  // Asked once, now, before anything is written (the VC++ runtime below, the
+  // lock, the home, the config): a folder Postgres's programs cannot be
+  // launched from, or whose name the system shell would rewrite, is refused,
+  // named, and leaves nothing behind (`checkedClusterBinaries`). The database's
+  // start gets these binaries and does not ask again.
+  const binariesChecked = await checkedClusterBinaries(PG_DATA_DIR);
 
   // ── 0b. Windows: the VC++ runtime the database binaries need (0.9.7) ──────
   //
@@ -313,13 +333,17 @@ export async function withStartedDatabase<T>(
     );
   }
   try {
-    return await then(await startDatabase(opts, startLock));
+    return await then(await startDatabase(opts, startLock, binariesChecked));
   } finally {
     startLock.release();
   }
 }
 
-async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<StartedDatabase> {
+async function startDatabase(
+  opts: RunUpOptions,
+  startLock: StartLock,
+  binariesChecked: CheckedClusterBinaries,
+): Promise<StartedDatabase> {
   // ── 1.1 Open this instance's home ─────────────────────────────────────────
   // Every boot, not only the first: an existing config writes nothing, and the
   // home must still be declared in the per-user registry before Postgres or
@@ -1011,6 +1035,7 @@ async function startDatabase(opts: RunUpOptions, startLock: StartLock): Promise<
     pgPassword,
     undefined,
     stopRequest.signal,
+    binariesChecked,
   );
   let pg: PostgresHandle;
   try {

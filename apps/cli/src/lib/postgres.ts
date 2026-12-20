@@ -24,6 +24,7 @@ import {
   clusterBinaries,
   initCluster,
   launchEnv,
+  refuseBinaryFolder,
   runPgCtlStop,
   runsAsRoot,
   startCluster,
@@ -761,6 +762,21 @@ export async function stopCluster(
     };
   }
 
+  // pg_ctl refuses to run as root, before any signal is sent: asked before
+  // whose postmaster it is, since root can stop none. Root often cannot read
+  // another account's process (/proc/<pid>/cwd without CAP_SYS_PTRACE in a
+  // container), and the reason given was then UNCONFIRMED (run 50441454713).
+  if (isRoot()) {
+    process.stderr.write('PG_CTL_SKIPPED_ROOT — pg_ctl refuses to run as root\n');
+    return {
+      state: 'refused',
+      pid,
+      code: 'ROOT',
+      detail:
+        'pg_ctl refuses to run as root; run `nodal-agents down` from the account that started it',
+    };
+  }
+
   let owned: { owned: ReadonlySet<number>; claim: ClaimVerdict };
   try {
     owned = await ownership(dataDir);
@@ -783,16 +799,6 @@ export async function stopCluster(
       pid,
       code: 'UNCONFIRMED',
       detail: `nothing could confirm it is this install's postmaster (${owned.claim.reason})`,
-    };
-  }
-  // pg_ctl refuses to run as root, before any signal is sent.
-  if (isRoot()) {
-    process.stderr.write('PG_CTL_SKIPPED_ROOT — pg_ctl refuses to run as root\n');
-    return {
-      state: 'refused',
-      pid,
-      code: 'ROOT',
-      detail: 'pg_ctl refuses to run as root; stop it from the account that started it',
     };
   }
   // pg_ctl signals WHATEVER pid the lockfile names when it runs. The
@@ -1371,23 +1377,50 @@ export async function prepareStartedCluster(deps: {
   return { passwordReplaced, vectorAvailable };
 }
 
+/** The binaries of the cluster, once their folder was asked for `dataDir`. */
+export interface CheckedClusterBinaries {
+  readonly bins: ClusterBinaries;
+  readonly dataDir: string;
+}
+
+/**
+ * The binaries a start of `dataDir` launches, their folder refused first when
+ * its programs cannot be launched from it or the shell would rewrite it
+ * (`refuseBinaryFolder`), at the moment the start is at: a creation when
+ * `dataDir` holds no cluster yet, a start otherwise. Writes nothing: `up` asks
+ * it before its start lock, its home and its config, so a refusal leaves
+ * nothing behind.
+ */
+export async function checkedClusterBinaries(dataDir: string): Promise<CheckedClusterBinaries> {
+  const bins = await clusterBinaries();
+  const moment = existsSync(join(dataDir, 'PG_VERSION')) ? 'start' : 'create';
+  await refuseBinaryFolder(bins.bin, launchEnv(dataDir), moment);
+  return { bins, dataDir };
+}
+
 /**
  * Start the embedded cluster of `dataDir`, creating it first when it does not
  * exist, and hand back its URL and its one stop.
  *
- * In this order:
- *   1. a missing cluster is created whole (`createCluster`);
- *   2. the logging settings are written (issue #111), a stale lockfile is
+ * Root is refused by its caller, `withStartedDatabase`, before anything is
+ * written (`refuseRoot`, #1277). Then, in this order, and nothing is created
+ * or launched before the refusal of the folder:
+ *   1. root: refused before this is called;
+ *   2. the folder of the binaries is refused when its programs cannot be
+ *      launched from it or the system shell would rewrite it (#1279;
+ *      `checkedClusterBinaries`): asked once, by `up` before it writes
+ *      anything (passed in as `checked`), or here, before the first program
+ *      this start launches, with the environment every launch gets;
+ *   3. a missing cluster is created whole (`createCluster`);
+ *   4. the logging settings are written (issue #111), a stale lockfile is
  *      removed, and the cluster is started by `pg_ctl start -w`
  *      (`startCluster`). A failed start shows what Postgres wrote for THIS
  *      start, captured before any statement is sent: what the server writes
  *      about a later statement is never part of it;
- *   3. the identity of the postmaster it began is read (`startedIdentity`):
+ *   5. the identity of the postmaster it began is read (`startedIdentity`):
  *      the handle's stop reaches that postmaster and no other;
- *   4. the role answers to `password` (`ensureRolePassword`), the database
+ *   6. the role answers to `password` (`ensureRolePassword`), the database
  *      exists, pgvector is tried.
- * Nothing is refused before the first launch: a start as root reaches initdb,
- * which refuses it (#1277).
  * Any failure after a launch stops the cluster (`stopCluster`) and adds the
  * state it was left in to the original text (`withDatabaseState`).
  *
@@ -1420,12 +1453,21 @@ export async function startEmbeddedPostgres(
   // without writing into the user's own `~/.nodalai/logs/`.
   logDirectory: string = postgresLogDirFor(dataDir),
   stopRequest: AbortSignal | null = null,
+  // The binaries already checked for this data directory, by a caller that
+  // asks before it writes anything (`up`): asked here otherwise. Either way the
+  // folder is asked once, before the first launch.
+  checked: CheckedClusterBinaries | null = null,
 ): Promise<PostgresHandle> {
   const stopAsked = (): boolean => stopRequest?.aborted === true;
   // What a stop of this start may take: what remains of the request's
   // deadline once one was made, the full budget otherwise.
   const stopBudget = (): number => Math.max(0, stopDeadline(stopRequest) - Date.now());
-  const bins = await clusterBinaries();
+  if (checked !== null && checked.dataDir !== dataDir) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_BINARIES_CHECKED_ELSEWHERE: the binaries were checked for ${checked.dataDir}, not ${dataDir}`,
+    );
+  }
+  const { bins } = checked ?? (await checkedClusterBinaries(dataDir));
   const env = launchEnv(dataDir);
   // A cluster already exists when the data directory has its PG_VERSION: this
   // version creates the data directory whole, by rename (createCluster).
