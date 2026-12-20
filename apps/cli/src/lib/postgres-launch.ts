@@ -1,5 +1,6 @@
 // postgres-launch.ts — the ONE way Nodal launches Postgres's own programs:
-// `initdb`, `pg_ctl start` and `pg_ctl stop` (#1263).
+// `initdb`, `pg_ctl start`, `pg_ctl stop`, and, on Windows, the question put
+// to the system shell before either of the first two (#1263).
 //
 // The embedded-postgres package used to start the cluster itself: it spawned
 // `postgres -D …` as a CHILD of the launcher, with no `windowsHide`, and its
@@ -47,7 +48,36 @@
 // `pgwin32_popen`, port.h l.361-368, which wraps the command in one more pair
 // of quotes, system.c l.86-108, and hands it to the CRT's `_popen`, which runs
 // `<COMSPEC> /c <command>`, COMSPEC read from the environment, `cmd.exe` when
-// unset: UCRT popen.cpp l.156-166, 268-298).
+// unset: UCRT popen.cpp l.156-166, 268-298). Hence the question below.
+//
+// ## The folder of the binaries, refused before any launch
+//
+// The rule, one on every system: before launching a Postgres program that
+// hands the folder of its binaries to the system shell, Nodal ASKS that shell
+// how it reads the folder, the way Postgres hands it over, with the launch's
+// environment, and refuses a name it gives back otherwise, naming it
+// (`refuseFolderTheShellRewrites`). No pattern decides what the shell
+// rewrites: that depends on the shell, its settings and the environment, and
+// only the shell knows. One thing is checked before asking, for the whole
+// line Nodal composes: a name, or a path of the program it would run, that the
+// shell would not leave as it is is refused without being handed to it
+// (`shellWouldRunFrom`). Every form it looks for but one is a form the shell
+// always rewrites, so the question would refuse it anyway; the one, `$[`, is
+// left as it is by dash and ash, and is refused there too (at a creation only:
+// an existing database is never refused by its folder's name).
+//   · Windows: `<COMSPEC> /c` with the line `pgwin32_popen` builds, at the
+//     creation AND at every start (pg_ctl, and the postmaster itself). What
+//     `cmd` rewrites depends on the environment and on the machine's settings
+//     (a defined `%NAME%`, `%CD%`, `!NAME!` when delayed expansion is on in
+//     the registry). Measured over 84 folders x settings (run 50409792417):
+//     rewritten and failing 28/28, unchanged and working 50, unchanged and
+//     failing 6 (all outside the ANSI code page, #1231), rewritten and
+//     working 0.
+//   · POSIX: `/bin/sh -c`, which `popen` runs, with the path inside double
+//     quotes as initdb writes it (`popen("\"<path>\" -V")`, exec.c l.330, 360;
+//     `"<path>" --boot …`, initdb.c l.1612, 3113), given to the shell's own
+//     `printf`. At the creation only: at a start, a3 hands nothing of the
+//     folder to a shell.
 
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import {
@@ -62,6 +92,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { programFolderProblem } from '@nodal-agents/shared/program-folder';
 import { importEmbeddedPostgresBinaries } from './embedded-postgres-module.ts';
 
 /** The most of one program's output, or of one log file, that is ever read. */
@@ -73,6 +104,14 @@ export const READ_BOUND_BYTES = 16 * 1024;
  * and the collector's file, run 50399271054) is about 1.2 KB.
  */
 export const START_FAILURE_TEXT_MAX_BYTES = 4096;
+
+/**
+ * How long the system shell has to answer the question about the folder.
+ * Not measured as a limit: it answered in 57 to 78 ms on every case of run
+ * 50409792417. A shell that does not answer in 15 s is said, and stops the
+ * start.
+ */
+export const SHELL_QUESTION_TIMEOUT_MS = 15_000;
 
 /**
  * pg_ctl's own wait for the server to be ready (`-t`). The budget the old
@@ -290,13 +329,259 @@ export async function launch(spec: LaunchSpec, spawner: Spawner = spawn): Promis
   });
 }
 
-// ── Root ─────────────────────────────────────────────────────────────────────
+// ── The folder of the binaries ───────────────────────────────────────────────
 
-/** True when this process runs as root (POSIX). Postgres refuses to. */
-export function runsAsRoot(): boolean {
-  return (
-    process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0
+/**
+ * True when the process runs as root (POSIX uid 0). Postgres refuses to. A
+ * pure reading of the system and the uid, this process's by default. There
+ * is no database dimension: `up` always runs the embedded database
+ * (`buildPgUrl`, 127.0.0.1; `DATABASE_URL` is never read by the CLI,
+ * only handed to its children), so root and `up` never go together.
+ */
+export function runsAsRoot(
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = typeof process.getuid === 'function' ? process.getuid() : undefined,
+): boolean {
+  return platform !== 'win32' && uid === 0;
+}
+
+/**
+ * Refuse root before anything is written (#1277). Postgres's programs refuse
+ * root themselves; the package used to create a system account for the server
+ * instead (`createPostgresUser`), which Nodal no longer does.
+ *
+ * Called once, first thing in `runUp` (commands/up.ts), the one start of
+ * the database: before the probe of the binaries (which may link their
+ * libraries), the start lock and the instance's home. Called inside
+ * `startEmbeddedPostgres` it came after `up` had created the home, a
+ * config and an empty `pg-data` owned by root (run 50441454713).
+ */
+export function refuseRoot(isRoot: () => boolean = runsAsRoot): void {
+  if (!isRoot()) return;
+  throw new Error(
+    'EMBEDDED_POSTGRES_ROOT_REFUSED: nodal-agents was started as root, and its database cannot ' +
+      'run as root: Postgres refuses to. Nothing was created. Run nodal-agents from an ordinary ' +
+      'account.',
   );
+}
+
+/** The value of COMSPEC in an environment, whatever its case, or `cmd.exe`. */
+function comspecOf(env: NodeJS.ProcessEnv): string {
+  return Object.entries(env).find(([k]) => k.toUpperCase() === 'COMSPEC')?.[1] ?? 'cmd.exe';
+}
+
+/** The server's path in the folder of the binaries, as Postgres spells it on `platform`. */
+export function canonicalBinPath(
+  bin: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === 'win32'
+    ? `${bin.replace(/\\/g, '/').replace(/\/+$/, '')}/postgres.exe`
+    : `${bin.replace(/\/+$/, '')}/postgres`;
+}
+
+/**
+ * The line put to the Windows shell: the one `pgwin32_popen` builds around the
+ * postmaster's `"<path>" -V` (an outer pair of quotes around the command), the
+ * program being this very node, which prints the argument it receives.
+ */
+export function shellQuestionLine(nodePath: string, bin: string): string {
+  return `""${nodePath}" -p process.argv[1] "${canonicalBinPath(bin, 'win32')}""`;
+}
+
+/**
+ * The line put to a POSIX shell: the server's path inside double quotes, as
+ * initdb writes it, given to the shell's own `printf`, which prints it as the
+ * shell read it.
+ */
+export function posixShellQuestionLine(bin: string): string {
+  return `printf '%s\\n' "${canonicalBinPath(bin, 'linux')}"`;
+}
+
+/**
+ * Whether `text`, handed to the shell of `platform` inside the line the
+ * question (and Postgres) composes, holds a form that shell would not leave as
+ * it is. Such a text is never handed to the shell; for every other one, the
+ * shell is asked. One rule for every system and for the whole line: the
+ * folder of the binaries, and the path of the program the line runs.
+ *   · POSIX, inside double quotes, line continuations removed first as the
+ *     shell does: a backquote, `$(` (`$((…))` included),
+ *     `${`, `$[` and `"`. Every POSIX shell rewrites all of them but `$[`, so
+ *     the question would refuse them anyway. `$[` is bash's: dash and ash leave
+ *     it as it is, and a folder whose path holds it is refused at a creation
+ *     on every POSIX system, even where the shell would leave it.
+ *   · Windows, `cmd /c`: a `%NAME%` whose NAME is defined in `env`, any case,
+ *     looked for between every two consecutive `%` (cmd resumes at the second
+ *     `%` when the first name is not defined). cmd always rewrites it.
+ * The exception to "the question would refuse it anyway": a variable whose
+ * value repeats its own reference (`X='%X%'`, `X='${X}'`).
+ */
+export function shellWouldRunFrom(
+  text: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (platform !== 'win32') {
+    // The forms are looked for in the text as the shell first reads it, line
+    // continuations (a backslash before a newline) removed. Removing one that
+    // follows an escaped backslash too can only refuse one name more, never
+    // let one through.
+    const read = text.replace(/\\\n/g, '');
+    return /`|\$\(|\$\{|\$\[|"/.test(read);
+  }
+  const defined = new Set(
+    Object.entries(env)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k.toUpperCase()),
+  );
+  const parts = text.split('%');
+  // parts[i] lies between the i-th and the (i+1)-th `%`: every pair of
+  // consecutive `%` is looked at, whichever way cmd pairs them.
+  return parts.slice(1, -1).some((name) => defined.has(name.toUpperCase()));
+}
+
+export interface ShellQuestionDeps {
+  spawner?: Spawner;
+  nodePath?: string;
+}
+
+/** The program, its arguments and the expected answer of the question on `platform`. */
+function shellQuestion(
+  platform: NodeJS.Platform,
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  nodePath: string,
+): {
+  shell: string;
+  args: string[];
+  verbatim: boolean;
+  asked: string;
+  /**
+   * The program the line runs, when it is not the shell's own: a failure to
+   * reach it says nothing about the folder. Null when the folder is the only
+   * part of the line that varies: then a line the shell cannot run is a name
+   * it cannot read as written.
+   */
+  program: string | null;
+} {
+  if (platform === 'win32') {
+    return {
+      shell: comspecOf(env),
+      args: ['/c', shellQuestionLine(nodePath, bin)],
+      verbatim: true,
+      asked: canonicalBinPath(bin, 'win32'),
+      program: nodePath,
+    };
+  }
+  return {
+    shell: '/bin/sh',
+    args: ['-c', posixShellQuestionLine(bin)],
+    verbatim: false,
+    asked: canonicalBinPath(bin, platform),
+    program: null,
+  };
+}
+
+/** The folder of the binaries is one the system shell would rewrite. */
+function folderRewritten(bin: string): Error {
+  return new Error(
+    `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+      "would rewrite that folder's name; Postgres hands it to that shell " +
+      (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
+      'Install nodal-agents in a folder whose name the shell leaves as it is.',
+  );
+}
+
+/**
+ * Refuse a folder of the binaries the system shell would rewrite. One rule on
+ * every system: a name the shell would not leave as it is (`shellWouldRunFrom`)
+ * is refused without being handed to it; the shell is asked about every other
+ * name (`askTheShell`).
+ */
+export async function refuseFolderTheShellRewrites(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
+  if (shellWouldRunFrom(bin, process.platform, env)) throw folderRewritten(bin);
+  await askTheShell(bin, env, deps);
+}
+
+/**
+ * Ask the system shell how it reads the folder of the binaries, the way
+ * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
+ * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
+ * Throws when the shell gives the path back otherwise, and when it cannot be
+ * asked (no fallback). The folder's name is not checked first: that is
+ * `refuseFolderTheShellRewrites`, the one caller outside the tests. The rest of
+ * the line, the path of the program the Windows line runs, is: one the shell
+ * would rewrite is not handed to it, and the shell is said not to be asked.
+ */
+export async function askTheShell(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
+  const q = shellQuestion(process.platform, bin, env, deps.nodePath ?? process.execPath);
+  const cannotAsk = (why: string): Error =>
+    new Error(
+      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${q.shell}) how it reads ` +
+        `the folder ${bin}: ${why}`,
+    );
+  if (q.program !== null && shellWouldRunFrom(q.program, process.platform, env)) {
+    throw cannotAsk(`the path of the program it would run, ${q.program}, is one it would rewrite`);
+  }
+  const r = await launch(
+    {
+      file: q.shell,
+      args: q.args,
+      cwd: bin,
+      env,
+      output: { kind: 'pipes' },
+      boundMs: SHELL_QUESTION_TIMEOUT_MS,
+      verbatimArguments: q.verbatim,
+    },
+    deps.spawner,
+  );
+  if (r.startError !== null) throw cannotAsk(`it could not be started (${r.startError.message})`);
+  if (r.boundReached) {
+    throw cannotAsk(`no answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s`);
+  }
+  if (r.exitCode !== 0 && q.program !== null) {
+    throw cannotAsk(
+      `the program it was given to run, ${q.program}, could not be reached through it ` +
+        `(exit ${String(r.exitCode)}): ${r.text.trim()}`,
+    );
+  }
+  const returned = r.stdout.replace(/\r?\n$/, '');
+  if (r.exitCode !== 0 || returned !== q.asked) throw folderRewritten(bin);
+}
+
+/**
+ * The refusal of the folder of the binaries, at the creation and at a start.
+ * First, on every system, a folder programs cannot be launched from
+ * (`programFolderProblem`, @nodal-agents/shared/program-folder: on Windows a
+ * `;` in the path). Then the shell is asked, whenever the launch hands it the
+ * folder: on Windows at both moments, elsewhere at the creation (see the
+ * header).
+ */
+export async function refuseBinaryFolder(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  moment: 'create' | 'start',
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
+  const problem = programFolderProblem(bin);
+  if (problem !== null) {
+    throw new Error(
+      `EMBEDDED_POSTGRES_FOLDER_UNLOADABLE: Postgres is installed in ${bin}, and ${problem.reason}. ` +
+        (moment === 'create' ? 'Nothing was created. ' : 'The database was not started. ') +
+        `Install nodal-agents in ${problem.instead}.`,
+    );
+  }
+  if (process.platform === 'win32' || moment === 'create') {
+    await refuseFolderTheShellRewrites(bin, env, deps);
+  }
 }
 
 // ── initdb ───────────────────────────────────────────────────────────────────
