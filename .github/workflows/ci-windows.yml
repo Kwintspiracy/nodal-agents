@@ -8,12 +8,13 @@ name: CI Windows
 # alias (the runner's TEMP, an 8.3 short name, on Windows; a symbolic link on
 # Linux); then the mutations, each file played BEFORE the mutation (it must be
 # green: a file already red proves nothing) and after it: the two that put the
-# old key back must go red,
+# old key back must go red, and so must the path given probed without the rule
+# of what is never probed,
 # and the backslash read as a separator on every system must go red on Linux
 # and leave the real-disk files green on Windows, where it changes nothing.
 #
 # Green by construction: every step is continue-on-error and bounded, the sum
-# of the step bounds (155 min) is below the job bound (165 min), and the
+# of the step bounds (165 min) is below the job bound (175 min), and the
 # summary says which step did not do what it should. Nothing is cached.
 
 on:
@@ -29,7 +30,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 165
+    timeout-minutes: 175
     name: folder-key (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v5
@@ -110,6 +111,12 @@ jobs:
         timeout-minutes: 25
         run: node .github/folder-key-measure/measure.mjs mutation backslash
 
+      - name: Mutation, the path given probed without the rule of what is never probed (must go red)
+        id: mutation_first_probe
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node .github/folder-key-measure/measure.mjs mutation first-probe
+
       - name: Nothing left mutated
         id: clean
         continue-on-error: true
@@ -131,5 +138,6 @@ jobs:
              "mutation_policy": "${{ steps.mutation_policy.outcome }}",
              "mutation_shared": "${{ steps.mutation_shared.outcome }}",
              "mutation_backslash": "${{ steps.mutation_backslash.outcome }}",
+             "mutation_first_probe": "${{ steps.mutation_first_probe.outcome }}",
              "clean": "${{ steps.clean.outcome }}"}
         run: node .github/folder-key-measure/measure.mjs summary

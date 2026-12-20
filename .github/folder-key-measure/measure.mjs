@@ -10,7 +10,9 @@
 //                                    sandbox's existence-dependent real();
 //                                    shared: the shared rule without its
 //                                    climb; backslash: the backslash read as a
-//                                    separator on every system), runs the
+//                                    separator on every system; first-probe:
+//                                    the path given probed without the rule of
+//                                    what is never probed), runs the
 //                                    files that prove the fix BEFORE it (each
 //                                    must be green: a file already red proves
 //                                    nothing) and after it, restores the file;
@@ -126,10 +128,28 @@ const MUTATIONS = {
       ],
     ],
   },
+  'first-probe': {
+    file: 'packages/shared/src/real-path.ts',
+    apply(file) {
+      edit(file, '  if (!probed(path, windows)) return native(path);\n', '');
+    },
+    runs: [
+      // The probes read each system's paths on any machine (the disk is a spy).
+      [
+        'shared real-path-probes (both systems, any machine)',
+        () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),
+        'red',
+      ],
+    ],
+  },
   backslash: {
     file: 'packages/shared/src/real-path.ts',
     apply(file) {
-      edit(file, "(windows ? p.replace(/\\\\/g, '/') : p)", "p.replace(/\\\\/g, '/')");
+      edit(
+        file,
+        "const slashed = windows ? p.replace(/\\\\/g, '/') : p;",
+        "const slashed = p.replace(/\\\\/g, '/');",
+      );
     },
     runs: [
       // The probes read POSIX paths on any machine (the disk is a spy): red everywhere.
