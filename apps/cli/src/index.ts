@@ -7,6 +7,7 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import { assertNodalHomeSettings } from '@nodal-agents/shared/nodal-home';
 import { getInstalledVersion } from './lib/version.ts';
+import { runCommand } from './lib/run-command.ts';
 
 // NODALAI_HOME (ou une variable plus étroite, NODALAI_CONFIG_PATH…) vide ou
 // relative : refusée ICI, avant toute commande, avec le message seul. Chaque
@@ -42,19 +43,16 @@ program
     '--skip-renderer-install',
     'Do not download the page renderer at this start (render_pdf then says it is not installed)',
   )
-  .action(async (opts: { dev?: boolean; detach?: boolean; skipRendererInstall?: boolean }) => {
-    const { runUp } = await import('./commands/up.ts');
-    try {
+  .action((opts: { dev?: boolean; detach?: boolean; skipRendererInstall?: boolean }) =>
+    runCommand('up', async () => {
+      const { runUp } = await import('./commands/up.ts');
       await runUp({
         dev: opts.dev,
         detach: opts.detach,
         skipRendererInstall: opts.skipRendererInstall,
       });
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agentsinit ──────────────────────────────────────────────────────────────
 
@@ -66,15 +64,12 @@ program
     '--non-interactive',
     'Write a default config without prompting (used by container entrypoints)',
   )
-  .action(async (opts: { force?: boolean; nonInteractive?: boolean }) => {
-    const { runInit } = await import('./commands/init.ts');
-    try {
+  .action((opts: { force?: boolean; nonInteractive?: boolean }) =>
+    runCommand('init', async () => {
+      const { runInit } = await import('./commands/init.ts');
       await runInit({ force: opts.force, nonInteractive: opts.nonInteractive });
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agentsup ────────────────────────────────────────────────────────────────
 
@@ -95,25 +90,21 @@ program
     'Do not download the page renderer at this start (render_pdf then says it is not installed)',
   )
   .action(
-    async (opts: {
+    (opts: {
       dev?: boolean;
       detach?: boolean;
       repairMigrations?: boolean;
       skipRendererInstall?: boolean;
-    }) => {
-      const { runUp } = await import('./commands/up.ts');
-      try {
+    }) =>
+      runCommand('up', async () => {
+        const { runUp } = await import('./commands/up.ts');
         await runUp({
           dev: opts.dev,
           detach: opts.detach,
           repairMigrations: opts.repairMigrations,
           skipRendererInstall: opts.skipRendererInstall,
         });
-      } catch (err) {
-        console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-        process.exit(1);
-      }
-    },
+      }),
   );
 
 // ── nodal-agents renderer ─────────────────────────────────────────────────────
@@ -129,46 +120,37 @@ const renderer = program
 renderer
   .command('install')
   .description('Download and install the pinned page renderer now, showing progress')
-  .action(async () => {
-    const { runRendererInstall } = await import('./lib/page-renderer.ts');
-    try {
-      process.exitCode = await runRendererInstall();
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+  .action(() =>
+    runCommand('renderer install', async () => {
+      const { runRendererInstall } = await import('./lib/page-renderer.ts');
+      return runRendererInstall();
+    }),
+  );
 
 renderer
   .command('status')
   .description('Say whether the page renderer is installed, and why not')
-  .action(async () => {
-    const { runRendererStatus } = await import('./lib/page-renderer.ts');
-    try {
-      process.exitCode = await runRendererStatus();
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+  .action(() =>
+    runCommand('renderer status', async () => {
+      const { runRendererStatus } = await import('./lib/page-renderer.ts');
+      return runRendererStatus();
+    }),
+  );
 
 // ── nodal-agentsdown ─────────────────────────────────────────────────────────────
 
 program
   .command('down')
   .description('Stop all running Nodal-Agents processes')
-  .action(async () => {
-    const { runDown } = await import('./commands/down.ts');
-    try {
+  .action(() =>
+    runCommand('down', async () => {
+      const { runDown } = await import('./commands/down.ts');
       const { unstopped } = await runDown();
       // Something is still running: the summary said what, the exit code says it
       // to scripts. A `down` that returned 0 here was the lie of #767.
       if (unstopped.length > 0) process.exit(1);
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agents service ──────────────────────────────────────────────────────
 //
@@ -180,22 +162,15 @@ program
   .command('service <action>')
   .description('Start Nodal when this machine starts: install | uninstall | status')
   .option('--json', 'Print the state as JSON (used by the dashboard)')
-  .action(async (action: string, opts: { json?: boolean }) => {
-    if (action !== 'install' && action !== 'uninstall' && action !== 'status') {
-      console.error(
-        chalk.red('Error:'),
-        `unknown action "${action}" (install | uninstall | status)`,
-      );
-      process.exit(1);
-    }
-    const { runService } = await import('./commands/service.ts');
-    try {
+  .action((action: string, opts: { json?: boolean }) =>
+    runCommand(`service ${action}`, async () => {
+      if (action !== 'install' && action !== 'uninstall' && action !== 'status') {
+        throw new Error(`unknown action "${action}" (install | uninstall | status)`);
+      }
+      const { runService } = await import('./commands/service.ts');
       await runService(action, opts);
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agents open ─────────────────────────────────────────────────────────
 //
@@ -207,30 +182,24 @@ program
   .command('open')
   .description('Open the dashboard in a browser (prints the one-time link too)')
   .option('--print', 'Only print the link, do not open a browser')
-  .action(async (opts: { print?: boolean }) => {
-    const { runOpen } = await import('./commands/open.ts');
-    try {
-      process.exitCode = await runOpen({ print: opts.print });
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+  .action((opts: { print?: boolean }) =>
+    runCommand('open', async () => {
+      const { runOpen } = await import('./commands/open.ts');
+      return runOpen({ print: opts.print });
+    }),
+  );
 
 // ── nodal-agentslogs ──────────────────────────────────────────────────────────────
 
 program
   .command('logs [service]')
   .description('Tail logs for a service (web | runner | postgres). Omit for all.')
-  .action(async (service: string | undefined) => {
-    const { runLogs } = await import('./commands/logs.ts');
-    try {
+  .action((service: string | undefined) =>
+    runCommand(service === undefined ? 'logs' : `logs ${service}`, async () => {
+      const { runLogs } = await import('./commands/logs.ts');
       await runLogs(service);
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agents checkpoints ──────────────────────────────────────────────────
 //
@@ -247,30 +216,24 @@ checkpoints
   .command('list', { isDefault: true })
   .description('List checkpoints for a workspace (defaults to the current directory)')
   .argument('[workspace]', 'Workspace path')
-  .action(async (workspace?: string) => {
-    const { runCheckpointsList } = await import('./commands/checkpoints.ts');
-    try {
+  .action((workspace?: string) =>
+    runCommand('checkpoints list', async () => {
+      const { runCheckpointsList } = await import('./commands/checkpoints.ts');
       await runCheckpointsList(workspace);
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 checkpoints
   .command('restore')
   .description('Restore a workspace to a checkpoint (the replaced state is saved first)')
   .argument('<sha>', 'Checkpoint sha, or its first characters')
   .argument('[workspace]', 'Workspace path')
-  .action(async (sha: string, workspace?: string) => {
-    const { runCheckpointsRestore } = await import('./commands/checkpoints.ts');
-    try {
+  .action((sha: string, workspace?: string) =>
+    runCommand('checkpoints restore', async () => {
+      const { runCheckpointsRestore } = await import('./commands/checkpoints.ts');
       await runCheckpointsRestore(sha, workspace);
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agents mcp ──────────────────────────────────────────────────────────
 //
@@ -286,16 +249,14 @@ mcp
   .description(
     'Start the stdio MCP server (your MCP client launches it: copy its exact command from Settings → Safety → MCP server)',
   )
-  .action(async () => {
-    const { runMcpServe } = await import('./commands/mcp.ts');
-    try {
+  // Tout ce que `runCommand` dit part sur stderr, jamais sur stdout (le
+  // transport MCP).
+  .action(() =>
+    runCommand('mcp serve', async () => {
+      const { runMcpServe } = await import('./commands/mcp.ts');
       await runMcpServe();
-    } catch (err) {
-      // stderr uniquement — jamais stdout (transport MCP).
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agentsreset ─────────────────────────────────────────────────────────────
 
@@ -303,15 +264,12 @@ program
   .command('reset')
   .description('Delete all Nodal-Agents data and config')
   .option('--yes', 'Skip confirmation prompt')
-  .action(async (opts: { yes?: boolean }) => {
-    const { runReset } = await import('./commands/reset.ts');
-    try {
+  .action((opts: { yes?: boolean }) =>
+    runCommand('reset', async () => {
+      const { runReset } = await import('./commands/reset.ts');
       await runReset({ yes: opts.yes });
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ── nodal-agentsupdate ────────────────────────────────────────────────────────
 
@@ -319,15 +277,12 @@ program
   .command('update')
   .description('Update nodal-agents to the latest version and restart the stack')
   .option('--no-restart', 'Install the update but do not restart services automatically')
-  .action(async (opts: { restart: boolean }) => {
-    const { runUpdate } = await import('./commands/update.ts');
-    try {
+  .action((opts: { restart: boolean }) =>
+    runCommand('update', async () => {
+      const { runUpdate } = await import('./commands/update.ts');
       await runUpdate({ noRestart: opts.restart === false });
-    } catch (err) {
-      console.error(chalk.red('Error:'), err instanceof Error ? err.message : String(err));
-      process.exit(1);
-    }
-  });
+    }),
+  );
 
 // ─────────────────────────────────────────────────────────────────────────────
 

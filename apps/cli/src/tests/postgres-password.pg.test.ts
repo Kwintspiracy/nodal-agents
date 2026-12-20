@@ -21,8 +21,8 @@
 //     was decided by which side was faster;
 //   - `runUp`: the REAL `nodal-agents up` (`src/index.ts up`, through tsx),
 //     for the cases where `up` ends by itself before the services: a lock
-//     held by another, a password that cannot be set, a `down` during its
-//     database step.
+//     held by another, a password that cannot be set, a `down` during a
+//     step of its database stage (that step held by the test, #1281).
 //
 // The states a start can find, given the write order of `up` (password written
 // to config.json first, then the cluster created or its role moved):
@@ -42,6 +42,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -1082,48 +1083,131 @@ describe.skipIf(!setup.ok)(
 
     // `down` does not take the start lock: it is how a start that hangs is
     // stopped. It stops the services of the install, Postgres included, never
-    // the `up` that holds the lock; that `up` fails at its next step on the
-    // database and leaves through its own error path, which releases the lock.
-    // What this proves, and only this: a `down` that crosses the start while
-    // Postgres is up and before the migrations. A `down` that lands after the
-    // start's last health check is not proven here: that `up` then says it is
-    // ready with everything stopped (as before this PR).
-    it('`down` while the start is at its database step (Postgres up, migrations not run): the start stops by itself, and releases its lock', async () => {
-      const install = await newInstall('down-during-up');
-      writeInstallConfig(install);
-      let down: { code: number | null; output: string; lockedBy: number | null } | null = null;
-      const run = await runUp(install, {
-        until: async () => {
-          if (livePostmasterPid(install.dataDir) === null) return false;
-          const lockedBy = lockHolderPid(install);
-          if (lockedBy === null) return false;
-          const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'down'], {
-            cwd: cliDir,
-            env: installEnv(install),
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-          });
-          let output = '';
-          child.stdout.on('data', (b: Buffer) => (output += b.toString()));
-          child.stderr.on('data', (b: Buffer) => (output += b.toString()));
-          const code = await new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
-          down = { code, output, lockedBy };
-          return true;
-        },
-      });
+    // the `up` that holds the lock; that `up` fails at the step it is in and
+    // leaves through its own error path, which releases the lock (#1281).
+    //
+    // Where `down` lands is not left to which side is faster (#1311): the
+    // step is HELD. Before `up` runs, a transaction of the test takes the lock
+    // of a table that step needs and is PREPARED (two-phase commit): a
+    // prepared transaction survives the restart, so the lock is held from the
+    // moment `up`'s postmaster accepts connections, and `up` waits inside
+    // that step whatever its speed. The test sees the wait in `pg_locks` (a
+    // lock not granted, on that table), then runs `down`. Nothing in the
+    // product knows about it: the cluster is the install's, the setting
+    // (`max_prepared_transactions`) is written by the test in its own
+    // cluster's postgresql.conf.
+    //
+    // One step of the database stage is not held here: the journal check
+    // (`findMigrationGaps`). It reads the table the migrations read just
+    // before it, under the same lock mode, so no lock holds it without holding
+    // the migrations first. It closes its connection through the same bounded
+    // close as the migrations (packages/db/src/connection-end.ts), which the
+    // migrations case runs.
+    //
+    // Each case ends the same way: `down` succeeded while this start held the
+    // lock; `up` exited 1 by itself (the teardown kills only a minute after the
+    // cluster is stopped, and then reads null), saying the step's own failure
+    // and its error, never that it could not finish; the lock released; no
+    // postmaster left.
+    const HELD_STEPS = [
+      {
+        step: 'migrations',
+        table: 'drizzle.__drizzle_migrations',
+        failed: 'Migration failed',
+        named: '__drizzle_migrations',
+      },
+      // The master key is read in the database only while secrets.key is
+      // missing, as in this install's folder: no runner ever ran there.
+      {
+        step: 'master key check',
+        table: 'public.credentials',
+        failed: null,
+        named: 'credentials',
+      },
+      { step: 'seed', table: 'public.users', failed: 'Seed failed', named: 'users' },
+    ] as const;
 
-      const d = down as { code: number | null; output: string; lockedBy: number | null } | null;
-      expect(d, run.output).not.toBeNull();
-      // `down` ran while THIS start held the lock, and stopped what it found.
-      expect(d!.lockedBy).toBe(run.pid);
-      expect(d!.code, d!.output).toBe(0);
-      // The start was not killed (the teardown kills only after a minute and
-      // then reads null): it ended by itself, with an error.
-      expect(run.exitCode, run.output).toBe(1);
-      // And it released its lock on the way out: nothing to take over.
-      expect(lockHolderPid(install)).toBeNull();
-      expect(livePostmasterPid(install.dataDir)).toBeNull();
-    }, 300_000);
+    // The longest a step waits for a lock: `lock_timeout` of the sessions
+    // `createClient` opens (packages/db/src/client.ts), 30 s. A `down` that
+    // ended later than that after the wait was seen may have come after the
+    // step had failed by itself: the case says so instead of passing.
+    const STEP_LOCK_WAIT_MS = 30_000;
+
+    for (const held of HELD_STEPS) {
+      it(`\`down\` while the start waits in its ${held.step}: \`up\` exits 1 with that step's error, and releases its lock`, async () => {
+        const install = await newInstall(`down-during-${held.step.replace(/ /g, '-')}`);
+        writeInstallConfig(install);
+        // The cluster, created and migrated by the database stage, then stopped.
+        expectStarted(await runStage(install));
+        const password = configPassword(install)!;
+        await holdAcrossRestarts(install, password, held.table);
+
+        let waitSeenAt = 0;
+        let down: {
+          code: number | null;
+          output: string;
+          lockedBy: number | null;
+          at: number;
+        } | null = null;
+        const run = await runUp(install, {
+          until: async () => {
+            if ((await waitingOn(install.ports.postgres, password, held.table)) === 0) return false;
+            waitSeenAt = Date.now();
+            const lockedBy = lockHolderPid(install);
+            const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', 'down'], {
+              cwd: cliDir,
+              env: installEnv(install),
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsHide: true,
+            });
+            let output = '';
+            child.stdout.on('data', (b: Buffer) => (output += b.toString()));
+            child.stderr.on('data', (b: Buffer) => (output += b.toString()));
+            const code = await new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
+            down = { code, output, lockedBy, at: Date.now() };
+            return true;
+          },
+        });
+
+        const d = down as {
+          code: number | null;
+          output: string;
+          lockedBy: number | null;
+          at: number;
+        } | null;
+        expect(d, `the wait on ${held.table} was never seen:\n${run.output}`).not.toBeNull();
+        expect(
+          d!.at - waitSeenAt,
+          'down ended after the step could have failed by itself',
+        ).toBeLessThan(STEP_LOCK_WAIT_MS);
+        // `down` ran while THIS start held the lock, and stopped what it found.
+        expect(d!.lockedBy).toBe(run.pid);
+        expect(d!.code, d!.output).toBe(0);
+
+        const said = run.output.replace(/\x1b\[[0-9;]*m/g, '');
+        const errorLines = said.split(/\r?\n/).filter((l) => l.startsWith('Error:'));
+        expect(
+          {
+            exitCode: run.exitCode,
+            stepFailed: held.failed === null || said.includes(held.failed),
+            // One error line, the step's own, naming the table it was reading.
+            errorLines: errorLines.length,
+            namesTheTable: errorLines.some((l) => l.includes(held.named)),
+            unfinished: said.includes('did not finish'),
+          },
+          run.output,
+        ).toEqual({
+          exitCode: 1,
+          stepFailed: true,
+          errorLines: 1,
+          namesTheTable: true,
+          unfinished: false,
+        });
+        // And it released its lock on the way out: nothing to take over.
+        expect(lockHolderPid(install)).toBeNull();
+        expect(livePostmasterPid(install.dataDir)).toBeNull();
+      }, 400_000);
+    }
 
     it('`init --force` on an install that has its database keeps the password: the next start opens it', async () => {
       const install = await newInstall('init-force');
@@ -1257,4 +1341,70 @@ async function withClusterAgain(
     unregisterTestCluster(entry);
   }
   expect(livePostmasterPid(install.dataDir)).toBeNull();
+}
+
+/**
+ * A session on the install's own database (`nodalai`), as its role, for the
+ * statements `run` sends on it, one after the other on one connection.
+ */
+async function onInstallDatabase<T>(
+  port: number,
+  password: string,
+  run: (exec: (statement: string) => Promise<Record<string, unknown>[]>) => Promise<T>,
+): Promise<T> {
+  const url = `postgresql://nodalai:${encodeURIComponent(password)}@localhost:${port}/nodalai`;
+  const { db, close } = createClient(url, { max: 1 });
+  try {
+    return await run(
+      async (statement) => (await db.execute(statement)) as unknown as Record<string, unknown>[],
+    );
+  } finally {
+    await close().catch(() => undefined);
+  }
+}
+
+/**
+ * Take `table`'s lock in a transaction PREPARED for two-phase commit, on the
+ * install's cluster, which is then stopped: the lock is held again the next
+ * time the cluster starts, before anyone can connect, until the transaction is
+ * committed or rolled back (nobody does here). Prepared transactions need
+ * `max_prepared_transactions`, written in this cluster's own postgresql.conf.
+ */
+async function holdAcrossRestarts(
+  install: Install,
+  password: string,
+  table: string,
+): Promise<void> {
+  appendFileSync(
+    join(install.dataDir, 'postgresql.conf'),
+    '\n# written by postgres-password.pg.test.ts: the step a case holds\nmax_prepared_transactions = 4\n',
+  );
+  await withClusterAgain(install, async (port) => {
+    await onInstallDatabase(port, password, async (exec) => {
+      await exec('BEGIN');
+      await exec(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      await exec("PREPARE TRANSACTION 'held-by-the-test'");
+    });
+    const prepared = await onInstallDatabase(port, password, (exec) =>
+      exec('SELECT gid FROM pg_prepared_xacts'),
+    );
+    expect(prepared.map((r) => r['gid'])).toEqual(['held-by-the-test']);
+  });
+}
+
+/**
+ * How many sessions wait, now, for a lock on `table` they were not granted;
+ * 0 when the cluster cannot be reached (not started yet, or stopped).
+ */
+async function waitingOn(port: number, password: string, table: string): Promise<number> {
+  try {
+    const rows = await onInstallDatabase(port, password, (exec) =>
+      exec(
+        `SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = to_regclass('${table}')`,
+      ),
+    );
+    return Number(rows[0]?.['n'] ?? 0);
+  } catch {
+    return 0;
+  }
 }
