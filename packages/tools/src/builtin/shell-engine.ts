@@ -327,7 +327,7 @@ async function runInScope(spec: CommandSpec): Promise<CommandRunResult> {
     const launch = { target: spec.target, cwd: spec.cwd, env };
     proc =
       confinement.kind === 'confined'
-        ? await (await spec.scope.container(confinement.writableRoots, env)).start(launch)
+        ? await spec.scope.startConfined(launch, confinement.writableRoots)
         : await spec.scope.startOwned(launch);
   } catch (e) {
     if (!(e instanceof SandboxStartError)) throw e;

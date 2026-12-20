@@ -139,6 +139,19 @@ export class JobProcessScope {
   }
 
   /**
+   * Lance une commande DANS le bac à sable, possédée par le job : dans son
+   * conteneur pour ces dossiers (`container`), ouvert à la première commande.
+   * Le pendant confiné de `startOwned` : aucun appelant ne tient de conteneur.
+   */
+  async startConfined(
+    launch: CommandLaunch,
+    writableRoots: readonly string[],
+    readableRoots: readonly string[] = [],
+  ): Promise<StartedProcess> {
+    return (await this.container(writableRoots, launch.env, readableRoots)).start(launch);
+  }
+
+  /**
    * Lance un processus HORS bac à sable, possédé par le job : il meurt à la
    * fermeture du périmètre, lui et tout ce qu'il lance. Sous Windows, il
    * passe par l'hôte du Job Object du job ; LÈVE `SandboxStartError`

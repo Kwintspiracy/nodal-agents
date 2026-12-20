@@ -122,14 +122,13 @@ export async function openNodalPrograms(opts: NodalProgramsOptions): Promise<Nod
   }
   const scope = new JobProcessScope(`nodal-programs-${++sessions}`, sandbox);
   const spawn: ProgramRunner['spawn'] = async (file, args, opts) => {
-    const env = opts.env;
-    const container = await scope.container(opts.writableRoots, env, opts.readableRoots);
-    const p = await container.start({
+    const launch = {
       target: { file, args: [...args] },
       // Le dossier de départ doit être lisible DANS le conteneur.
       cwd: opts.cwd ?? opts.readableRoots[0] ?? opts.writableRoots[0] ?? tmpdir(),
-      env,
-    });
+      env: opts.env,
+    };
+    const p = await scope.startConfined(launch, opts.writableRoots, opts.readableRoots);
     if (!p.stdout || !p.stderr) throw new Error(`NODAL_PROGRAM_NO_PIPES: ${file}`);
     return {
       stdout: p.stdout,
