@@ -213,8 +213,8 @@ describe('the commands whose exit this changes @cap:installer-et-demarrer/moteur
       // command. A new line every 200 ms until one is seen, not a single one:
       // `logs` announces its follow BEFORE it takes its position and arms its
       // watch (commands/logs.ts), so a line written in that gap is lost, or
-      // waits for the next write. That defect of `logs` is its own fix; this
-      // case asserts only what #1281 changes, and does not depend on it.
+      // waits for the next write (tracked separately). This case asserts only
+      // what #1281 changes, and does not depend on it.
       let written = 0;
       const write = (): void => appendFileSync(log, `a line written later ${String(++written)}\n`);
       write();
