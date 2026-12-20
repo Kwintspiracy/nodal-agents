@@ -112,24 +112,31 @@ describe('the probe deadline aborts the probe, and its one bounded cleanup puts 
   it('a cleanup that hangs is bounded, and what it could not do is said; the state did not wait for it', async () => {
     const logged: { code: string; fields: Record<string, unknown> }[] = [];
     const container = fakeContainer({ closeHangs: true });
+    let session: ProbeSession | undefined;
     const sandbox = createSandbox(
       {
         probe: async (signal, log) => {
-          const session = new ProbeSession(signal, log, 100);
-          session.adoptContainer(container);
-          await session.until(new Promise<never>(() => undefined), "the broker's answer");
-          return { state: 'available', backend: 'fake' };
+          session = new ProbeSession(signal, log, 100);
+          try {
+            session.adoptContainer(container);
+            await session.until(new Promise<never>(() => undefined), "the broker's answer");
+            return { state: 'available', backend: 'fake' };
+          } finally {
+            // A probe that ends only once its cleanup has: the state can come
+            // back before the cleanup only through the deadline.
+            await session.cleanup();
+          }
         },
         release: () => Promise.resolve(),
         openContainer: () => Promise.reject(new Error('not used')),
       },
       { log: (code, fields) => logged.push({ code, fields }), deadlineMs: 50 },
     );
-    const t0 = Date.now();
     expect(await sandbox.status()).toMatchObject({ code: 'SANDBOX_PROBE_TIMEOUT' });
-    expect(Date.now() - t0).toBeLessThan(100);
+    // The order, by the events: when the state comes back, the cleanup has not
+    // said its line yet.
     expect(logged.map((l) => l.code)).toEqual(['SANDBOX_UNAVAILABLE']);
-    await tick(200);
+    await session?.cleanup();
     expect(logged.slice(1)).toEqual([
       {
         code: 'SANDBOX_PROBE_CLEANUP_FAILED',
@@ -204,19 +211,37 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
     const abort = new AbortController();
     const session = new ProbeSession(abort.signal, log, 500);
     session.adoptContainer(fakeContainer({ closeHangs: true }));
-    let brokerCloseStartedAfter = -1;
+    // What had happened when: read on the events, and on timers of this
+    // process, which fire in the order of their due times however late they
+    // all are. Never on a measured duration against a constant.
+    let cleanupEnded = false;
+    let proxyClosedBeforeCleanupEnded: boolean | undefined;
+    const brokerClosed: { cleanupEnded?: boolean; past600ms?: boolean } = {};
+    let past600ms = false;
+    let past1200ms = false;
+    const marks: ReturnType<typeof setTimeout>[] = [];
     try {
       const started = Date.now();
       abort.abort(new Error('deadline'));
+      void session.cleanup().then(() => (cleanupEnded = true));
       const releasing = releaseWithin(
         {
-          now: [{ what: 'the sandbox proxy', close: () => relay.close() }],
+          now: [
+            {
+              what: 'the sandbox proxy',
+              close: () => {
+                proxyClosedBeforeCleanupEnded = !cleanupEnded;
+                return relay.close();
+              },
+            },
+          ],
           session,
           after: [
             {
               what: 'the sandbox broker',
               close: () => {
-                brokerCloseStartedAfter = Date.now() - started;
+                brokerClosed.cleanupEnded = cleanupEnded;
+                brokerClosed.past600ms = past600ms;
                 return new Promise<void>(() => undefined);
               },
             },
@@ -226,15 +251,23 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
         log,
         1_000,
       );
-      // The proxy waits for no one.
-      expect(await refusedWithin(port, 300)).toBe(true);
+      // Between the probe cleanup's bound (0.5 s) and the latest start of the
+      // broker (1 s - 0.3 s); between the release's bound (1 s) and a bound
+      // that would start only once the cleanup has ended (1.5 s).
+      marks.push(setTimeout(() => (past600ms = true), 600));
+      marks.push(setTimeout(() => (past1200ms = true), 1_200));
       await releasing;
       const took = Date.now() - started;
       expect(took).toBeGreaterThanOrEqual(1_000);
-      expect(took).toBeLessThan(1_500);
-      // The broker was closed after the probe cleanup ended (its 0.5 s bound).
-      expect(brokerCloseStartedAfter).toBeGreaterThanOrEqual(450);
-      expect(brokerCloseStartedAfter).toBeLessThan(800);
+      // ONE bound, from the start of the release.
+      expect(past1200ms).toBe(false);
+      // The proxy waits for no one: closed while the cleanup still ran, and
+      // closed for good once the release has ended.
+      expect(proxyClosedBeforeCleanupEnded).toBe(true);
+      expect(await refuses(port)).toBe(true);
+      // The broker was closed as soon as the probe cleanup ended (its 0.5 s
+      // bound), not at the latest.
+      expect(brokerClosed).toEqual({ cleanupEnded: true, past600ms: false });
       // Said once, together; the probe cleanup did not speak on its own.
       expect(logged.map((l) => [l.code, l.fields])).toEqual([
         [
@@ -248,6 +281,7 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
         ],
       ]);
     } finally {
+      for (const m of marks) clearTimeout(m);
       await relay.close();
     }
   });
@@ -263,6 +297,9 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
     );
     session.adoptContainer(fakeContainer({ closeHangs: true }));
     abort.abort(new Error('deadline'));
+    let cleanupEnded = false;
+    void session.cleanup().then(() => (cleanupEnded = true));
+    let cleanupEndedWhenBrokerClosed: boolean | undefined;
     const started = Date.now();
     let brokerClosedAfter = -1;
     await releaseWithin(
@@ -274,6 +311,7 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
             what: 'the sandbox broker',
             close: () => {
               brokerClosedAfter = Date.now() - started;
+              cleanupEndedWhenBrokerClosed = cleanupEnded;
               return Promise.resolve();
             },
           },
@@ -284,7 +322,8 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
       1_000,
     );
     expect(brokerClosedAfter).toBeGreaterThanOrEqual(550);
-    expect(brokerClosedAfter).toBeLessThan(800);
+    // It did not wait for the probe cleanup (its 5 s bound).
+    expect(cleanupEndedWhenBrokerClosed).toBe(false);
     expect(logged).toEqual([
       {
         code: 'SANDBOX_RELEASE_FAILED',
@@ -365,20 +404,14 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
   });
 });
 
-/** Le port refuse-t-il une connexion, relu jusqu'à `ms` ? */
-async function refusedWithin(port: number, ms: number): Promise<boolean> {
-  const started = Date.now();
-  for (;;) {
-    const answer = await new Promise<'refused' | 'open'>((done) => {
-      const s = connect(port, '127.0.0.1');
-      s.once('connect', () => {
-        s.destroy();
-        done('open');
-      });
-      s.once('error', () => done('refused'));
+/** Le port refuse-t-il une connexion ? Une tentative : la fermeture est déjà attendue. */
+function refuses(port: number): Promise<boolean> {
+  return new Promise<boolean>((done) => {
+    const s = connect(port, '127.0.0.1');
+    s.once('connect', () => {
+      s.destroy();
+      done(false);
     });
-    if (answer === 'refused') return true;
-    if (Date.now() - started >= ms) return false;
-    await new Promise((r) => setTimeout(r, 20));
-  }
+    s.once('error', () => done(true));
+  });
 }
