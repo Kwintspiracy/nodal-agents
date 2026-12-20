@@ -7,7 +7,7 @@
 // Le moteur manquant fait rougir ces tests (real-renderer.ts).
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
@@ -15,7 +15,13 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mustDie, watchProcess, type ProcessWatch } from '@nodal-agents/test-kit';
+import {
+  mustDie,
+  mustLeaveNoProcess,
+  processesCarrying,
+  watchProcess,
+  type ProcessWatch,
+} from '@nodal-agents/test-kit';
 import {
   MIN_READABLE_SCALE,
   PageRenderError,
@@ -88,25 +94,6 @@ const SLOW_MACHINE_MARGIN_MS = 30_000;
 
 function render(source: string, extra: Partial<RenderPdfRequest> = {}) {
   return renderPdf({ executablePath: exe, source, readLocal: inDir, ...extra });
-}
-
-/** Les processus de la machine dont la ligne de commande porte `fragment`. */
-function processesWith(fragment: string): string[] {
-  if (process.platform === 'win32') {
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Get-CimInstance Win32_Process -Filter "Name=\'chrome-headless-shell.exe\'" | ForEach-Object { $_.CommandLine }',
-      ],
-      { encoding: 'utf8', windowsHide: true },
-    );
-    return out.split(/\r?\n/).filter((l) => l.includes(fragment));
-  }
-  const out = execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' });
-  return out.split('\n').filter((l) => l.includes(fragment));
 }
 
 describe('renderPdf: the number of pages asked @cap:travailler-sur-des-fichiers/moteur', () => {
@@ -310,7 +297,7 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
     const r = await render(await page('ok.html', tall(200)));
     expect(r.pid).toBeGreaterThan(0);
     expect(existsSync(r.profileDir)).toBe(false);
-    expect(processesWith(r.profileDir)).toEqual([]);
+    expect(await processesCarrying(r.profileDir)).toEqual([]);
     expect(liveRendererPids()).toEqual([]);
   });
 
@@ -329,7 +316,7 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
     expect(elapsed).toBeGreaterThanOrEqual(TIMEOUT_DELAY_MS - 100);
     expect(elapsed).toBeLessThanOrEqual(TIMEOUT_DELAY_MS + SLOW_MACHINE_MARGIN_MS);
     expect(err.details.pid).toBeGreaterThan(0);
-    expect(processesWith(err.details.profileDir!)).toEqual([]);
+    expect(await processesCarrying(err.details.profileDir!)).toEqual([]);
     expect(existsSync(err.details.profileDir!)).toBe(false);
   });
 
@@ -339,10 +326,15 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
       readLocal: async () => ({ ok: false, reason: 'refused by the test' }),
     }).catch((e: unknown) => e)) as PageRenderError;
     expect(err.code).toBe('PAGE_FAILED');
-    expect(processesWith(err.details.profileDir!)).toEqual([]);
+    expect(await processesCarrying(err.details.profileDir!)).toEqual([]);
     expect(existsSync(err.details.profileDir!)).toBe(false);
   });
 
+  // The bound of this case is the sum of its waits: the caller's browser up to
+  // 20 s (400 x 50 ms), the root's command line read within 15 s, its death
+  // within 10 s, no process of its tree within 20 s plus one last read of at
+  // most 5 s (MIN_TABLE_READ_MS) and a quarter of a second, the profile's
+  // removal within 5.5 s (10 tries, 100 ms more each): 75.75 s, under 90 s.
   it('a caller killed outright (the runner crashing) leaves no browser behind', async () => {
     // Killed, not stopped: no shutdown code runs, the exit hook neither. The
     // browser holds its protocol on a pipe to its caller; the pipe closing is
@@ -381,8 +373,28 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
       const browser = await watchProcess(Number(ids![2]));
       held.push(browser);
       expect(browser.alive()).toBe(true);
+      // Its profile, read on its own command line while it is held: every
+      // process of its tree carries it (gpu, renderer, utility).
+      const root = (await processesCarrying('--user-data-dir=')).find((p) => p.pid === browser.pid);
+      expect(root, 'the browser is not in the process table').toBeDefined();
+      const profile = /--user-data-dir=("?)([^"]+?)\1(?:\s|$)/.exec(root!.commandLine)?.[2];
+      expect(profile, `no profile on its command line: ${root!.commandLine}`).toBeDefined();
       expect(caller.kill('SIGKILL')).toBe(true);
       await mustDie(browser, 'the browser', 'its caller was killed', 10_000);
+      // Its root gone is not the tree gone: the children live on a while, and
+      // hold its profile (measured: 6 s after the root under load). The test
+      // stops what it starts: no process of the tree, within a bound chosen
+      // above that, or the case fails naming the survivors.
+      await mustLeaveNoProcess(
+        profile!,
+        "the browser's processes",
+        'its caller was killed',
+        20_000,
+      );
+      // The caller was killed before its own removal of the profile: the
+      // test removes it, having made it be.
+      await rm(profile!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      expect(existsSync(profile!)).toBe(false);
     } finally {
       for (const w of held) {
         w.kill('SIGKILL');
@@ -390,7 +402,7 @@ describe('renderPdf: no renderer process outlives the call @cap:travailler-sur-d
       }
       child.kill('SIGKILL');
     }
-  }, 60_000);
+  }, 90_000);
 
   it('a broken renderer program is its own clear error', async () => {
     const fake = join(dir, process.platform === 'win32' ? 'broken.exe' : 'broken');
