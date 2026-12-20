@@ -58,6 +58,21 @@ describe('every start of the sandbox package has an owner (#1265) @cap:executer-
     ]);
   });
 
+  it('child_process reached other than by a named import is red: the rule could not see its spawns', () => {
+    const source = [
+      "import type { ChildProcess } from 'node:child_process';",
+      "import * as cp from 'node:child_process';",
+      "const { fork } = require('child_process');",
+      "const later = await import('node:child_process');",
+      "const script = `const { spawn } = require('child_process');`;",
+    ].join('\n');
+    expect(unheld(source)).toEqual([
+      'judged.ts:2 primitive child_process reached other than by a named import',
+      'judged.ts:3 primitive child_process reached other than by a named import',
+      'judged.ts:4 primitive child_process reached other than by a named import',
+    ]);
+  });
+
   it('a named start called outside own( is red; inside own( or the job it is held', () => {
     expect(unheld('const b = new MxcBroker(a);')).toEqual([
       'judged.ts:1 named start new MxcBroker(',
