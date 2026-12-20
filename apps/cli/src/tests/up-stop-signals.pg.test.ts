@@ -59,6 +59,11 @@ import { processState } from '@nodal-agents/shared/process-state';
 import { livePostmasterPid, stopCluster } from '../lib/postgres.ts';
 import { DETACHED_START_STOPPED_LINE } from '../lib/stop-signals.ts';
 import { stopTestCluster } from './cluster-probe.ts';
+
+// Every stop of a cluster here goes through stopRealCluster (#1330), by
+// stopTestCluster: asked again while the system does not answer, within
+// Q = STOP_QUESTIONS_BUDGET_MS (30 s, pinned in cluster-probe.test.ts). Each
+// timeout is what it had, plus Q per stop, written as a number.
 import { HELD_LINE } from './database-stage-gate.ts';
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
@@ -396,7 +401,7 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
         } finally {
           await cleanUp(install, up?.child ?? null);
         }
-      }, 900_000);
+      }, 930_000); // 900 s + 1 stop x Q (cleanUp)
     }
 
     it('a signal while the database is being created: initdb is ended, nothing is left, and the next up creates it and starts', async () => {
@@ -414,7 +419,7 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
       } finally {
         await cleanUp(install, up?.child ?? null);
       }
-    }, 900_000);
+    }, 930_000); // 900 s + 1 stop x Q (cleanUp)
 
     // `up` exits 0 when it did what it was asked (`shutdownReport`). The signal
     // is sent once the database stage says it holds: where it lands is decided
@@ -470,7 +475,7 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
         } finally {
           await cleanUp(install, stage?.child ?? null);
         }
-      }, 900_000);
+      }, 930_000); // 900 s + 1 stop x Q (cleanUp)
     }
 
     it('a signal while the server is starting: what it launched is stopped, nothing is left', async () => {
@@ -485,6 +490,6 @@ describe.runIf(ENABLED && process.platform !== 'win32')(
       } finally {
         await cleanUp(install, up?.child ?? null);
       }
-    }, 900_000);
+    }, 930_000); // 900 s + 1 stop x Q (cleanUp)
   },
 );

@@ -38,6 +38,7 @@ import { execa } from 'execa';
 import { afterAll, describe, expect, it } from 'vitest';
 import { findFreePort } from '../lib/ports.ts';
 import { isPidRunning, livePostmasterPid } from '../lib/postgres.ts';
+import { STOP_QUESTIONS_BUDGET_MS } from './cluster-probe.ts';
 
 const PROBE = process.env['NODAL_ROOT_PROBE'] === '1';
 // The `down` case creates a system account (useradd): only in GitHub Actions.
@@ -81,7 +82,8 @@ function accountEnv(nodalHome: string): NodeJS.ProcessEnv {
 
 /**
  * The database of `dataDir` stopped by the account that started it (root
- * cannot): what `stopCluster` answered, and how long it took.
+ * cannot): what `stopCluster` answered, and how long it took. Asked again while
+ * the system does not answer, within Q (stopRealCluster, #1330).
  */
 async function stopAsTheAccount(dataDir: string): Promise<{ said: string; ms: number }> {
   const started = Date.now();
@@ -96,7 +98,9 @@ async function stopAsTheAccount(dataDir: string): Promise<{ said: string; ms: nu
       'tsx',
       '--input-type=module',
       '-e',
-      `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); console.log(JSON.stringify(await stopCluster(${JSON.stringify(dataDir)}, 60000)));`,
+      `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); ` +
+        `const { stopRealCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'tests', 'cluster-probe.ts'))}); ` +
+        `console.log(JSON.stringify(await stopRealCluster('the stop as the account', () => stopCluster(${JSON.stringify(dataDir)}, 60000), ${STOP_QUESTIONS_BUDGET_MS})));`,
     ],
     { cwd: cliDir, env: accountEnv(dirname(dataDir)), extendEnv: false, reject: false },
   );
@@ -114,7 +118,7 @@ afterAll(async () => {
     rmSync(home, { recursive: true, force: true });
   }
   for (const tmp of accountTemps) rmSync(tmp, { recursive: true, force: true });
-}, 120_000);
+}, 150_000); // 120 s + 1 stop x Q (one home per run)
 
 /** Every entry under `root`, itself included, with its type, owner and mode. */
 function listing(root: string): string[] {
@@ -211,6 +215,7 @@ describe.runIf(PROBE && AS_ROOT)(
             dataDir,
             String(port),
             'exits',
+            String(STOP_QUESTIONS_BUDGET_MS),
           ],
           {
             cwd: cliDir,
@@ -257,7 +262,7 @@ describe.runIf(PROBE && AS_ROOT)(
         });
         expect(livePostmasterPid(dataDir)).toBeNull();
       },
-      300_000,
+      330_000, // 300 s + 1 stop x Q
     );
   },
 );

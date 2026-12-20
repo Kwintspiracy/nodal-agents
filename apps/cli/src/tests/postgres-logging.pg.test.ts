@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { createClient, sql } from '@nodal-agents/db';
 import { watchProcess } from '@nodal-agents/test-kit';
 import { embeddedPostgres } from './embedded-postgres-available.ts';
-import { stopTestCluster } from './cluster-probe.ts';
+import { STOP_QUESTIONS_BUDGET_MS, stopTestCluster } from './cluster-probe.ts';
 import { CLUSTER_STOP_BUDGET_MS } from '../lib/postgres.ts';
 
 const canStartCluster = embeddedPostgres.available;
@@ -56,7 +56,9 @@ if (!canStartCluster) {
 // The race runs longer than the stop's own budget (CLUSTER_STOP_BUDGET_MS):
 // the stop then always answers first, and what is printed is what it found
 // (its StopResult), never only that the race ran out.
-const STOP_BUDGET_MS = CLUSTER_STOP_BUDGET_MS + 15_000;
+// Plus the budget of the stop's questions: it is asked again while the system
+// does not answer (stopTestCluster, #1330).
+const STOP_BUDGET_MS = CLUSTER_STOP_BUDGET_MS + 15_000 + STOP_QUESTIONS_BUDGET_MS;
 
 afterAll(async () => {
   const handle = embeddedPostgres.handle;
@@ -81,7 +83,7 @@ afterAll(async () => {
     }
   }
   rmSync(embeddedPostgres.root, { recursive: true, force: true });
-}, 120_000);
+}, 150_000); // 120 s + 1 stop x Q (30 s)
 
 /** The `(PID n)` fragment of the postmaster's reap line, exact on the number. */
 function pidLineRegExp(pid: number): RegExp {

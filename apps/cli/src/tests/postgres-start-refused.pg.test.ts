@@ -33,6 +33,12 @@ import {
 import { resolvePgCtl, startEmbeddedPostgres, livePostmasterPid } from '../lib/postgres.ts';
 import { findFreePort } from '../lib/ports.ts';
 import { PG_CTL_START_TIMEOUT_S } from '../lib/postgres-launch.ts';
+import { stopRealCluster } from './cluster-probe.ts';
+
+// Every stop of a database here goes through stopRealCluster (#1330): asked
+// again while the system does not answer, within Q = STOP_QUESTIONS_BUDGET_MS
+// (30 s, pinned in cluster-probe.test.ts). A case that stops one has what it
+// had, plus Q, written as a number so that the test keeps its form.
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-start-refused-'));
 const port = await findFreePort('postgres', 25540);
@@ -66,7 +72,9 @@ async function startOnce(): Promise<{ startMs: number }> {
         });
       }
       const startMs = Date.now() - began;
-      expect((await handle.stop()).state).toBe('stopped');
+      expect((await stopRealCluster(`the stop of ${dataDir}`, () => handle.stop())).state).toBe(
+        'stopped',
+      );
       return { startMs };
     });
   } finally {
@@ -147,6 +155,6 @@ describe('a start Postgres refuses @cap:installer-et-demarrer/moteur', () => {
       await startOnce();
       expect(livePostmasterPid(dataDir)).toBeNull();
     },
-    240_000,
+    270_000, // 240 s + 1 stop x Q
   );
 });
