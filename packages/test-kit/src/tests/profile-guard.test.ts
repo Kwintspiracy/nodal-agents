@@ -66,6 +66,12 @@ function runLifetimeFixture(files?: string): {
   }
 }
 
+const PROJECTS_FIXTURE = join(
+  dirname(fileURLToPath(import.meta.url)),
+  'fixtures',
+  'projects-run-dir',
+);
+
 describe('every test file runs in a profile of its own, never the person’s', () => {
   it('in this test process, the profile is a new folder in the run’s folder, in the run’s temporary directory, with the Nodal folder and the file’s own temporary directory in it', () => {
     const profile = homedir();
@@ -204,6 +210,44 @@ describe('every test file runs in a profile of its own, never the person’s', (
     expect(output).toMatch(/Test Files\s+1 failed \| 1 passed \| 1 skipped \(3\)/);
     expect(output).not.toContain('TEST_PROFILE_NOT_REMOVED');
     expect(left, output).toEqual([]);
+  });
+
+  // Une configuration à projets (runner, db) : chaque projet hérite du
+  // globalSetup de la base et crée un dossier de run, le dernier posé gagne, et
+  // un worker d'un projet peut travailler dans le dossier de l'autre. Aucun
+  // dossier ne part avant que TOUS les projets aient fini.
+  it('with several projects, no run folder is removed before every project is over, and none outlives the run', () => {
+    const run = mkdtempSync(join(tmpdir(), 'nodal-projects-run-'));
+    const marks = mkdtempSync(join(tmpdir(), 'nodal-projects-marks-'));
+    try {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        [SHARED_TMPDIR_ENV]: run,
+        PROJECTS_RUN_DIR_MARKS: marks,
+        NO_COLOR: '1',
+      };
+      delete env['NODAL_VITEST_REPORT_DIR'];
+      const r = spawnSync(
+        process.execPath,
+        [
+          VITEST_BIN,
+          'run',
+          '--root',
+          PROJECTS_FIXTURE,
+          '--config',
+          join(PROJECTS_FIXTURE, 'vitest.config.ts'),
+        ],
+        { cwd: PROJECTS_FIXTURE, env, encoding: 'utf8', windowsHide: true, timeout: 50_000 },
+      );
+      const output = `${r.stdout}${r.stderr}`;
+      expect(output).toMatch(/Test Files\s+2 passed \(2\)/);
+      expect(r.status, output).toBe(0);
+      expect(readdirSync(marks).sort()).toEqual(['fast.json', 'slow.json']);
+      expect(readdirSync(run), output).toEqual([]);
+    } finally {
+      rmSync(run, { recursive: true, force: true });
+      rmSync(marks, { recursive: true, force: true });
+    }
   });
 
   it('a profile whose removal fails fails its file, naming it, even when every case passed', () => {
