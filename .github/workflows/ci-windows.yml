@@ -17,6 +17,10 @@ name: CI Windows
 #     ever cancelled by its own bound.
 # Every answer is a `MEASURE <lot>` line of the job log.
 #
+# NODAL_MEASURE_PROFILE is in turbo.json's `passThroughEnv` on this branch only:
+# turbo passes a test task only the variables it names, and without it the
+# turbo lots ran with no instrumentation (run 50553839713).
+#
 # Nothing else: no secret, no artifact, no cache written (caches are only
 # RESTORED, from main's lineages, so the builds the lots depend on are as warm
 # as on main), no publication. It runs only when dispatched.
@@ -68,11 +72,14 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
 
-      # No `cache:` here: setup-node would SAVE the pnpm store at the end.
+      # No `cache:`, and `package-manager-cache: false` in every setup-node:
+      # v5 caches the pnpm store on its own when the repository names pnpm, and
+      # would SAVE it at the end.
       - uses: actions/setup-node@v5
         continue-on-error: true
         timeout-minutes: 5
         with:
+          package-manager-cache: false
           node-version: '24'
 
       - uses: actions/cache/restore@v4
@@ -151,6 +158,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         with:
+          package-manager-cache: false
           node-version: '24'
 
       - uses: actions/cache/restore@v4
@@ -220,6 +228,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         with:
+          package-manager-cache: false
           node-version: '26'
 
       - name: Install dependencies
@@ -284,6 +293,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         with:
+          package-manager-cache: false
           node-version: '24'
 
       - name: Install dependencies

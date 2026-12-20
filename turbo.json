@@ -24,6 +24,7 @@
       "passThroughEnv": [
         "NODAL_VITEST_REPORT_DIR",
         "NODAL_REAL_POSTGRES",
+        "NODAL_MEASURE_PROFILE",
         "LOCALAPPDATA",
         "USERNAME",
         "USERDOMAIN",
