@@ -18,11 +18,18 @@
 // system's separator.
 //
 // What is never probed (real-path-probes.test.ts), ONE rule for the path given
-// and for each ancestor of the climb: an empty path, which names no folder; a
-// path made of separators only (the POSIX root); and on Windows `//server`
-// alone (a synchronous network resolution that can wait on a server that is
-// gone, and the caller's thread with it: the climb stops at the share). `C:`
-// alone is the drive's current folder, not its root: `C:/` is probed instead.
+// and for each ancestor of the climb. It counts the path's segments (the
+// non-empty names between separators), whatever the separators around them:
+//   - no segment (an empty path, separators only, the POSIX root): it names
+//     no folder;
+//   - on Windows, a path that starts with `//` names a folder from its share
+//     on: `//server/share`, two segments, and `//?/UNC/server/share` or
+//     `//./UNC/server/share` (the device form of the same share, `UNC` in
+//     any case), four. A server alone is a synchronous network resolution that
+//     can wait on a server that is gone, and the caller's thread with it: the
+//     climb stops at the share. Any other device path (`//?/C:`, `//./pipe`)
+//     names something from its second segment on.
+// `C:` alone is the drive's current folder, not its root: `C:/` is probed.
 // A path the rule does not probe is given back as written, with the system's
 // separators: an empty path stays empty, never a root it did not name. On
 // POSIX a path that starts with `//` is no share: it climbs like any other.
@@ -46,8 +53,12 @@ function normalized(p: string, windows: boolean): string {
 
 /** The rule of what is never probed: see the header. */
 function probed(path: string, windows: boolean): boolean {
-  if (path === '' || /^\/+$/.test(path)) return false;
-  return !windows || !path.startsWith('//') || /^\/\/[^/]+\/[^/]+/.test(path);
+  const segments = path.split('/').filter((s) => s !== '');
+  if (segments.length === 0) return false;
+  if (!windows || !path.startsWith('//')) return true;
+  const device = segments[0] === '?' || segments[0] === '.';
+  if (!device) return segments.length >= 2;
+  return segments[1]?.toUpperCase() === 'UNC' ? segments.length >= 4 : segments.length >= 2;
 }
 
 /**
