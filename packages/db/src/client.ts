@@ -1,12 +1,14 @@
 // createClient — factory for a Drizzle + postgres connection pool
 // One of the two files that import the 'postgres' driver (this pool and
-// migrate.ts). packages/db is the only package that imports a driver at all:
+// migrate.ts; both close through connection-end.ts). packages/db is the only
+// package that imports a driver at all:
 // admin-session.ts, the CLI's sessions on its embedded cluster, imports 'pg'.
 
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import * as schema from './schema/index.ts';
+import { endConnections } from './connection-end.ts';
 
 export type DbClient = ReturnType<typeof createClient>;
 
@@ -63,8 +65,11 @@ export function createClient(connectionString: string, options: CreateClientOpti
 
   return {
     db,
-    /** Gracefully close all pool connections */
-    close: () => pool.end(),
+    /**
+     * Close all pool connections, within the driver's bound
+     * (`endConnections`): a close never waits for a server that is gone.
+     */
+    close: () => endConnections(pool),
   };
 }
 

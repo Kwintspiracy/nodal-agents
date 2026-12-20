@@ -1,9 +1,11 @@
 // real-path-probes.test.ts — what `realPathOf` PROBES when nothing exists, for
-// each system's paths, on any machine: never the POSIX root; on Windows never
-// `//server` alone (a synchronous network resolution that can wait on a server
-// that is gone, and the caller's thread with it) nor `C:` alone (the drive's
-// current folder, not its root); on POSIX a backslash is a character of a
-// name, never a separator. The disk is replaced by a spy that refuses
+// each system's paths, on any machine. One rule, for the path given as for
+// each ancestor: never an empty path, never a path of separators only (the
+// POSIX root); on Windows never `//server` alone (a synchronous network
+// resolution that can wait on a server that is gone, and the caller's thread
+// with it) nor `C:` alone (the drive's current folder, not its root); on POSIX
+// a backslash is a character of a name, never a separator. What is not probed
+// is given back as written: an empty path stays empty, never a root. The disk is replaced by a spy that refuses
 // everything and records each probe: the only way to prove what is NOT tried
 // without depending on a network, and to read a system's paths on another.
 
@@ -52,6 +54,19 @@ describe('realPathOf — what is probed, Windows paths', () => {
     expect(probes).toEqual([p, 'C:/nowhere', 'C:/']);
   });
 
+  it.each([
+    ['', ''],
+    ['/', '\\'],
+    ['//', '\\\\'],
+    ['///', '\\\\\\'],
+    ['\\\\', '\\\\'],
+    ['\\\\srv', '\\\\srv'],
+    ['\\\\srv\\', '\\\\srv'],
+  ])('%j names no folder it could probe: given back as %j, nothing probed', (p, answer) => {
+    expect(win(p)).toBe(answer);
+    expect(probes).toEqual([]);
+  });
+
   it('a drive root is probed as `C:/`, whatever its spelling, and nothing above it', () => {
     for (const root of ['C:', 'C:\\', 'C:/']) {
       probes.length = 0;
@@ -63,6 +78,16 @@ describe('realPathOf — what is probed, Windows paths', () => {
 
 describe('realPathOf — what is probed, POSIX paths', () => {
   const posix = (p: string): string => realPathOf(p, 'linux');
+
+  it.each([
+    ['', ''],
+    ['/', '/'],
+    ['//', '//'],
+    ['///', '///'],
+  ])('%j names no folder it could probe: given back as %j, nothing probed', (p, answer) => {
+    expect(posix(p)).toBe(answer);
+    expect(probes).toEqual([]);
+  });
 
   it('the root `/` is not probed', () => {
     const p = '/nowhere/at/all';
