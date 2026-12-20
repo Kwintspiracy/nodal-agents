@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { untilAnswered } from '@nodal-agents/test-kit';
 import {
   readLockHolder as readHolder,
   type LockHolder,
@@ -246,7 +247,15 @@ describe('the start lock with the real OS probes @cap:installer-et-demarrer/mote
     const holderProcess = holdIn(dir, 'hold');
     try {
       expect(await holderProcess.held).toContain(`HELD ${holderProcess.child.pid}`);
-      const err = await refusal(acquireStartLock('up', { dir }));
+      // The start reads the holder's mark: START_LOCK_UNCONFIRMED is that
+      // reading not answering in time, asked again within the case's budget
+      // (#1330); START_LOCK_HELD is the verdict.
+      const err = await untilAnswered(
+        'a start against the live holder',
+        () => refusal(acquireStartLock('up', { dir })),
+        (e) => e.code === 'START_LOCK_UNCONFIRMED',
+        40_000,
+      );
       expect(err.code).toBe('START_LOCK_HELD');
       expect(err.message).toContain(`pid ${holderProcess.child.pid}`);
     } finally {

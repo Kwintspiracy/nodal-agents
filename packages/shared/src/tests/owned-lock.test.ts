@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { untilAnswered } from '@nodal-agents/test-kit';
 import {
   OwnedLockError,
   birthMark,
@@ -43,6 +44,18 @@ function newDir(): string {
   mkdirSync(dir);
   return dir;
 }
+
+/**
+ * The real OS readings of a case share ONE budget, below the case's own
+ * timeout: a reading that does not answer in time (null, LOCK_UNCONFIRMED) is
+ * asked again, never asserted to answer within the product's bound (#1330).
+ */
+const CASE_READ_BUDGET_MS = 40_000;
+function budgetOf(ms: number): () => number {
+  const by = Date.now() + ms;
+  return () => by - Date.now();
+}
+const unread = (mark: string | null): boolean => mark === null;
 
 const MY_BIRTH = 'test:me';
 type Others = Record<number, { running: boolean; birth: string | null }>;
@@ -188,11 +201,24 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
   it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
     'on this system: one process one mark, by both forms; another process another; once ended, its number no longer answers running with its mark, and the lock never judges it alive',
     async () => {
-      const mine = birthMarkSync(process.pid);
-      expect(mine).not.toBeNull();
-      expect(await birthMark(process.pid)).toBe(mine);
-      expect(ownBirthMarkSync()).toBe(mine);
-      expect(await ownBirthMark()).toBe(mine);
+      // Each reading is asked again while it does not answer in time (null,
+      // as the product says); any mark it gives is compared.
+      const left = budgetOf(CASE_READ_BUDGET_MS);
+      const mine = await untilAnswered(
+        'this process, sync',
+        () => birthMarkSync(process.pid),
+        unread,
+        left(),
+      );
+      expect(
+        await untilAnswered('this process, async', () => birthMark(process.pid), unread, left()),
+      ).toBe(mine);
+      expect(await untilAnswered('own mark, sync', () => ownBirthMarkSync(), unread, left())).toBe(
+        mine,
+      );
+      expect(await untilAnswered('own mark, async', () => ownBirthMark(), unread, left())).toBe(
+        mine,
+      );
 
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
         stdio: 'ignore',
@@ -201,10 +227,16 @@ describe('birth marks @cap:installer-et-demarrer/moteur', () => {
       const exited = new Promise<void>((r) => child.once('exit', () => r()));
       let theirs: string | null = null;
       try {
-        theirs = await birthMark(child.pid!);
-        expect(theirs).not.toBeNull();
+        theirs = await untilAnswered(
+          'the child, async',
+          () => birthMark(child.pid!),
+          unread,
+          left(),
+        );
         expect(theirs).not.toBe(mine);
-        expect(birthMarkSync(child.pid!)).toBe(theirs);
+        expect(
+          await untilAnswered('the child, sync', () => birthMarkSync(child.pid!), unread, left()),
+        ).toBe(theirs);
       } finally {
         child.kill('SIGKILL');
         await exited;
@@ -538,6 +570,7 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
   it.skipIf(!['linux', 'win32', 'darwin'].includes(process.platform))(
     'a live holder writes the mark another process reads for it: refused by both forms; killed outright: taken over',
     async () => {
+      const left = budgetOf(CASE_READ_BUDGET_MS);
       const path = join(newDir(), 'x.lock');
       // tsx is not a dependency of this package; the CLI's is used to run
       // the fixture (the real owned-lock.ts) in a child process.
@@ -557,13 +590,30 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
         });
         const written = readLockHolder(path);
         expect(written?.pid).toBe(child.pid);
+        // The holder read its own mark before it took the lock (the fixture
+        // asks again while it does not answer): it is written.
         expect(written?.birth).not.toBeNull();
-        expect(birthMarkSync(child.pid!)).toBe(written!.birth);
-        expect(await birthMark(child.pid!)).toBe(written!.birth);
-        const sync = await refusal(
-          Promise.resolve().then(() => takeOwnedLockSync(path, { purpose: 't' })),
+        expect(
+          await untilAnswered('the holder, sync', () => birthMarkSync(child.pid!), unread, left()),
+        ).toBe(written!.birth);
+        expect(
+          await untilAnswered('the holder, async', () => birthMark(child.pid!), unread, left()),
+        ).toBe(written!.birth);
+        // A take reads the holder's mark too: LOCK_UNCONFIRMED is that reading
+        // not answering in time, asked again; LOCK_HELD is the verdict.
+        const unconfirmed = (err: OwnedLockError): boolean => err.code === 'LOCK_UNCONFIRMED';
+        const sync = await untilAnswered(
+          'a sync take',
+          () => refusal(Promise.resolve().then(() => takeOwnedLockSync(path, { purpose: 't' }))),
+          unconfirmed,
+          left(),
         );
-        const async_ = await refusal(takeOwnedLock(path, { purpose: 't' }));
+        const async_ = await untilAnswered(
+          'an async take',
+          () => refusal(takeOwnedLock(path, { purpose: 't' })),
+          unconfirmed,
+          left(),
+        );
         for (const err of [sync, async_]) {
           expect(err.code).toBe('LOCK_HELD');
           expect(err.message).toContain(`a real holder (pid ${child.pid}`);
@@ -573,12 +623,19 @@ describe('with the real OS probes, a real process as the holder @cap:installer-e
         child.kill('SIGKILL');
         await exited;
       }
+      // This process writes the mark it keeps once read: read it first.
+      const mine = await untilAnswered('this process', () => ownBirthMarkSync(), unread, left());
       const lock = takeOwnedLockSync(path, { purpose: 't' });
       expect(lock.tookOver?.pid).toBe(child.pid);
-      expect(readLockHolder(path)).toMatchObject({
-        pid: process.pid,
-        birth: birthMarkSync(process.pid),
-      });
+      expect(readLockHolder(path)).toMatchObject({ pid: process.pid, birth: mine });
+      expect(
+        await untilAnswered(
+          'this process, read again',
+          () => birthMarkSync(process.pid),
+          unread,
+          left(),
+        ),
+      ).toBe(mine);
       lock.release();
     },
     60_000,
