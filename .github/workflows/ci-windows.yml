@@ -9,7 +9,8 @@ name: CI Windows
 # ci-windows.yml on Linux and Windows — the six `test` lots of each system, the
 # `.pg` step of the `build` job, `console-windows`, `sandbox-windows`,
 # `root-refusal`, `windows-install-folder-refusals`, and a Linux run
-# interrupted by SIGINT or SIGTERM (`interrupt-linux`) — and
+# interrupted by SIGINT or SIGTERM (`interrupt-linux`), and render.test.ts
+# with and without the guard on one Windows machine (`render-ab-windows`) — and
 # prints what they say, without ever turning red:
 #   - EVERY step, the `uses:` ones included, is `continue-on-error: true` and
 #     bounded by `timeout-minutes`;
@@ -522,3 +523,60 @@ jobs:
           # The bound of the same command in main's workflows.
           CI_STEP_BOUND_MINUTES: '40'
         run: node scripts/measure/test-profile-guard/summary.mjs windows-install-folder-refusals
+
+  # ── render.test.ts with and without the guard, in alternation ──────────────
+  # The case "after a time-out" went red twice under Windows, both times in a
+  # measure of the guard. scripts/measure/test-profile-guard/render-ab.mjs plays
+  # the file 8 times with the guard and 8 times without (main's base config),
+  # alternating on the same machine, and says whether the two are equal.
+  render-ab-windows:
+    name: measure render.test.ts with and without the guard (windows-2025-vs2026)
+    runs-on: windows-2025-vs2026
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 15 + renderer cache 5 +
+    # renderer 5 + passes 60 = 98, + 12 for the job's own setup and post steps.
+    # The passes' own budget is 50 min, each pass bounded at 5 min.
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
+
+      - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
+
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          package-manager-cache: false
+          node-version: '24'
+
+      - name: Install dependencies
+        continue-on-error: true
+        timeout-minutes: 15
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          path: .cache/page-renderer
+          key: page-renderer-${{ runner.os }}-${{ hashFiles('packages/page-render/src/pin.ts') }}
+
+      - name: Install the page renderer
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
+        run: pnpm --filter nodal-agents exec tsx src/index.ts renderer install
+
+      - name: render.test.ts with and without the guard
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          NODALAI_RENDERER_DIR: ${{ github.workspace }}/.cache/page-renderer
+          RENDER_AB_PAIRS: '8'
+          RENDER_AB_PASS_MINUTES: '5'
+          RENDER_AB_BUDGET_MINUTES: '50'
+        run: node scripts/measure/test-profile-guard/render-ab.mjs
