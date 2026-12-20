@@ -41,6 +41,8 @@ permissions:
 jobs:
   # ── The six `test` lots, on both systems ────────────────────────────────────
   # The commands are ci.yml's and ci-windows.yml's, line for line.
+  # Around packages-2, run-lot.mjs also samples the page renderer's processes
+  # (render-sampler.mjs) and prints them only if render.test.ts is not passed.
   lots:
     strategy:
       fail-fast: false

@@ -8,11 +8,29 @@
 // green by construction; summary.mjs reads what this wrote.
 //
 //   LOT_COMMAND='pnpm exec turbo run test ...' node run-lot.mjs <label>
+//
+// THE RENDERER, around packages-2 only. render.test.ts's case "after a
+// time-out" went red twice in that lot under Windows, under turbo's load. A
+// sampler (render-sampler.mjs) lists the renderer's processes once a second
+// for the whole lot, and prints them only when render.test.ts is not
+// "passed" in page-render's report file (the case is red exactly when it
+// takes more than its 34,000 ms): then, for every renderer profile, which
+// processes carried it, of which `--type=`, with which parent, from when to
+// when. It is stopped by its pid when the lot ends, and on its own if this
+// process is gone first (the step cut by its bound).
 
 import { spawn } from 'node:child_process';
-import { createWriteStream, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { printProfiles, startSampler, timeline } from './render-sampler.mjs';
 
 const label = process.argv[2];
 const command = process.env['LOT_COMMAND'];
@@ -36,6 +54,10 @@ if (!label || !command) {
 }
 
 const log = createWriteStream(join(out, `${label}.log`));
+const SAMPLED = label === 'packages-2';
+const sampler = SAMPLED ? startSampler(out, 70) : null;
+if (SAMPLED && sampler === null)
+  console.log(`MEASURE ${label} render sampler not run: Windows only`);
 const started = Date.now();
 const child = spawn(command, { shell: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 for (const stream of [child.stdout, child.stderr]) {
@@ -52,8 +74,56 @@ child.on('close', (code, signal) => {
   record.exitCode = code;
   record.signal = signal;
   record.after = entries();
-  log.end(() => {
+  log.end(async () => {
     writeFileSync(join(out, `${label}.json`), JSON.stringify(record));
+    if (sampler !== null) {
+      // A second and a half more: what outlives the lot.
+      await new Promise((r) => setTimeout(r, 1_500));
+      await sampler.stop();
+      renderVerdict(sampler.lines);
+    }
     process.exit(0);
   });
 });
+
+/** render.test.ts's state in page-render's report file, and the profiles if it is not "passed". */
+function renderVerdict(lines) {
+  const say = (line) => console.log(`MEASURE ${label} render ${line}`);
+  const tl = timeline(lines, started);
+  say(`sampler: ${tl.ticks} samples, ${tl.byProfile.size} renderer profile(s) seen`);
+  const dir = process.env['NODAL_VITEST_REPORT_DIR'];
+  const file = dir ? join(dir, 'packages__page-render.vitest-report.json') : null;
+  let state = 'no report file';
+  if (file !== null && existsSync(file)) {
+    try {
+      const report = JSON.parse(readFileSync(file, 'utf8'));
+      const entry = (report.files ?? []).find((f) =>
+        String(f.file).endsWith('tests/render.test.ts'),
+      );
+      state = entry
+        ? `${entry.state} in ${entry.durationMs} ms (${JSON.stringify(entry.tests)})`
+        : 'not in the report';
+    } catch (err) {
+      state = `report unreadable: ${String(err)}`;
+    }
+  }
+  const passed = state.startsWith('passed ');
+  say(`render.test.ts: ${state}; profiles ${passed ? 'not printed (passed)' : 'printed'}`);
+  if (passed) return;
+  let text = '';
+  try {
+    text = readFileSync(join(out, `${label}.log`), 'utf8');
+  } catch {
+    text = '';
+  }
+  for (const l of text
+    .split(/\r?\n/)
+    .filter((l) =>
+      /after a time-out|less than or equal to 34000|TEST_PROFILE_NOT_REMOVED|TEST_RUN_NOT_REMOVED/.test(
+        l,
+      ),
+    )) {
+    say(`log: ${l.trim().slice(0, 300)}`);
+  }
+  printProfiles(say, 'sampler', tl, "the lot's start");
+}

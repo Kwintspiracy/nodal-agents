@@ -23,10 +23,11 @@
 // the lines say what happened.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { printProfiles, startSampler, stopTree, timeline } from './render-sampler.mjs';
 
 const say = (line) => console.log(`MEASURE render-ab ${line}`);
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -38,85 +39,6 @@ const BUDGET_MS = Number(process.env['RENDER_AB_BUDGET_MINUTES'] ?? '50') * 60_0
 // render.test.ts: TIMEOUT_DELAY_MS + SLOW_MACHINE_MARGIN_MS.
 const CASE_BOUND_MS = 4_000 + 30_000;
 const CASE = 'after a time-out';
-
-function sampler() {
-  const script = join(OUT, 'sampler.ps1');
-  writeFileSync(
-    script,
-    [
-      'while ($true) {',
-      '  $t = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
-      `  foreach ($p in Get-CimInstance Win32_Process -Filter "Name='chrome-headless-shell.exe' OR Name='chrome_crashpad_handler.exe'") {`,
-      '    [Console]::Out.WriteLine("$t`t$($p.ProcessId)`t$($p.ParentProcessId)`t$($p.Name)`t$($p.CommandLine)")',
-      '  }',
-      '  [Console]::Out.WriteLine("$t`tTICK")',
-      '  [Console]::Out.Flush()',
-      '  Start-Sleep -Milliseconds 1000',
-      '}',
-    ].join('\r\n'),
-  );
-  const lines = [];
-  let rest = '';
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
-    { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
-  );
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => {
-    const all = rest + chunk;
-    const parts = all.split(/\r?\n/);
-    rest = parts.pop() ?? '';
-    lines.push(...parts.filter((l) => l !== ''));
-  });
-  return { child, lines };
-}
-
-function stopTree(pid) {
-  return new Promise((resolve) => {
-    const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    k.on('close', () => resolve());
-    k.on('error', () => resolve());
-  });
-}
-
-/** The renderer profile a process carries: its user data dir, or its crashpad database. */
-function profileOf(name, cmd) {
-  const m =
-    /--user-data-dir=("?)([^"]+?)\1(?:\s|$)/.exec(cmd) ??
-    /--database=("?)([^"]+?)\1(?:\s|$)/.exec(cmd);
-  const dir = m ? m[2] : '<none>';
-  return name === 'chrome_crashpad_handler.exe' ? `crashpad ${dir}` : dir;
-}
-
-function timeline(lines, started) {
-  const byProfile = new Map();
-  let ticks = 0;
-  for (const line of lines) {
-    const [t, pid, ppid, name, ...cmdParts] = line.split('\t');
-    if (pid === 'TICK') {
-      ticks += 1;
-      continue;
-    }
-    const cmd = cmdParts.join('\t');
-    const at = (Number(t) - started) / 1000;
-    const key = profileOf(name, cmd);
-    const type =
-      /--type=(\S+)/.exec(cmd)?.[1] ??
-      (name === 'chrome_crashpad_handler.exe' ? 'crashpad' : 'browser');
-    const entry = byProfile.get(key) ?? { first: at, last: at, pids: new Map() };
-    entry.first = Math.min(entry.first, at);
-    entry.last = Math.max(entry.last, at);
-    const p = entry.pids.get(pid) ?? { ppid, type, first: at, last: at };
-    p.last = at;
-    entry.pids.set(pid, p);
-    byProfile.set(key, entry);
-  }
-  return { ticks, byProfile };
-}
 
 function runPass(mode, index) {
   const report = join(OUT, `pass-${index}-${mode}.json`);
@@ -134,7 +56,7 @@ function runPass(mode, index) {
     `--outputFile.json="${report}"`,
   ];
   return new Promise((resolve) => {
-    const s = sampler();
+    const s = startSampler(OUT, PASS_MS / 60_000 + 1);
     const started = Date.now();
     let output = '';
     let timedOut = false;
@@ -160,7 +82,7 @@ function runPass(mode, index) {
       const durationMs = Date.now() - started;
       // One more second of samples: what outlives the file.
       await new Promise((r) => setTimeout(r, 1_500));
-      await stopTree(s.child.pid);
+      await s?.stop();
       resolve({
         mode,
         index,
@@ -170,7 +92,7 @@ function runPass(mode, index) {
         output,
         report,
         started,
-        samples: s.lines,
+        samples: s?.lines ?? [],
       });
     });
     child.on('error', (err) => {
@@ -244,18 +166,7 @@ for (let pair = 1; pair <= PAIRS && !stoppedEarly; pair += 1) {
     say(
       `pass ${index} sampler: ${tl.ticks} samples, ${tl.byProfile.size} renderer profile(s) seen`,
     );
-    if (over) {
-      for (const [profile, e] of tl.byProfile) {
-        say(
-          `pass ${index} profile ${profile}: seen from ${e.first.toFixed(1)} s to ${e.last.toFixed(1)} s after the file's start`,
-        );
-        for (const [pid, p] of e.pids) {
-          say(
-            `pass ${index}   pid ${pid} parent ${p.ppid} --type=${p.type} from ${p.first.toFixed(1)} s to ${p.last.toFixed(1)} s`,
-          );
-        }
-      }
-    }
+    if (over) printProfiles(say, `pass ${index}`, tl, "the file's start");
     results[mode].push({
       index,
       ...c,
