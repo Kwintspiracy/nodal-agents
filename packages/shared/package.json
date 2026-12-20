@@ -24,6 +24,7 @@
     "./internal-git": "./src/internal-git.ts",
     "./process-state": "./src/process-state.ts",
     "./process-tree": "./src/process-tree.ts",
+    "./program-folder": "./src/program-folder.ts",
     "./real-path": "./src/real-path.ts"
   },
   "scripts": {
