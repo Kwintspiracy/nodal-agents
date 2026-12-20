@@ -7,8 +7,9 @@ name: CI Windows
 # each file the way the runner stops (job scopes closed, sandbox backends
 # released). Before its PR, this plays the SAME lots as ci.yml and
 # ci-windows.yml on Linux and Windows — the six `test` lots of each system, the
-# `.pg` step of the `build` job, `console-windows`, `sandbox-windows`, and a
-# Linux run interrupted by SIGINT (`interrupt-linux`) — and
+# `.pg` step of the `build` job, `console-windows`, `sandbox-windows`,
+# `root-refusal`, `windows-install-folder-refusals`, and a Linux run
+# interrupted by SIGINT or SIGTERM (`interrupt-linux`) — and
 # prints what they say, without ever turning red:
 #   - EVERY step, the `uses:` ones included, is `continue-on-error: true` and
 #     bounded by `timeout-minutes`;
@@ -210,14 +211,17 @@ jobs:
         run: node scripts/measure/test-profile-guard/summary.mjs up-stop-signals
 
   # ── A run interrupted by Ctrl+C (Linux) ──────────────────────────────────
-  # What a run that receives SIGINT leaves in the run's temporary directory:
-  # SIGINT to the main process alone, then to its process group as a terminal
-  # does (scripts/measure/test-profile-guard/interrupt.mjs).
+  # What a run that receives SIGINT or SIGTERM leaves in the run's temporary
+  # directory: SIGINT to the main process alone, then to its process group as a
+  # terminal does, then SIGTERM to the main process alone
+  # (scripts/measure/test-profile-guard/interrupt.mjs).
   interrupt-linux:
     name: measure interrupt (Linux)
     runs-on: ubuntu-24.04
-    # Steps: checkout 5 + pnpm 3 + node 5 + install 15 + interrupt 5 = 33, + 7.
-    timeout-minutes: 40
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 15 + interrupt 10 = 38, + 7.
+    # The interrupt step: three variants of at most 60 s waiting for the
+    # profiles, 30 s for the main process, 10 s after SIGKILL and 3 s.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         continue-on-error: true
@@ -241,7 +245,7 @@ jobs:
 
       - name: Interrupt a run
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: node scripts/measure/test-profile-guard/interrupt.mjs
 
   # ── ci.yml's `sandbox-windows` ──────────────────────────────────────────────
@@ -371,3 +375,140 @@ jobs:
           # The bound of the same command in main's workflows.
           CI_STEP_BOUND_MINUTES: '20'
         run: node scripts/measure/test-profile-guard/summary.mjs console-windows
+
+  # ── ci.yml's `root-refusal` (#1277) ─────────────────────────────────────────
+  # The database refused to root, played as real root in a container. In a
+  # container job `runner.temp` is the host's path: `$RUNNER_TEMP` is the same
+  # folder as mounted inside, and the lot's shell expands it.
+  root-refusal:
+    name: measure root-refusal
+    runs-on: ubuntu-24.04
+    container: node:24-bookworm
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 10 + lot 20 + check 1 +
+    # summary 2 = 46, + 7 for setup and post steps.
+    timeout-minutes: 53
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
+
+      - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
+
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          package-manager-cache: false
+          node-version: '24'
+
+      - name: Install dependencies
+        continue-on-error: true
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Lot root-refusal
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          NODAL_ROOT_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+          NODAL_MEASURE_PROFILE: '1'
+          LOT_COMMAND: >-
+            pnpm --filter nodal-agents exec vitest run src/tests/root-refusal-linux.test.ts
+            --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/root-refusal.json"
+        run: node scripts/measure/test-profile-guard/run-lot.mjs root-refusal
+
+      - name: Every case of the root file ran
+        continue-on-error: true
+        timeout-minutes: 1
+        run: >
+          node scripts/expect-tests-ran.mjs --no-skip "$RUNNER_TEMP/root-refusal.json"
+          apps/cli/src/tests/root-refusal-linux.test.ts
+
+      - name: Summary root-refusal
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          # The bound of the same command in main's workflows.
+          CI_STEP_BOUND_MINUTES: '20'
+        run: node scripts/measure/test-profile-guard/summary.mjs root-refusal
+
+  # ── ci-windows.yml's `windows-install-folder-refusals` (#1279) ──────────────
+  # One case turns on the delayed expansion of cmd for this account: the image's
+  # value is read first, and the `always()` step puts it back whatever happens.
+  windows-install-folder-refusals:
+    name: measure windows-install-folder-refusals
+    runs-on: windows-2025-vs2026
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 10 + read 1 + lot 40 +
+    # check 1 + put back 1 + summary 2 = 68, + 7 for setup and post steps.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
+
+      - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
+
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          package-manager-cache: false
+          node-version: '24'
+
+      - name: Install dependencies
+        continue-on-error: true
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile
+
+      - name: Delayed expansion of cmd as the image has it
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          $v = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Command Processor' -Name DelayedExpansion -ErrorAction SilentlyContinue
+          if ($null -ne $v) { [string]$v.DelayedExpansion | Out-File -Encoding ascii "$env:RUNNER_TEMP\delayed-expansion.txt" }
+          "image value: $(if ($null -ne $v) { $v.DelayedExpansion } else { 'absent' })"
+
+      - name: Lot windows-install-folder-refusals
+        continue-on-error: true
+        timeout-minutes: 40
+        env:
+          NODAL_INSTALL_FOLDER_PROBE: '1'
+          NODAL_CMD_SETTINGS_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+          NODAL_MEASURE_PROFILE: '1'
+          LOT_COMMAND: >-
+            pnpm --filter nodal-agents exec vitest run src/tests/install-folder-refusal-windows.test.ts
+            --reporter=verbose --reporter=json --outputFile=${{ runner.temp }}/install-folder.json
+        run: node scripts/measure/test-profile-guard/run-lot.mjs windows-install-folder-refusals
+
+      - name: Every case of the install folder file ran
+        continue-on-error: true
+        timeout-minutes: 1
+        run: >
+          node scripts/expect-tests-ran.mjs --no-skip ${{ runner.temp }}/install-folder.json
+          apps/cli/src/tests/install-folder-refusal-windows.test.ts
+
+      - name: Delayed expansion of cmd put back as the image has it
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          $key = 'HKCU:\Software\Microsoft\Command Processor'
+          Remove-ItemProperty -Path $key -Name DelayedExpansion -ErrorAction SilentlyContinue
+          $saved = "$env:RUNNER_TEMP\delayed-expansion.txt"
+          if (Test-Path $saved) { New-ItemProperty -Path $key -Name DelayedExpansion -PropertyType DWord -Value ([int](Get-Content $saved)) -Force | Out-Null }
+
+      - name: Summary windows-install-folder-refusals
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          # The bound of the same command in main's workflows.
+          CI_STEP_BOUND_MINUTES: '40'
+        run: node scripts/measure/test-profile-guard/summary.mjs windows-install-folder-refusals
