@@ -3,27 +3,34 @@
 //
 // La promesse du bac à sable tient en une phrase : quand la fermeture rend la
 // main, tout ce qu'il a démarré est fermé ou nommé une fois, et ce qui arrive
-// ensuite est fermé à son arrivée. Elle était tenue par quatre propriétaires,
-// chacun avec sa fermeture, sa borne et sa règle « dit une fois », et un ordre
-// entre eux gardé par convention. Elle l'est ici par un seul registre :
+// ensuite est fermé à son arrivée. Elle était tenue par quatre propriétaires
+// (la relâche du backend, la session de la sonde, l'enrobage du proxy, le
+// courtier), chacun avec sa fermeture, sa borne et sa règle « dit une fois »,
+// et un ordre entre eux gardé par convention. Elle l'est ici par un seul
+// registre :
 //
 //   - chaque départ se déclare AVANT d'être attendu (`own`), avec ce qui le
-//     ferme et un RANG : la fermeture va du plus petit rang au plus grand ;
-//   - une attente qui peut figer se déclare aussi (`until`) : elle rend la
-//     main dès la fermeture, et elle est nommée si elle n'a pas répondu ;
-//   - une portée (`scope`, la sonde) est un propriétaire dans le propriétaire,
-//     fermé à son rang, ou plus tôt par son propre signal ;
+//     ferme et un RANG : la fermeture va du plus petit rang au plus grand.
+//     Ce qui arrive après le début de la fermeture est fermé à l'arrivée, par
+//     le registre, et n'est jamais rendu à celui qui l'a démarré ;
+//   - une attente qui peut figer se déclare (`until`) : elle rend la main dès
+//     la fermeture, et elle est nommée si elle n'a pas répondu à la borne.
+//     C'est par elle qu'un départ encore en cours est nommé : par celui qui
+//     l'attend, avec ses mots ;
+//   - une portée (`scope`, la sonde) est un propriétaire tenu par le
+//     propriétaire, fermé à son rang, ou plus tôt par son propre signal ;
 //   - `close` : UNE fois, dans UNE borne qui part quand elle commence. Un rang
 //     part quand les rangs plus petits ont fini, et au plus tard quand il ne
 //     reste de la borne que ce dont il a besoin (`needsMs`). Ce qui reste à la
 //     borne est dit UNE fois, ensemble, sous le code du propriétaire ;
-//   - ce qui arrive après la fermeture est fermé à l'arrivée, par le registre.
-//     Pendant qu'une fermeture parcourt le registre, c'est elle qui l'attend
-//     et le nomme ; ensuite, il est fermé seul, dans une borne à lui, et dit
-//     seul s'il n'a pas pu l'être.
+//   - ce qui arrive après la fermeture : pendant qu'une fermeture parcourt le
+//     registre, c'est elle qui l'attend et le nomme ; ensuite il est fermé
+//     seul, dans une borne à lui, et dit seul s'il n'a pas pu l'être.
 //
 // Quand une portée et son parent se ferment en même temps, c'est la fermeture
 // la plus extérieure qui parle : rien n'est dit deux fois.
+//
+// Rien ici ne connaît MXC : tout backend passe par là.
 
 import type { SandboxLog } from './types';
 
@@ -76,11 +83,14 @@ export interface OwnOptions {
 }
 
 export interface OwnerOptions {
-  /** Où dire ce qui n'a pas pu être fermé. */
-  readonly log: SandboxLog;
-  /** Le code sous lequel CE propriétaire le dit. */
+  /** Le code sous lequel CE propriétaire dit ce qu'il n'a pas pu fermer. */
   readonly failedCode: string;
   readonly boundMs: number;
+  /**
+   * Où le dire. Un propriétaire racine peut le recevoir à sa fermeture
+   * (`close`) : la relâche d'un backend reçoit le journal de qui la demande.
+   */
+  readonly log?: SandboxLog;
   /** Fermé dès que ce signal tombe (la sonde, à son échéance). */
   readonly signal?: AbortSignal;
 }
@@ -89,12 +99,12 @@ export class Owner {
   private readonly controller = new AbortController();
   private readonly held = new Set<Held>();
   private readonly waits = new Set<Wait>();
-  /** Les départs pas encore arrivés : la fermeture les attend, dans sa borne. */
-  private starting = 0;
+  private readonly failures = new Map<Held, string>();
   private closing: Promise<void> | undefined;
   /** Les rangs fermés, dans la borne : ce qu'attend le rang suivant du parent. */
   private ranksDone: Promise<void> = Promise.resolve();
   private walked = false;
+  private log: SandboxLog | undefined;
   private readonly whenChanged: (() => void)[] = [];
 
   constructor(
@@ -102,6 +112,7 @@ export class Owner {
     /** La portée de qui : posé avant tout, son signal pouvant déjà être tombé. */
     private readonly parent: Owner | null = null,
   ) {
+    this.log = opts.log;
     const s = opts.signal;
     if (s?.aborted) void this.close(s.reason);
     else s?.addEventListener('abort', () => void this.close(s.reason), { once: true });
@@ -118,11 +129,11 @@ export class Owner {
   }
 
   /**
-   * `starting` est à ce propriétaire dès maintenant, avant d'être arrivé. Ce
-   * qu'il rend est fermé par `close` à la fermeture, ou à l'arrivée s'il
-   * arrive après. `endsBy` : la chose finit d'elle-même (une commande qui
-   * sort), et n'est alors plus à fermer. Rend `starting`, sauf fermeture :
-   * la promesse rejette alors avec sa raison.
+   * `starting` est à ce propriétaire dès maintenant. Ce qu'il rend est fermé
+   * par `close` à la fermeture, ou à l'arrivée s'il arrive après : la promesse
+   * rejette alors avec la raison de la fermeture, et la chose n'est jamais
+   * rendue. `endsBy` : la chose finit d'elle-même (une commande qui sort), et
+   * n'est alors plus à fermer.
    */
   own<T>(
     what: string,
@@ -130,20 +141,11 @@ export class Owner {
     close: (value: T) => Promise<unknown>,
     opts: OwnOptions & { readonly endsBy?: (value: T) => Promise<unknown> },
   ): Promise<T> {
-    this.starting++;
-    const arrived = starting.then(
-      (value) => {
-        this.starting--;
-        this.hold(what, opts, () => close(value), null, opts.endsBy?.(value));
-        return value;
-      },
-      (e: unknown) => {
-        this.starting--;
-        this.changed();
-        throw e;
-      },
-    );
-    return this.untilClosed(arrived);
+    return starting.then((value) => {
+      this.hold(what, opts, () => close(value), null, opts.endsBy?.(value));
+      this.assertOpen();
+      return value;
+    });
   }
 
   /** Attend `work`, sauf fermeture ; une attente sans réponse à la borne est nommée. */
@@ -154,14 +156,32 @@ export class Owner {
       this.waits.delete(w);
       this.changed();
     });
-    return this.untilClosed(settled);
+    const s = this.controller.signal;
+    if (s.aborted) {
+      settled.catch(() => undefined);
+      return Promise.reject(s.reason);
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(s.reason);
+      s.addEventListener('abort', onAbort, { once: true });
+      settled.then(
+        (value) => {
+          s.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (e: unknown) => {
+          s.removeEventListener('abort', onAbort);
+          reject(e);
+        },
+      );
+    });
   }
 
   /**
    * Une portée : un propriétaire tenu par celui-ci, à `rank`, fermé avec lui,
-   * ou plus tôt quand `signal` tombe. Elle dit seule ce qu'elle n'a pas rangé,
-   * sous son code, sauf quand une fermeture qui la contient est en cours :
-   * c'est alors celle-là qui le dit.
+   * ou plus tôt quand son `signal` tombe. Elle dit seule ce qu'elle n'a pas
+   * rangé, sous son code, sauf quand une fermeture qui la contient est en
+   * cours : c'est alors celle-là qui le dit.
    */
   scope(what: string, rank: number, opts: OwnerOptions): Owner {
     const child = new Owner(opts, this);
@@ -178,7 +198,8 @@ export class Owner {
   }
 
   /** LA fermeture : une fois, dans sa borne, et ce qui reste est dit une fois. */
-  close(reason?: unknown): Promise<void> {
+  close(reason?: unknown, log?: SandboxLog): Promise<void> {
+    if (log) this.log ??= log;
     return (this.closing ??= this.walk(reason));
   }
 
@@ -230,21 +251,20 @@ export class Owner {
     this.controller.abort(reason ?? new Error('closed'));
     const boundMs = this.opts.boundMs;
     const bound = boundOf(boundMs);
-    const latest: { clear: () => void }[] = [bound];
+    const timers: { clear: () => void }[] = [bound];
     const byRank = new Map<number, Held[]>();
     for (const h of this.held) byRank.set(h.rank, [...(byRank.get(h.rank) ?? []), h]);
     let lower: Promise<unknown> = Promise.resolve();
     for (const rank of [...byRank.keys()].sort((a, b) => a - b)) {
       const these = byRank.get(rank) ?? [];
-      const need = Math.max(0, ...these.map((h) => h.needsMs));
-      const last = boundOf(Math.max(0, boundMs - need));
-      latest.push(last);
-      const go = Promise.race([lower, last.reached]);
+      const latest = boundOf(Math.max(0, boundMs - Math.max(0, ...these.map((h) => h.needsMs))));
+      timers.push(latest);
+      const go = Promise.race([lower, latest.reached]);
       lower = go.then(() => Promise.all(these.map((h) => this.shut(h))));
     }
     this.ranksDone = Promise.race([lower, bound.reached]).then(() => undefined);
     await Promise.race([Promise.all([lower, this.idle()]), bound.reached]);
-    for (const t of latest) t.clear();
+    for (const t of timers) t.clear();
     this.walked = true;
     if (this.speaker() === this) this.say(`not ended within ${boundMs / 1000} s`);
   }
@@ -263,7 +283,7 @@ export class Owner {
       bound.clear();
       if (failed === null || h.said || h.scope) return;
       h.said = true;
-      this.opts.log(this.opts.failedCode, { remaining: [`${h.what}: ${failed}`] });
+      this.tell([`${h.what}: ${failed}`]);
     })();
   }
 
@@ -281,20 +301,27 @@ export class Owner {
   /** Dit, une fois, ce que ce propriétaire et ses portées n'ont pas rangé. */
   private say(notEnded: string): void {
     const remaining = this.leftovers(notEnded);
-    if (remaining.length > 0) this.opts.log(this.opts.failedCode, { remaining });
+    if (remaining.length > 0) this.tell(remaining);
+  }
+
+  private tell(remaining: string[]): void {
+    if (!this.log) {
+      // Un propriétaire sans journal est une faute de câblage : elle se voit.
+      throw new Error(`${this.opts.failedCode}: no log to say ${remaining.join('; ')}`);
+    }
+    this.log(this.opts.failedCode, { remaining });
   }
 
   private leftovers(notEnded: string): string[] {
     const out: string[] = [];
-    const held = [...this.held].sort((a, b) => a.rank - b.rank);
-    for (const h of held) {
+    for (const h of [...this.held].sort((a, b) => a.rank - b.rank)) {
       if (h.scope) {
         out.push(...h.scope.leftovers(notEnded));
         continue;
       }
       if (h.said) continue;
       h.said = true;
-      out.push(`${h.what}: ${this.failureOf(h) ?? notEnded}`);
+      out.push(`${h.what}: ${this.failures.get(h) ?? notEnded}`);
     }
     for (const w of this.waits) {
       if (w.said) continue;
@@ -304,14 +331,7 @@ export class Owner {
     return out;
   }
 
-  /** Le texte d'une fermeture qui a échoué, déjà connu ; `undefined` sinon. */
-  private failureOf(h: Held): string | undefined {
-    return this.failures.get(h);
-  }
-
-  private readonly failures = new Map<Held, string>();
-
-  /** Plus rien en cours, ici ni dans ses portées : ni départ, ni attente, ni fermeture. */
+  /** Plus rien en cours, ici ni dans ses portées : ni attente, ni fermeture. */
   private idle(): Promise<void> {
     return new Promise((resolve) => {
       const check = (): void => {
@@ -322,43 +342,21 @@ export class Owner {
     });
   }
 
-  private isEmpty(): boolean {
-    for (const h of this.held) if (!h.scope || !h.scope.isEmpty()) return false;
-    return this.waits.size === 0 && this.starting === 0;
-  }
-
   private isIdle(): boolean {
-    if (this.starting > 0 || this.waits.size > 0) return false;
+    if (this.waits.size > 0) return false;
     for (const h of this.held) {
       if (h.scope ? !h.scope.isIdle() : h.closing !== null && !this.failures.has(h)) return false;
     }
     return true;
   }
 
+  private isEmpty(): boolean {
+    for (const h of this.held) if (!h.scope || !h.scope.isEmpty()) return false;
+    return this.waits.size === 0;
+  }
+
   private changed(): void {
     for (const f of this.whenChanged.splice(0)) f();
     this.parent?.changed();
-  }
-
-  private untilClosed<T>(work: Promise<T>): Promise<T> {
-    const s = this.controller.signal;
-    if (s.aborted) {
-      work.catch(() => undefined);
-      return Promise.reject(s.reason);
-    }
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = (): void => reject(s.reason);
-      s.addEventListener('abort', onAbort, { once: true });
-      work.then(
-        (value) => {
-          s.removeEventListener('abort', onAbort);
-          resolve(value);
-        },
-        (e: unknown) => {
-          s.removeEventListener('abort', onAbort);
-          reject(e);
-        },
-      );
-    });
   }
 }

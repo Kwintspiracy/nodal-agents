@@ -67,7 +67,7 @@ export {
   SandboxProbeAbandoned,
   _setProcessSandboxForTests,
 } from './status';
-export { ProbeSession, SANDBOX_PROBE_CLEANUP_MS } from './probe-session';
+export { SANDBOX_PROBE_CLEANUP_MS } from './lifecycle';
 export {
   JobProcessScope,
   type OwnedProcessOptions,

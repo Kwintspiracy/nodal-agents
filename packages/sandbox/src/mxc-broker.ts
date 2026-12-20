@@ -297,7 +297,7 @@ interface Pending {
  * Un courtier qui achèverait sa sortie à sa borne avec un hôte encore en vie
  * n'a jamais été observé, et aucun test ne le prouve.
  * Si l'arrêt par la poignée échouait lui aussi, `close()` attendrait la fin
- * du courtier sans borne ; c'est la relâche du backend (`releaseWithin`) qui
+ * du courtier sans borne ; c'est la relâche du backend (lifecycle.ts) qui
  * borne alors l'attente, rend la main à sa borne et nomme le courtier comme
  * non fini. Le courtier et son hôte resteraient en vie.
  */

@@ -53,7 +53,7 @@ import {
   type SandboxLimitCode,
 } from '@nodal-agents/shared/sandbox-settings';
 import { sandboxDeniedPaths, nodalDeniedEndpoints, NodalPortsUnknown } from './policy';
-import { ProbeSession, releaseWithin } from './probe-session';
+import { Owner, SANDBOX_PROBE_CLEANUP_MS, SANDBOX_RELEASE_MS } from './lifecycle';
 import { startNodalProxy, type NodalProxy } from './proxy';
 import { ensureJobHostScript, sandboxHostDir } from './job-host';
 import { HostJobContainer, definedEnv } from './host-container';
@@ -241,36 +241,52 @@ const PROBE_STDERR_MAX = 400;
 
 /**
  * Lance une commande d'épreuve dans un conteneur, draine ses flux, rend sa fin
- * et son stderr. La commande est à la session de la sonde : un abandon rend la
- * main, et le ménage la tue.
+ * et son stderr. La commande est à la portée de la sonde (`probe`) : sa
+ * fermeture rend la main, et la tue.
  */
 async function runProbeCommand(
   container: JobContainer,
   command: string,
   env: Record<string, string | undefined>,
-  session: ProbeSession,
+  probe: Owner,
 ): Promise<ProbeRun> {
-  const proc = await startProbeCommand(container, command, env, session);
+  const proc = await startProbeCommand(container, command, env, probe);
   proc.stdout?.resume();
   let stderr = '';
   proc.stderr?.on('data', (chunk: Buffer | string) => {
     if (stderr.length < PROBE_STDERR_MAX) stderr += String(chunk);
   });
-  const end = await session.until(proc.done, 'a probe command');
+  const end = await probe.until(proc.done, 'a probe command');
   return { end, stderr: stderr.trim().slice(0, PROBE_STDERR_MAX) };
 }
 
-/** Démarre une commande d'épreuve, adoptée par la session (à l'heure ou en retard). */
+/**
+ * Démarre une commande d'épreuve, à la portée de la sonde dès son départ : au
+ * rang 0, tuée avant que les conteneurs ne se ferment (une commande tuée par
+ * son hôte avant qu'il ne parte ne lui survit pas). Une commande qui finit
+ * seule n'est plus à fermer.
+ */
 function startProbeCommand(
   container: JobContainer,
   command: string,
   env: Record<string, string | undefined>,
-  session: ProbeSession,
+  probe: Owner,
 ): Promise<StartedProcess> {
-  return session.until(
-    container.start({ target: { command }, cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows', env }),
+  return probe.until(
+    probe.own(
+      'a probe command',
+      container.start({
+        target: { command },
+        cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
+        env,
+      }),
+      (proc) => {
+        proc.kill();
+        return proc.done;
+      },
+      { rank: 0, endsBy: (proc) => proc.done },
+    ),
     'starting a probe command',
-    (proc) => session.adoptProcess(proc),
   );
 }
 
@@ -600,7 +616,7 @@ function connectFromHost(port: number, nonce: string): Promise<IngressSeen> {
  */
 export async function hostIngressCheck(
   start: (command: string) => Promise<StartedProcess>,
-  /** Rend la main à l'abandon de la sonde (`ProbeSession.until`). */
+  /** Rend la main à la fermeture de la sonde (`Owner.until`). */
   until: <T>(work: Promise<T>, what: string) => Promise<T> = (work) => work,
 ): Promise<string | null> {
   const unverified = (what: string): string =>
@@ -638,7 +654,7 @@ export interface ProbeMeasureContext {
   run(command: string): Promise<ProbeRun>;
   /** Démarre une commande d'épreuve qui reste vivante (un écouteur). */
   start(command: string): Promise<StartedProcess>;
-  /** Attend, sauf abandon de la sonde (`ProbeSession.until`). */
+  /** Attend, sauf fermeture de la sonde (`Owner.until`). */
   until<T>(work: Promise<T>, what: string): Promise<T>;
   /** Le signal de la sonde : abattu à son échéance. */
   readonly signal: AbortSignal;
@@ -746,17 +762,15 @@ export function mxcBackend(
    */
   measures: readonly ProbeMeasure[] = PROBE_MEASURES,
 ): SandboxBackend {
-  // CE QUE LE BACKEND TIENT pour le processus : le courtier, le proxy, un
-  // téléchargement du Node du courtier, la session de sa sonde. `release` les
-  // relâche, par un seul chemin (#1243) ; `lifetime` est abattu alors, et plus
-  // rien n'est lancé ensuite.
-  const lifetime = new AbortController();
+  // CE QUE LE BACKEND TIENT pour le processus (#1265) : UN propriétaire
+  // (lifecycle.ts). Chaque départ s'y déclare avant d'être attendu, à son
+  // rang : le proxy (0, il n'attend personne), la portée de la sonde (1 : ses
+  // commandes, puis ses conteneurs), le courtier (2, qui tient les conteneurs
+  // et ferme après eux, au plus tard quand il ne reste que son délai de
+  // grâce). `release` le ferme ; plus rien n'est lancé ensuite, et ce qui
+  // arrive après est fermé à l'arrivée.
   const RELEASED = 'SANDBOX_RELEASED: the sandbox is unavailable for this process and was released';
-  const notReleased = (): void => {
-    if (lifetime.signal.aborted) throw new SandboxStartError(RELEASED);
-  };
-  let probeSession: ProbeSession | undefined;
-  let released: Promise<void> | undefined;
+  const owner = new Owner({ failedCode: 'SANDBOX_RELEASE_FAILED', boundMs: SANDBOX_RELEASE_MS });
   // Le SDK, côté runner, ne sert qu'à `getPlatformSupport` : son chargement est
   // un `import()` et cet appel est synchrone (execFileSync, mis en cache par le
   // SDK) ; rien de ce chargement ne reste ouvert une fois fini.
@@ -769,20 +783,18 @@ export function mxcBackend(
   let brokerClient: MxcBroker | undefined;
   // Le proxy côté hôte, démarré une fois en régime `proxy`. Il refuse les
   // ports de Nodal, lus de la vraie config du runner (nodalDeniedEndpoints).
+  // Son démarrage reçoit le signal du propriétaire ; un proxy fourni qui
+  // l'ignore et arrive après la relâche est fermé à l'arrivée, par le
+  // propriétaire, avant que quiconque le reçoive.
   let proxyOnce: Promise<NodalProxy> | undefined;
-  /** Le proxy, une fois démarré (avant toute relâche). */
-  let proxyUp: NodalProxy | undefined;
-  // Le démarrage reçoit la vie du backend, et ce qui arrive APRÈS la relâche
-  // est rangé à l'arrivée, par celui qui le reçoit : le proxy de Nodal n'écoute
-  // alors jamais ; un proxy fourni qui ignore le signal est fermé ici avant que
-  // quiconque le reçoive.
   const proxy = (): Promise<NodalProxy> => {
-    notReleased();
-    return (proxyOnce ??= startProxy(lifetime.signal).then(async (p) => {
-      if (!lifetime.signal.aborted) return (proxyUp = p);
-      await p.close();
-      throw lifetime.signal.reason;
-    }));
+    owner.assertOpen();
+    return (proxyOnce ??= owner.own(
+      'the sandbox proxy',
+      startProxy(owner.signal),
+      (p) => p.close(),
+      { rank: 0 },
+    ));
   };
   const setup = async (): Promise<NetworkSetup> =>
     networkPolicy === 'proxy'
@@ -795,65 +807,73 @@ export function mxcBackend(
   const brokerNodePath = (): Promise<string> =>
     typeof brokerNode === 'string'
       ? Promise.resolve(brokerNode)
-      : ensureBrokerNode({ ...brokerNode, signal: lifetime.signal });
-  const broker = (nodePath: string): MxcBroker => {
-    notReleased();
-    return (brokerClient ??= new MxcBroker(
+      : ensureBrokerNode({ ...brokerNode, signal: owner.signal });
+  const broker = async (nodePath: string): Promise<MxcBroker> => {
+    owner.assertOpen();
+    if (brokerClient) return brokerClient;
+    const made = new MxcBroker(
       sdkFrom,
       nodePath,
       typeof brokerNode === 'string' ? undefined : pinnedBrokerNodeSha(brokerNode),
-    ));
+    );
+    brokerClient = made;
+    return owner.own('the sandbox broker', Promise.resolve(made), (b) => b.close(), {
+      rank: 2,
+      needsMs: BROKER_STOP_GRACE_MS + 1_000,
+    });
   };
 
   /**
-   * Ouvre un conteneur. Celui de la SONDE est à sa session (`session`) :
-   * chaque attente rend la main à l'abandon, et le conteneur, adopté dès qu'il
-   * existe (avant son initialisation, et même s'il arrive en retard), est
-   * fermé par le ménage de la session. Sans session (le conteneur d'un job),
-   * c'est son propriétaire qui le ferme.
+   * Ouvre un conteneur. Celui de la SONDE est à sa portée (`scope`) : chaque
+   * attente rend la main à sa fermeture, et le conteneur, à elle dès sa
+   * demande (avant son initialisation, et même s'il arrive en retard), est
+   * fermé par elle. Sans portée (le conteneur d'un job), c'est le job qui le
+   * tient (`JobProcessScope`, job-scope.ts) et le ferme.
    */
   const open = async (
     writableRoots: readonly string[],
     env: Readonly<Record<string, string | undefined>>,
     readableRoots: readonly string[],
-    session: ProbeSession | null,
+    scope: Owner | null,
   ): Promise<JobContainer> => {
     const until = <T>(work: Promise<T>, what: string): Promise<T> =>
-      session ? session.until(work, what) : work;
-    notReleased();
+      scope ? scope.until(work, what) : work;
+    owner.assertOpen();
     try {
       await until(sdk(), 'loading the MXC SDK');
     } catch (e) {
-      if (session?.signal.aborted) throw e;
+      if (scope?.signal.aborted) throw e;
       throw new SandboxStartError(messageOf(e));
     }
     const environment = definedEnv(env);
     let container: HostJobContainer;
     try {
       const net = await until(setup(), 'starting the sandbox proxy');
-      const b = broker(await until(brokerNodePath(), "fetching the broker's Node"));
-      // L'ouverture de la sonde s'ANNULE à son abandon : la demande quitte le
+      const b = await broker(await until(brokerNodePath(), "fetching the broker's Node"));
+      // L'ouverture de la sonde s'ANNULE à sa fermeture : la demande quitte le
       // courtier, qui tue de son côté un conteneur qui s'ouvrirait quand même.
-      container = new HostJobContainer(
-        await b.open(
+      const opening = b
+        .open(
           hostRequest(ensureJobHostScript(), writableRoots, environment, net, readableRoots),
-          session?.signal,
-        ),
-      );
+          scope?.signal,
+        )
+        .then((c) => new HostJobContainer(c));
+      container = await (scope
+        ? scope.own('the probe container', opening, (c) => c.close(), { rank: 1 })
+        : opening);
     } catch (e) {
-      if (session?.signal.aborted) throw e;
+      if (scope?.signal.aborted) throw e;
       if (e instanceof BrokerNodeUnavailable || e instanceof NodalPortsUnknown) {
         throw new SandboxStartError(e.message, e.code);
       }
       throw e instanceof SandboxStartError ? e : new SandboxStartError(messageOf(e));
     }
-    session?.adoptContainer(container);
     try {
       await until(container.init(environment), 'starting the container host');
     } catch (e) {
-      if (session?.signal.aborted) throw e;
-      // Celui de la sonde est fermé par son ménage ; celui d'un job, ici.
-      if (!session) await container.close();
+      if (scope?.signal.aborted) throw e;
+      // Celui de la sonde est fermé par sa portée ; celui d'un job, ici.
+      if (!scope) await container.close();
       throw e instanceof SandboxStartError ? e : new SandboxStartError(messageOf(e));
     }
     return container;
@@ -865,13 +885,18 @@ export function mxcBackend(
   ): Promise<JobContainer> => open(writableRoots, env, readableRoots, null);
 
   const probe = async (signal: AbortSignal, log: SandboxLog): Promise<SandboxStatus> => {
-    // Tout ce que la sonde lance est à sa session : à son échéance
-    // (`signal`, status.ts), le même ménage que sa fin normale le range.
-    const session = new ProbeSession(signal, log);
-    probeSession = session;
+    // Tout ce que la sonde lance est à sa portée, tenue par le propriétaire
+    // du backend au rang 1 : à son échéance (`signal`, status.ts), la même
+    // fermeture que sa fin normale le range ; à la relâche, le propriétaire.
+    const scope = owner.scope('the probe', 1, {
+      failedCode: 'SANDBOX_PROBE_CLEANUP_FAILED',
+      boundMs: SANDBOX_PROBE_CLEANUP_MS,
+      log,
+      signal,
+    });
     let m: MxcModule;
     try {
-      m = await session.until(sdk(), 'loading the MXC SDK');
+      m = await scope.until(sdk(), 'loading the MXC SDK');
     } catch (e) {
       if (signal.aborted) throw signal.reason;
       return { state: 'unavailable', code: 'SANDBOX_BACKEND_MISSING', reason: messageOf(e) };
@@ -926,8 +951,8 @@ export function mxcBackend(
     const weaknesses: string[] = [];
     const operation: string[] = [];
     try {
-      const box = await open([], env, [], session);
-      const selfTest = await runProbeCommand(box, 'exit 0', env, session);
+      const box = await open([], env, [], scope);
+      const selfTest = await runProbeCommand(box, 'exit 0', env, scope);
       if (selfTest.end.kind !== 'exit' || selfTest.end.exitCode !== 0) {
         return {
           state: 'unavailable',
@@ -951,9 +976,9 @@ export function mxcBackend(
       // faiblesse, ou ce que la machine fait d'un serveur, est une limite
       // nommée, le reste du confinement tient.
       if (networkPolicy === 'proxy') {
-        const url = new URL((await session.until(proxy(), 'starting the sandbox proxy')).url);
+        const url = new URL((await scope.until(proxy(), 'starting the sandbox proxy')).url);
         const run = (command: string): Promise<ProbeRun> =>
-          runProbeCommand(box, command, env, session);
+          runProbeCommand(box, command, env, scope);
         const reach = await run(connectCommand('127.0.0.1', Number(url.port)));
         if (reach.end.kind !== 'exit' || reach.end.exitCode !== 0) {
           return {
@@ -964,8 +989,8 @@ export function mxcBackend(
         }
         const ctx: ProbeMeasureContext = {
           run,
-          start: (command) => startProbeCommand(box, command, env, session),
-          until: (work, what) => session.until(work, what),
+          start: (command) => startProbeCommand(box, command, env, scope),
+          until: (work, what) => scope.until(work, what),
           signal,
         };
         for (const m of measures) {
@@ -986,10 +1011,10 @@ export function mxcBackend(
       }
       return { state: 'unavailable', code: 'SANDBOX_SELF_TEST_FAILED', reason: messageOf(e) };
     } finally {
-      // LE ménage de la session, le même qu'à l'abandon : borné, et ce qu'il
-      // n'a pas pu faire est dit (SANDBOX_PROBE_CLEANUP_FAILED). L'état ne
-      // l'attend pas.
-      void session.cleanup();
+      // LA fermeture de la portée, la même qu'à l'abandon : bornée, et ce
+      // qu'elle n'a pas pu faire est dit (SANDBOX_PROBE_CLEANUP_FAILED).
+      // L'état ne l'attend pas.
+      void scope.close();
     }
     return {
       state: 'available',
@@ -1003,35 +1028,17 @@ export function mxcBackend(
   };
 
   /**
-   * LA RELÂCHE (#1243) : le bac à sable est indisponible pour ce processus.
-   * `lifetime` est abattu (plus rien ne se lance ; un téléchargement du Node du
-   * courtier s'arrête), puis `releaseWithin`, dans UNE borne : le proxy fermé
-   * tout de suite (même s'il démarre encore : fermé dès qu'il a démarré), le
-   * ménage de la sonde (ses commandes, puis ses conteneurs), puis le courtier,
-   * au plus tard quand il ne reste que son délai de grâce ; ce qui reste à la
-   * borne est dit une fois (`SANDBOX_RELEASE_FAILED`).
+   * LA RELÂCHE (#1243, #1265) : le bac à sable est indisponible pour ce
+   * processus. Le propriétaire se ferme : plus rien ne se lance (un
+   * téléchargement du Node du courtier s'arrête), puis, dans UNE borne
+   * (`SANDBOX_RELEASE_MS`), ses rangs : le proxy tout de suite, la portée de
+   * la sonde (ses commandes, puis ses conteneurs), puis le courtier, au plus
+   * tard quand il ne reste que son délai de grâce. Ce qui reste à la borne
+   * est dit une fois (`SANDBOX_RELEASE_FAILED`), et une seconde relâche est
+   * la première.
    */
   const release = (log: SandboxLog): Promise<void> =>
-    (released ??= (async (): Promise<void> => {
-      lifetime.abort(new SandboxStartError(RELEASED));
-      const up = proxyUp;
-      await releaseWithin(
-        {
-          // Le proxy déjà à l'écoute est fermé tout de suite ; celui qui démarre
-          // encore se range à son arrivée (ci-dessus) : rien à attendre ici.
-          now: up ? [{ what: 'the sandbox proxy', close: () => up.close() }] : [],
-          ...(probeSession ? { session: probeSession } : {}),
-          after: [
-            {
-              what: 'the sandbox broker',
-              close: () => brokerClient?.close() ?? Promise.resolve(),
-            },
-          ],
-          afterNeedsMs: BROKER_STOP_GRACE_MS + 1_000,
-        },
-        log,
-      );
-    })());
+    owner.close(new SandboxStartError(RELEASED), log);
 
   return { probe, openContainer, release };
 }

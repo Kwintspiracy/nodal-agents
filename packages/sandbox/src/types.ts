@@ -168,9 +168,9 @@ export interface SandboxBackend {
    * dans ce processus. Ensuite le backend ne retient plus rien : aucune
    * demande en attente, aucun processus auxiliaire, aucun serveur à l'écoute,
    * aucun minuteur. UNE borne, qui part quand la relâche commence ; ce qui
-   * reste à la borne (sa sonde comprise : son ménage est repris par la
-   * relâche) est dit UNE fois dans `log` (`SANDBOX_RELEASE_FAILED`,
-   * `releaseWithin`, probe-session.ts). Une fois relâché, le backend n'ouvre plus de
+   * reste à la borne (sa sonde comprise : sa portée est tenue par le
+   * propriétaire du backend) est dit UNE fois dans `log`
+   * (`SANDBOX_RELEASE_FAILED`, lifecycle.ts). Une fois relâché, le backend n'ouvre plus de
    * conteneur. Ne rejette jamais.
    */
   release(log: SandboxLog): Promise<void>;
