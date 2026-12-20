@@ -97,7 +97,6 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { installedPorts, pickFreePort, watchProcess } from '@nodal-agents/test-kit';
 import { ipv6LoopbackNotice } from '../lib/loopback.ts';
 import { answerStrangers, portConflictRefusal } from '../lib/ports.ts';
-import { processSnapshotWin } from '../lib/processes.ts';
 import { processTable } from './process-table-available.ts';
 import {
   chooseProcessReader,
@@ -106,6 +105,13 @@ import {
   type ReadProcess,
   type StopResult,
 } from './processes-left.ts';
+import { readTableUntilAnswered } from './table-question.ts';
+
+// The process table is read through readTableUntilAnswered (#1330): asked again
+// while it does not answer, within QT = TABLE_QUESTIONS_BUDGET_MS (60 s, pinned
+// in table-question.test.ts). A case reads it twice at most (`processesLeft`,
+// then `stopConfirmed`'s one reading again): what it had, plus 2 x QT, written
+// as a number.
 
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'nodal-up-refuses-'));
@@ -300,9 +306,12 @@ function environMarks(pids: readonly number[] | null, mark: string): Map<number,
   return found;
 }
 
-/** The Windows process table, read now: creation tick by number. Throws when it did not answer. */
+/**
+ * The Windows process table, read now (asked again while it does not answer):
+ * creation tick by number. Throws when it does not list this test.
+ */
 async function tableTicks(): Promise<Map<number, string>> {
-  const table = await processSnapshotWin();
+  const table = await readTableUntilAnswered('the table, read again before a stop');
   if (!table.has(process.pid)) {
     throw new Error('the process table read did not list this test itself');
   }
@@ -329,7 +338,9 @@ async function processesLeft(install: Install, run: UpRun): Promise<ReadProcess[
   // The process table: an orphan keeps its parent's pid there, and so does a
   // stranger whose dead parent had the same number. Only what was created at
   // or after the witness counts.
-  const table = await processSnapshotWin();
+  const table = await readTableUntilAnswered(
+    `the table, after \`up\` (pid ${String(run.pid)}) exited`,
+  );
   const witness = run.witness?.pid === undefined ? undefined : table.get(run.witness.pid);
   if (!table.has(process.pid) || witness === undefined || witness.ppid !== process.pid) {
     throw new Error(
@@ -452,7 +463,7 @@ describe.skipIf(V6_ABSENT !== null)(
         },
         run.output,
       ).toEqual({ exitCode: 1, refused: 1, ...nothingLeft(install) });
-    }, 120_000);
+    }, 240_000); // 120 s + 2 readings x QT
 
     it(`[::1] of the database port and of the web port held: the database one is said and not refused, the web one refused, in that order, once each${READER_SAID}`, async () => {
       const install = await newInstall('database-and-web-held');
@@ -501,6 +512,6 @@ describe.skipIf(V6_ABSENT !== null)(
         saidBeforeRefused: !WIN,
         ...nothingLeft(install),
       });
-    }, 120_000);
+    }, 240_000); // 120 s + 2 readings x QT
   },
 );
