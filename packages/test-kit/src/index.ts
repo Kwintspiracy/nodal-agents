@@ -49,6 +49,7 @@ export * from './source-files';
 export * from './real-postgres';
 export * from './installed-ports';
 export * from './shared-tmpdir';
+export * from './test-run-dir';
 export * from './test-ports';
 export * from './cluster-lock';
 export * from './cluster-registry';

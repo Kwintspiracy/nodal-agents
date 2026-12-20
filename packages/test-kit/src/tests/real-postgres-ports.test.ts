@@ -12,15 +12,16 @@
 // reconnaître.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INSTALLED_PORTS_ENV, installedPorts, portsInConfig } from '../installed-ports';
 import { SHARED_TMPDIR_ENV } from '../shared-tmpdir';
+import { TEST_RUN_DIR_ENV, TEST_RUN_PREFIX } from '../test-run-dir';
 import {
   bindableOnLoopbacks,
   pickFreePort,
@@ -128,7 +129,15 @@ describe('installedPorts', () => {
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
     delete env[INSTALLED_PORTS_ENV];
     delete env[SHARED_TMPDIR_ENV];
-    expect(seenByGlobalSetup(env)).toEqual({ ports: '3000,3001,25444', shared: tmpdir() });
+    const seen = seenByGlobalSetup(env);
+    expect({ ports: seen['ports'], shared: seen['shared'] }).toEqual({
+      ports: '3000,3001,25444',
+      shared: tmpdir(),
+    });
+    // Its own run folder, in that temporary directory, gone once the run is over.
+    expect(dirname(seen['run']!)).toBe(tmpdir());
+    expect(basename(seen['run']!)).toMatch(new RegExp(`^${TEST_RUN_PREFIX}`));
+    expect(existsSync(seen['run']!)).toBe(false);
   });
 
   it('un vitest lancé par un test garde les valeurs du passage, sans relire son profil à lui', () => {
@@ -142,7 +151,15 @@ describe('installedPorts', () => {
       [INSTALLED_PORTS_ENV]: '25444',
       [SHARED_TMPDIR_ENV]: outer,
     };
-    expect(seenByGlobalSetup(env)).toEqual({ ports: '25444', shared: outer });
+    const seen = seenByGlobalSetup(env);
+    expect({ ports: seen['ports'], shared: seen['shared'] }).toEqual({
+      ports: '25444',
+      shared: outer,
+    });
+    // Its run folder is its own, never the outer run's, and goes with it.
+    expect(seen['run']).not.toBe(process.env[TEST_RUN_DIR_ENV]);
+    expect(dirname(seen['run']!)).toBe(outer);
+    expect(readdirSync(outer)).toEqual([]);
   });
 });
 

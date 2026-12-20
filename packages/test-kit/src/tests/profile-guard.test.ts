@@ -12,6 +12,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TEST_PROFILE_PREFIX, isolateProfile } from '../profile-guard';
 import { SHARED_TMPDIR_ENV } from '../shared-tmpdir';
+import { TEST_RUN_DIR_ENV, TEST_RUN_PREFIX } from '../test-run-dir';
 import { CLUSTER_LOCK_DIR } from '../cluster-lock';
 import { CLUSTER_REGISTRY_DIR } from '../cluster-registry';
 import { TEST_PORT_RESERVATIONS } from '../test-ports';
@@ -27,7 +28,10 @@ const VITEST_BIN = join(
   'vitest.mjs',
 );
 
-/** A vitest run of fixtures/profile-lifetime, sharing a temporary directory of its own. */
+/**
+ * A vitest run of fixtures/profile-lifetime, sharing a temporary directory of
+ * its own: `left` is everything in it once the run is over.
+ */
 function runLifetimeFixture(files?: string): {
   status: number | null;
   output: string;
@@ -55,7 +59,7 @@ function runLifetimeFixture(files?: string): {
     return {
       status: r.status,
       output: `${r.stdout}${r.stderr}`,
-      left: readdirSync(run).filter((n) => n.startsWith(TEST_PROFILE_PREFIX)),
+      left: readdirSync(run),
     };
   } finally {
     rmSync(run, { recursive: true, force: true });
@@ -63,12 +67,16 @@ function runLifetimeFixture(files?: string): {
 }
 
 describe('every test file runs in a profile of its own, never the person’s', () => {
-  it('in this test process, the profile is a new folder in the run’s temporary directory, with the Nodal folder and the file’s own temporary directory in it', () => {
+  it('in this test process, the profile is a new folder in the run’s folder, in the run’s temporary directory, with the Nodal folder and the file’s own temporary directory in it', () => {
     const profile = homedir();
-    const run = process.env[SHARED_TMPDIR_ENV];
-    expect(run, 'the base passes the run’s temporary directory').toBeTruthy();
+    const shared = process.env[SHARED_TMPDIR_ENV];
+    const run = process.env[TEST_RUN_DIR_ENV];
+    expect(shared, 'the base passes the run’s temporary directory').toBeTruthy();
+    expect(run, 'the base’s globalSetup passes the run’s folder').toBeTruthy();
     expect(basename(profile)).toMatch(new RegExp(`^${TEST_PROFILE_PREFIX}`));
     expect(resolve(dirname(profile))).toBe(resolve(run!));
+    expect(basename(run!)).toMatch(new RegExp(`^${TEST_RUN_PREFIX}`));
+    expect(resolve(dirname(run!))).toBe(resolve(shared!));
     expect(tmpdir()).toBe(join(profile, 'tmp'));
     for (const v of ['TEMP', 'TMP', 'TMPDIR']) expect(process.env[v]).toBe(join(profile, 'tmp'));
     expect(process.env['USERPROFILE']).toBe(profile);
@@ -82,13 +90,21 @@ describe('every test file runs in a profile of its own, never the person’s', (
 
   it('the shared base of every vitest config puts the guard in place, first of the setup files, then the stop of the sandbox work, and its runner', async () => {
     const base = (await import(pathToFileURL(join(ROOT, 'vitest.base.ts')).href)) as {
-      baseConfig: { test?: { setupFiles?: string | string[]; runner?: string } };
+      baseConfig: {
+        test?: { setupFiles?: string | string[]; globalSetup?: string | string[]; runner?: string };
+      };
       PROFILE_RUNNER: string;
+      TEST_RUN_SETUP: string;
       TEST_PROFILE_SETUP: string;
       SANDBOX_STOP_SETUP: string;
     };
     const setup = [base.baseConfig.test?.setupFiles].flat();
     expect(setup.slice(0, 2)).toEqual([base.TEST_PROFILE_SETUP, base.SANDBOX_STOP_SETUP]);
+    // The run's folder, made before any worker and removed when the run ends.
+    expect([base.baseConfig.test?.globalSetup].flat()).toEqual([base.TEST_RUN_SETUP]);
+    expect(base.TEST_RUN_SETUP).toBe(
+      join(ROOT, 'packages', 'test-kit', 'src', 'setup-test-run.ts'),
+    );
     // The runner removes the profiles, whatever happened to the file's cases.
     expect(base.baseConfig.test?.runner).toBe(base.PROFILE_RUNNER);
     expect(base.PROFILE_RUNNER).toBe(
@@ -108,6 +124,7 @@ describe('every test file runs in a profile of its own, never the person’s', (
     for (const platform of ['win32', 'linux', 'darwin'] as const) {
       const shell = join(tmpdir(), 'the-person');
       const run = tmpdir();
+      const runFolder = mkdtempSync(join(run, 'run-folder-'));
       const env: NodeJS.ProcessEnv = {
         USERPROFILE: shell,
         HOME: shell,
@@ -117,9 +134,10 @@ describe('every test file runs in a profile of its own, never the person’s', (
         TMP: shell,
         TMPDIR: shell,
         [SHARED_TMPDIR_ENV]: run,
+        [TEST_RUN_DIR_ENV]: runFolder,
       };
       const profile = isolateProfile(env, platform);
-      expect(resolve(dirname(profile.dir))).toBe(resolve(run));
+      expect(resolve(dirname(profile.dir))).toBe(resolve(runFolder));
       for (const v of ['TEMP', 'TMP', 'TMPDIR']) expect(env[v]).toBe(join(profile.dir, 'tmp'));
       expect(existsSync(join(profile.dir, 'tmp'))).toBe(true);
       expect(env['USERPROFILE']).toBe(profile.dir);
@@ -135,7 +153,14 @@ describe('every test file runs in a profile of its own, never the person’s', (
       expect(existsSync(profile.dir)).toBe(false);
       // What still runs after the file writes to the run's folder, not a removed one.
       for (const v of ['TEMP', 'TMP', 'TMPDIR']) expect(env[v]).toBe(run);
+      rmSync(runFolder, { recursive: true, force: true });
     }
+  });
+
+  it('a profile outside a run folder is refused, not made somewhere else', () => {
+    expect(() => isolateProfile({ [SHARED_TMPDIR_ENV]: tmpdir() }, process.platform)).toThrow(
+      /TEST_RUN_DIR_UNSET: NODAL_TEST_RUN_DIR is not set/,
+    );
   });
 
   it('what every file of a run shares (the Postgres lock and registry, the port reservations) is in the run’s temporary directory, not in a file’s profile', () => {
@@ -147,7 +172,7 @@ describe('every test file runs in a profile of its own, never the person’s', (
 
   it('a profile that cannot be removed fails the file, naming the profile: a test stops what it starts', () => {
     const held = new Error('EBUSY: resource busy or locked');
-    const profile = isolateProfile({}, process.platform, () => {
+    const profile = isolateProfile({ [TEST_RUN_DIR_ENV]: tmpdir() }, process.platform, () => {
       throw held;
     });
     try {

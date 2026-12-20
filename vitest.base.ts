@@ -67,6 +67,15 @@ export const WORKSPACES_ROOT_SETUP = fileURLToPath(
   new URL('./packages/test-kit/src/setup-workspaces-root.ts', import.meta.url),
 );
 
+/**
+ * The run's folder, where each test file's profile lives: created in vitest's
+ * main process before any worker, removed when the run ends with what a worker
+ * that never finished left in it (packages/test-kit/src/test-run-dir.ts).
+ */
+export const TEST_RUN_SETUP = fileURLToPath(
+  new URL('./packages/test-kit/src/setup-test-run.ts', import.meta.url),
+);
+
 /** Gives each test file its own profile and Nodal folder (THE PROFILE above). */
 export const TEST_PROFILE_SETUP = fileURLToPath(
   new URL('./packages/test-kit/src/setup-test-profile.ts', import.meta.url),
@@ -133,6 +142,7 @@ export const baseConfig = defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    globalSetup: [TEST_RUN_SETUP],
     setupFiles: [TEST_PROFILE_SETUP, SANDBOX_STOP_SETUP],
     runner: PROFILE_RUNNER,
     exclude: EXCLUDE,

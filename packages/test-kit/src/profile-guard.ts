@@ -13,14 +13,15 @@
 // (sous `APPDATA`, sous Windows), `~/.codex`.
 //
 // LA RÈGLE. Chaque fichier de test tourne dans SON profil, neuf, dans le
-// dossier temporaire : `USERPROFILE` et `HOME` le désignent (c'est là que
+// dossier de son run (test-run-dir.ts), lui-même dans le dossier temporaire : `USERPROFILE` et `HOME` le désignent (c'est là que
 // `os.homedir()` lit), `APPDATA` sous Windows y pointe aussi, et `NODALAI_HOME`
 // y désigne `.nodalai`, quoi que dise le shell qui a lancé vitest (celui d'un
 // développeur qui fait tourner une seconde instance la pose sur cette
 // instance). Son dossier temporaire y est aussi (`TEMP`, `TMP`, `TMPDIR` :
 // c'est là que `os.tmpdir()` lit) : ce que le fichier crée « dans le dossier
 // temporaire » est dans son profil. Le profil est retiré après le fichier, et
-// avec lui tout ce que le fichier a écrit : rien ne lui survit. Ce que tous les
+// avec lui tout ce que le fichier a écrit : rien ne lui survit. Celui d'un
+// worker tué avant d'avoir fini part avec le dossier du run, à la fin du run. Ce que tous les
 // fichiers d'un passage partagent (verrous et registres de Postgres, ports
 // réservés) vit dans le dossier temporaire du passage (shared-tmpdir.ts).
 // La base commune de vitest
@@ -42,6 +43,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { sharedTmpdir } from './shared-tmpdir';
+import { testRunDir } from './test-run-dir';
 
 /** Le début du nom de chaque profil de test. */
 export const TEST_PROFILE_PREFIX = 'nodalai-test-profile-';
@@ -69,14 +71,14 @@ const removeTree: Remove = (dir) =>
 
 const TEMP_VARIABLES = ['TEMP', 'TMP', 'TMPDIR'] as const;
 
-/** Un profil neuf, dans le dossier temporaire du passage, posé dans `env`. */
+/** Un profil neuf, dans le dossier du run (TEST_RUN_DIR_UNSET sans lui), posé dans `env`. */
 export function isolateProfile(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   removeDir: Remove = removeTree,
 ): IsolatedProfile {
   const shared = sharedTmpdir(env);
-  const dir = mkdtempSync(join(shared, TEST_PROFILE_PREFIX));
+  const dir = mkdtempSync(join(testRunDir(env), TEST_PROFILE_PREFIX));
   const nodalHome = join(dir, '.nodalai');
   mkdirSync(nodalHome);
   const tmp = join(dir, 'tmp');
