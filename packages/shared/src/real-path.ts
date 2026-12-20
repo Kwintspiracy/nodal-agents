@@ -22,13 +22,14 @@
 // non-empty names between separators), whatever the separators around them:
 //   - no segment (an empty path, separators only, the POSIX root): it names
 //     no folder;
-//   - on Windows, a path that starts with `//` names a folder from its share
-//     on: `//server/share`, two segments, and `//?/UNC/server/share` or
-//     `//./UNC/server/share` (the device form of the same share, `UNC` in
-//     any case), four. A server alone is a synchronous network resolution that
-//     can wait on a server that is gone, and the caller's thread with it: the
-//     climb stops at the share. Any other device path (`//?/C:`, `//./pipe`)
-//     names something from its second segment on.
+//   - on Windows, a path that starts with `//` is probed down to its second
+//     segment, never below (`//server/share`), and the device form of a share
+//     (`//?/UNC/server/share`, `//./UNC/...`, `UNC` in any case) down to its
+//     fourth: climbing from a share must never land anywhere but in that
+//     share. `//server` alone is, depending on the way the string reaches the
+//     system, a server without a share or a folder of the current drive, and
+//     in neither case what the path names. Any other device path (`//?/C:`,
+//     `//./pipe`) is probed down to its second segment.
 // A drive alone, in any form (`C:`, `//?/C:`, `//./C:`), is probed as its root
 // `C:/`: `C:` alone is the drive's current folder, and the device form of a
 // drive is its volume, which `realpath` does not resolve.

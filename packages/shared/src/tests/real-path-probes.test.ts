@@ -2,32 +2,38 @@
 // each system's paths, on any machine. One rule, for the path given as for
 // each ancestor, that counts segments whatever the separators around them:
 // never a path without one (empty, separators only, the POSIX root); on
-// Windows never a server without its share, in either form (`//server`,
-// `//?/UNC/server`: a synchronous network resolution that can wait on a
-// server that is gone, and the caller's thread with it), nor `C:` alone (the
-// drive's current folder, not its root); on POSIX a backslash is a character
-// of a name, never a separator. What is not probed is given back as written:
-// an empty path stays empty, never a root. The disk is replaced by a spy that refuses
-// everything and records each probe: the only way to prove what is NOT tried
-// without depending on a network, and to read a system's paths on another.
+// Windows never a path that starts with `//` below its second segment, nor the
+// device form of a share below its fourth (`//server`, `//?/UNC/server`):
+// climbing from a share must never land anywhere but in that share; nor `C:`
+// alone (the drive's current folder, not its root); on POSIX a backslash is a
+// character of a name, never a separator. What is not probed is given back as
+// written: an empty path stays empty, never a root. The disk is replaced by a
+// spy that records each probe and refuses it, unless a line gives it an
+// answer: the only way to prove what is NOT tried, and to read a system's
+// paths on another.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as NodeFs from 'node:fs';
 
 const probes: string[] = [];
+/** What the fake disk answers for a probe; any other probe is refused. */
+const answers = new Map<string, string>();
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();
-  const refuse = (p: string): never => {
+  const probe = (p: string): string => {
     probes.push(String(p));
-    throw new Error('ENOENT');
+    const answer = answers.get(String(p));
+    if (answer === undefined) throw new Error('ENOENT');
+    return answer;
   };
-  return { ...actual, realpathSync: Object.assign(refuse, { native: refuse }) };
+  return { ...actual, realpathSync: Object.assign(probe, { native: probe }) };
 });
 
 const { realPathOf } = await import('../real-path');
 
 beforeEach(() => {
   probes.length = 0;
+  answers.clear();
 });
 
 describe('realPathOf — what is probed, Windows paths', () => {
@@ -57,7 +63,7 @@ describe('realPathOf — what is probed, Windows paths', () => {
       ['//srv//share/app', '//srv//share'],
     ],
     [
-      'a share written with three leading separators',
+      'three leading separators, probed down to the second segment',
       '///srv/share/app',
       ['///srv/share/app', '///srv/share'],
     ],
@@ -67,14 +73,25 @@ describe('realPathOf — what is probed, Windows paths', () => {
       ['//?/UNC/srv/share/a', '//?/UNC/srv/share'],
     ],
     [
+      'the device form of a share, `unc` in lower case',
+      '\\\\?\\unc\\srv\\share\\a',
+      ['//?/unc/srv/share/a', '//?/unc/srv/share'],
+    ],
+    [
       'the other device form of a share',
       '\\\\.\\UNC\\srv\\share\\a',
       ['//./UNC/srv/share/a', '//./UNC/srv/share'],
     ],
     ['a drive in its device form', '\\\\?\\C:\\a', ['//?/C:/a', 'C:/']],
-  ])('%s: the climb stops where the rule says, never a server alone', (_what, p, expected) => {
+  ])('%s: the climb stops where the rule says', (_what, p, expected) => {
     expect(win(p)).toBe(asWritten(p));
     expect(probes).toEqual(expected);
+  });
+
+  it('an absent path under a share stays under that share, even where `//srv` alone would answer a local folder', () => {
+    answers.set('//srv', 'C:\\local\\srv');
+    expect(win('\\\\srv\\share\\a\\b')).toBe('\\\\srv\\share\\a\\b');
+    expect(probes).toEqual(['//srv/share/a/b', '//srv/share/a', '//srv/share']);
   });
 
   it('a drive path: `C:/` is probed, never `C:`', () => {
