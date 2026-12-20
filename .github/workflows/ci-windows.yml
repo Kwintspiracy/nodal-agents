@@ -10,13 +10,13 @@ name: CI Windows
 # green: a file already red proves nothing) and after it: the two that put the
 # old key back must go red, and so must the path given probed without the rule
 # of what is never probed, the rule back to the canonical share spelling, and a
-# drive alone in its device form probed as the volume, and the climb without
-# the rule,
+# drive alone in its device form probed as the volume, the climb without the
+# rule, and the runs of separators kept as written,
 # and the backslash read as a separator on every system must go red on Linux
 # and leave the real-disk files green on Windows, where it changes nothing.
 #
 # Green by construction: every step is continue-on-error and bounded, the sum
-# of the step bounds (195 min) is below the job bound (205 min), and the
+# of the step bounds (205 min) is below the job bound (215 min), and the
 # summary says which step did not do what it should. Nothing is cached.
 
 on:
@@ -32,7 +32,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 205
+    timeout-minutes: 215
     name: folder-key (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v5
@@ -137,6 +137,12 @@ jobs:
         timeout-minutes: 10
         run: node .github/folder-key-measure/measure.mjs mutation climb
 
+      - name: Mutation, the runs of separators kept as written (must go red)
+        id: mutation_collapse
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node .github/folder-key-measure/measure.mjs mutation collapse
+
       - name: Nothing left mutated
         id: clean
         continue-on-error: true
@@ -162,5 +168,6 @@ jobs:
              "mutation_segments": "${{ steps.mutation_segments.outcome }}",
              "mutation_device_drive": "${{ steps.mutation_device_drive.outcome }}",
              "mutation_climb": "${{ steps.mutation_climb.outcome }}",
+             "mutation_collapse": "${{ steps.mutation_collapse.outcome }}",
              "clean": "${{ steps.clean.outcome }}"}
         run: node .github/folder-key-measure/measure.mjs summary

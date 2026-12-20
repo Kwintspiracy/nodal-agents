@@ -17,7 +17,8 @@
 //                                    `//server/share`; device-drive: a drive
 //                                    alone in its device form probed as the
 //                                    volume; climb: the climb without the
-//                                    rule), runs the
+//                                    rule; collapse: the runs of separators
+//                                    kept as written), runs the
 //                                    files that prove the fix BEFORE it (each
 //                                    must be green: a file already red proves
 //                                    nothing) and after it, restores the file;
@@ -169,7 +170,7 @@ const MUTATIONS = {
   'device-drive': {
     file: 'packages/shared/src/real-path.ts',
     apply(file) {
-      edit(file, '/^(?:\\/\\/[?.]\\/+)?([a-z]:)\\/?$/i', '/^([a-z]:)\\/?$/i');
+      edit(file, '/^(?:\\/\\/[?.]\\/)?([a-z]:)\\/?$/i', '/^([a-z]:)\\/?$/i');
     },
     runs: [
       [
@@ -188,6 +189,24 @@ const MUTATIONS = {
       [
         'shared real-path-probes (both systems, any machine)',
         () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),
+        'red',
+      ],
+    ],
+  },
+  collapse: {
+    file: 'packages/shared/src/real-path.ts',
+    apply(file) {
+      edit(file, "slashed.slice(lead.length).replace(/\\/+/g, '/')", 'slashed.slice(lead.length)');
+    },
+    runs: [
+      [
+        'shared real-path-probes (both systems, any machine)',
+        () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),
+        'red',
+      ],
+      [
+        'shared real-path (real disk)',
+        () => vitest('packages/shared', ['src/tests/real-path.test.ts']),
         'red',
       ],
     ],
