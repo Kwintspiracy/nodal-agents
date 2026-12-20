@@ -3,7 +3,15 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import {
@@ -15,6 +23,7 @@ import {
   defaultAllowedFolders,
   nodalDataFolders,
   resolveWritableRoots,
+  sandboxDeniedPaths,
   toolCacheEnv,
   toolCacheRoot,
   type MachineView,
@@ -324,6 +333,125 @@ describe('allowedFolderRefusal — the data folder of Nodal can never be allowed
     );
   });
 });
+
+/**
+ * Un dossier personnel fabriqué, et une SECONDE écriture de ce même dossier :
+ * une jonction sous Windows (aucun privilège requis), un lien symbolique
+ * ailleurs. Le nom court 8.3 de Windows est le même cas, que seule la machine
+ * peut fournir (`real-path.test.ts` de `@nodal-agents/shared` le prouve là où
+ * elle le fait).
+ */
+function homeWithAlias(): { home: string; alias: string } {
+  const home = mkdtempSync(join(base, 'home-key-'));
+  const alias = join(base, `alias-${home.slice(-6)}`);
+  symlinkSync(home, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  return { home, alias };
+}
+
+describe('two spellings of one folder compare equal whether or not the folder exists yet @cap:executer-une-commande/moteur', () => {
+  it('a folder under the data folder is refused, with the data folder as within, in either spelling, existing or not', () => {
+    const { home, alias } = homeWithAlias();
+    mkdirSync(join(home, '.nodalai', 'workspaces', 'e'), { recursive: true });
+    for (const machineHome of [home, alias]) {
+      const m: MachineView = { platform: process.platform, home: machineHome, env: {} };
+      const data = join(machineHome, '.nodalai');
+      for (const spelling of [home, alias]) {
+        for (const rest of [
+          ['workspaces', 'e'],
+          ['absent-876', 'deeper'],
+        ]) {
+          const path = join(spelling, '.nodalai', ...rest);
+          const refusal = allowedFolderRefusal(path, m);
+          expect(refusal?.code, path).toBe('SANDBOX_REACH_IS_NODAL_HOME');
+          expect(resolve(refusal!.within), path).toBe(resolve(data));
+        }
+      }
+    }
+  });
+
+  it('an entry of the data folder that does not exist yet is not filed as moved out of it', () => {
+    const { alias } = homeWithAlias();
+    const m: MachineView = { platform: process.platform, home: alias, env: {} };
+    const data = join(alias, '.nodalai');
+    mkdirSync(data);
+    // `workspaces` n'existe pas encore : il reste une entrée DU dossier de données.
+    expect(broadFolder(alias, m)?.nodalData.map((p) => resolve(p))).toEqual([resolve(data)]);
+    const refusal = allowedFolderRefusal(join(data, 'workspaces'), m);
+    expect(resolve(refusal!.within)).toBe(resolve(data));
+  });
+
+  it('a path to reach that does not exist yet keeps open the child of the data folder it goes through', () => {
+    const { home, alias } = homeWithAlias();
+    const m: MachineView = { platform: process.platform, home, env: {} };
+    const data = join(home, '.nodalai');
+    mkdirSync(join(data, 'workspaces'), { recursive: true });
+    writeFileSync(join(data, 'config.json'), '{}');
+    const reach = join(alias, '.nodalai', 'workspaces', 'job-not-created-yet');
+    const denied = sandboxDeniedPaths([reach], m);
+    expect(denied).toContain(join(data, 'config.json'));
+    expect(denied).not.toContain(join(data, 'workspaces'));
+  });
+
+  it('a writable root that does not exist yet is declared with the folder it will be written through', () => {
+    const { home, alias } = homeWithAlias();
+    const root = join(alias, 'not-created-yet');
+    const roots = resolveWritableRoots({ writableRoots: [root] }, NO_GESTURE, {
+      machine: { platform: process.platform, home, env: {} },
+    });
+    expect(roots.slice(0, 2)).toEqual([root, join(home, 'not-created-yet')]);
+  });
+});
+
+// On POSIX a backslash is a character of a folder's name, never a separator:
+// a data folder named `nodal\data` is that folder, and `nodal/data` another.
+// Windows reads it as a separator, so these cases have no meaning there.
+describe.runIf(process.platform !== 'win32')(
+  'on POSIX, a backslash in a folder name is a character of the name @cap:executer-une-commande/moteur',
+  () => {
+    /** A home whose data folder (NODALAI_HOME) is named `nodal\data`, and the folder `nodal/data` beside it. */
+    function dataNamedWithBackslash(): { m: MachineView; data: string; neighbour: string } {
+      const home = mkdtempSync(join(base, 'home-bs-'));
+      const data = join(home, 'nodal\\data');
+      const neighbour = join(home, 'nodal', 'data');
+      mkdirSync(join(data, 'pg-data'), { recursive: true });
+      writeFileSync(join(data, 'config.json'), '{}');
+      mkdirSync(join(neighbour, 'other'), { recursive: true });
+      return {
+        m: { platform: process.platform, home, env: { NODALAI_HOME: data } },
+        data,
+        neighbour,
+      };
+    }
+
+    it('the children of such a data folder are refused, by their own paths, and nothing of the folder beside it', () => {
+      const { m, data, neighbour } = dataNamedWithBackslash();
+      const denied = sandboxDeniedPaths([], m);
+      expect(denied).toContain(join(data, 'config.json'));
+      expect(denied).toContain(join(data, 'pg-data'));
+      expect(denied.filter((p) => p.startsWith(neighbour))).toEqual([]);
+    });
+
+    it('a folder under such a data folder is refused with it as within; the folder beside it is not refused in its place', () => {
+      const { m, data, neighbour } = dataNamedWithBackslash();
+      const refusal = allowedFolderRefusal(join(data, 'pg-data'), m);
+      expect(refusal?.code).toBe('SANDBOX_REACH_IS_NODAL_HOME');
+      expect(resolve(refusal!.within)).toBe(resolve(data));
+      expect(allowedFolderRefusal(join(neighbour, 'other'), m)).toBeNull();
+    });
+
+    it('a writable root whose name holds a backslash is declared alone, never with a folder nobody allowed', () => {
+      const home = mkdtempSync(join(base, 'home-bs-root-'));
+      const root = join(home, 'x\\y');
+      mkdirSync(root);
+      const roots = resolveWritableRoots({ writableRoots: [root] }, NO_GESTURE, {
+        machine: { platform: process.platform, home, env: {} },
+      });
+      expect(roots[0]).toBe(root);
+      expect(roots).not.toContain(join(home, 'x', 'y'));
+      expect(roots.filter((r) => r.startsWith(home))).toEqual([root]);
+    });
+  },
+);
 
 describe('broadFolder — what asks for a confirmation before it is allowed, decided by what the folder holds @cap:executer-une-commande/moteur', () => {
   it('a volume root and the home folder are broad, and say the Nodal data they hold; any other folder is not', () => {
