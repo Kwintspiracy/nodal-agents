@@ -35,7 +35,11 @@ export interface StartedCluster {
 
 /**
  * The budget of the questions of ONE `stopRealCluster`, part of the addition
- * of every case that calls it.
+ * of every case that calls it. One stop reads the process table at most twice
+ * before it can say UNCONFIRMED, each a PowerShell bounded at 10 s
+ * (postgres.ts:257, `postgresProcessesForDataDir`; postgres.ts:330,
+ * `queryPidDirectWin`): 30 s leaves room for a second question after a first
+ * one that got no answer. The 10 s is not copied here.
  */
 export const STOP_QUESTIONS_BUDGET_MS = 30_000;
 

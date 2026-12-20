@@ -19,12 +19,26 @@
 // timers at about one-second granularity, hence silences of 2 s. A 300 s timer
 // cannot be waited for in a test, so the options that disable undici's are
 // also pinned exactly.
+//
+// Order, not margins (#1330). A case that proves the default deadline fires
+// at its time, or never fires against a provider that keeps sending, used to
+// rest on a margin of real time between two timers, which a loaded machine
+// eats (a body cut after 200 ms of margin, on Windows CI). Those cases run on
+// fake timers only (`onTheCaseClock`): the transport's deadline and the
+// stand-in's timers run on one clock that the case moves, while the sockets
+// stay real, and the case waits, in real time, until the request or a part is
+// RECEIVED before it moves the clock again. undici calls the global timers
+// when it sets them: measured, its header timeout then follows that clock
+// (pending after 2.5 s of real time, cut after 3 s of the case's). Here they
+// are off, as in the product. The other cases keep real time: no timer of
+// theirs can come first on a slow machine (undici's are off, or the wait that
+// must not elapse is 60 s, or 10 s against 1 s).
 
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 
 import { createProviderFetch, PROVIDER_AGENT_OPTIONS } from '../transport';
 import { selfSignedLocalhostCert } from './_tls-fixture';
@@ -32,8 +46,14 @@ import { selfSignedLocalhostCert } from './_tls-fixture';
 const closers: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(closers.splice(0).map((c) => c()));
 });
+
+/** Timers on the case's clock, sockets real (see the header). */
+function onTheCaseClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+}
 
 async function listen(server: http.Server): Promise<number> {
   const sockets = new Set<net.Socket>();
@@ -133,15 +153,25 @@ describe('provider transport (#608) @cap:parler-a-un-agent/moteur', () => {
 
   it('a call with no deadline of its own ends at the default one, and says so', async () => {
     const url = await slowProvider(60_000, 0);
+    onTheCaseClock();
     const send = createProviderFetch({ callTimeoutMs: 300 });
-    const started = Date.now();
+    let settled = false;
+    const call = send(url, { method: 'POST', body: '{}' })
+      .then(
+        () => null,
+        (e: unknown) => e as Error,
+      )
+      .finally(() => (settled = true));
 
-    const err = await send(url, { method: 'POST', body: '{}' }).then(
-      () => null,
-      (e: unknown) => e as Error,
-    );
+    // Not before the default: 299 ms of the case's clock leave the call open.
+    await vi.advanceTimersByTimeAsync(299);
+    expect(settled).toBe(false);
+    // At it, and not at the provider's answer: the stand-in answers at 60 s of
+    // that clock, which the case never reaches.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    const err = await call;
 
-    expect(Date.now() - started).toBeLessThan(3_000);
     expect(err?.name).toBe('TimeoutError');
     expect(err?.message).toBe(
       `provider call to ${new URL(url).origin} got no answer within 300 ms (no deadline was given by the caller)`,
@@ -154,6 +184,8 @@ describe('provider transport (#608) @cap:parler-a-un-agent/moteur', () => {
 
   it('a body that keeps coming, with no deadline of its own, is never cut', async () => {
     // 8 parts 200 ms apart: 1.6 s in all, four times the default of 400 ms.
+    let arrived: () => void = () => {};
+    const requestArrived = new Promise<void>((r) => (arrived = r));
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/plain' });
       let sent = 0;
@@ -166,12 +198,31 @@ describe('provider transport (#608) @cap:parler-a-un-agent/moteur', () => {
         }
       }, 200);
       res.on('close', () => clearInterval(tick));
+      arrived();
     });
     const url = `http://127.0.0.1:${await listen(server)}/v1/chat/completions`;
+    onTheCaseClock();
     const send = createProviderFetch({ callTimeoutMs: 400 });
 
-    const text = await send(url, { method: 'POST', body: '{}' })
-      .then((r) => r.text())
+    // The headers leave with the first part, 200 ms into the answer: the
+    // clock moves once the request has REACHED the stand-in, its parts armed.
+    const sent = send(url, { method: 'POST', body: '{}' });
+    await requestArrived;
+    await vi.advanceTimersByTimeAsync(200);
+    const text = await sent
+      .then(async (r) => {
+        const reader = r.body!.getReader();
+        const decoder = new TextDecoder();
+        let read = '';
+        for (;;) {
+          // The part already sent, waited for in real time: the clock does
+          // not move meanwhile, so the deadline never sees more than 200 ms.
+          const next = await reader.read();
+          if (next.done) return read;
+          read += decoder.decode(next.value, { stream: true });
+          await vi.advanceTimersByTimeAsync(200);
+        }
+      })
       .catch((e: unknown) => `failed: ${String(e)}`);
 
     expect(text).toBe('1 2 3 4 5 6 7 8');

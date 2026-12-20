@@ -16,9 +16,9 @@
 import { describe, it, expect } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { descendantsOf } from '@nodal-agents/shared/process-tree';
-import { processSnapshotWin } from '../lib/processes.ts';
 
 import { processTable } from './process-table-available.ts';
+import { TABLE_QUESTIONS_BUDGET_MS, readTableUntilAnswered } from './table-question.ts';
 
 const onWindows = process.platform === 'win32';
 // Needs BOTH: the right OS, and an OS that will actually answer. See
@@ -32,6 +32,12 @@ const canReadProcessTable = onWindows && processTable.available;
 // they were written on.
 const WMI_BUDGET_MS = 60_000;
 
+// Each reading goes through readTableUntilAnswered (#1330): asked again while
+// the table does not answer, within QT = TABLE_QUESTIONS_BUDGET_MS (60 s,
+// pinned in table-question.test.ts). A case that reads once has what it had,
+// plus QT.
+const QT = TABLE_QUESTIONS_BUDGET_MS;
+
 /** Wait until `check()` is true, or give up. Avoids a fixed sleep. */
 async function until(check: () => boolean | Promise<boolean>, budgetMs = 8000): Promise<boolean> {
   const deadline = Date.now() + budgetMs;
@@ -42,9 +48,10 @@ async function until(check: () => boolean | Promise<boolean>, budgetMs = 8000): 
   return false;
 }
 
-/** The descendant pids of `root` in a fresh reading of the real table. */
+/** The descendant pids of `root` in a fresh reading of the real table, once it answers. */
 async function descendantPidsNow(root: number): Promise<number[]> {
-  return descendantsOf(await processSnapshotWin(), root).map((row) => row.pid);
+  const table = await readTableUntilAnswered(`the table, for the descendants of ${String(root)}`);
+  return descendantsOf(table, root).map((row) => row.pid);
 }
 
 describe('the descendants of a real process, read from the real table @cap:installer-et-demarrer/moteur', () => {
@@ -55,7 +62,7 @@ describe('the descendants of a real process, read from the real table @cap:insta
       // one that does not exist at all.
       expect(await descendantPidsNow(2_147_483_646)).toEqual([]);
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 
   it.skipIf(!canReadProcessTable)(
@@ -98,7 +105,10 @@ describe('the descendants of a real process, read from the real table @cap:insta
         child?.kill();
       }
     },
-    60_000,
+    // One reading through the helper takes at most QT plus one reading with
+    // no answer (2 x 20 s): 100 s. `until` starts none past its 40 s, so it
+    // ends by 140 s; then the second reading, 100 s; then 10 s for the rest.
+    40_000 + 2 * (QT + 40_000) + 10_000,
   );
 
   it.skipIf(!canReadProcessTable)(
@@ -107,6 +117,6 @@ describe('the descendants of a real process, read from the real table @cap:insta
       const descendants = await descendantPidsNow(process.pid);
       expect(descendants).not.toContain(process.pid);
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 });
