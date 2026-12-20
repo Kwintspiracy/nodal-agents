@@ -17,12 +17,15 @@
 // it is. A relative path is the caller's to resolve first. The answer uses the
 // system's separator.
 //
-// What is probed (real-path-probes.test.ts): never the POSIX root, and on
-// Windows never `//server` alone (a synchronous network resolution that can
-// wait on a server that is gone, and the caller's thread with it: the climb
-// stops at the share) nor `C:` alone (the drive's current folder, not its
-// root: `C:/` instead). On POSIX a path that starts with `//` is no share:
-// it climbs like any other, and stops before the root as any other does.
+// What is never probed (real-path-probes.test.ts), ONE rule for the path given
+// and for each ancestor of the climb: an empty path, which names no folder; a
+// path made of separators only (the POSIX root); and on Windows `//server`
+// alone (a synchronous network resolution that can wait on a server that is
+// gone, and the caller's thread with it: the climb stops at the share). `C:`
+// alone is the drive's current folder, not its root: `C:/` is probed instead.
+// A path the rule does not probe is given back as written, with the system's
+// separators: an empty path stays empty, never a root it did not name. On
+// POSIX a path that starts with `//` is no share: it climbs like any other.
 //
 // Node only (`node:fs`): exposed by the `@nodal-agents/shared/real-path`
 // subpath, never by the index.
@@ -31,13 +34,20 @@ import { realpathSync } from 'node:fs';
 
 /**
  * The path with `/` as its only separator (Windows: `\` read as one), no
- * trailing one, except on a root: `C:` alone would be the drive's current
- * folder, and an empty path nothing at all.
+ * trailing one, except on a path of separators only, kept as written, and on a
+ * drive: `C:` alone would be the drive's current folder.
  */
 function normalized(p: string, windows: boolean): string {
-  const out = (windows ? p.replace(/\\/g, '/') : p).replace(/\/+$/, '');
-  if (out === '') return '/';
+  const slashed = windows ? p.replace(/\\/g, '/') : p;
+  if (/^\/+$/.test(slashed)) return slashed;
+  const out = slashed.replace(/\/+$/, '');
   return windows && /^[a-z]:$/i.test(out) ? `${out}/` : out;
+}
+
+/** The rule of what is never probed: see the header. */
+function probed(path: string, windows: boolean): boolean {
+  if (path === '' || /^\/+$/.test(path)) return false;
+  return !windows || !path.startsWith('//') || /^\/\/[^/]+\/[^/]+/.test(path);
 }
 
 /**
@@ -53,12 +63,12 @@ export function realPathOf(p: string, platform: NodeJS.Platform = process.platfo
   const sep = windows ? '\\' : '/';
   const native = (x: string): string => (windows ? x.replace(/\//g, sep) : x);
   const path = normalized(p, windows);
+  if (!probed(path, windows)) return native(path);
   try {
     return realpathSync.native(path);
   } catch {
     // absent, or an alias of an absent path: one level up.
   }
-  const uncRoot = windows && path.startsWith('//') ? path.split('/').slice(0, 4).join('/') : null;
   let current = path;
   const tail: string[] = [];
   for (;;) {
@@ -66,9 +76,7 @@ export function realPathOf(p: string, platform: NodeJS.Platform = process.platfo
     // No ancestor left to try: a root (POSIX, drive), or a path with no separator.
     if (idx <= 0 || idx === current.length - 1) return native(path);
     const parent = current.slice(0, idx);
-    // Only separators left (`//x` on POSIX): the root, never probed.
-    if (/^\/+$/.test(parent)) return native(path);
-    if (uncRoot !== null && parent.length < uncRoot.length) return native(path);
+    if (!probed(parent, windows)) return native(path);
     tail.unshift(current.slice(idx + 1));
     current = parent;
     const probe = windows && /^[a-z]:$/i.test(current) ? `${current}/` : current;
