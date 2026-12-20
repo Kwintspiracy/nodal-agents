@@ -659,7 +659,7 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
     `would rewrite that folder's name; Postgres hands it to that shell ${when}. ` +
     'Install nodal-agents in a folder whose name the shell leaves as it is.';
 
-  it('POSIX: a name that would make the shell run a command is refused, and the shell is never started', async () => {
+  it('POSIX: a name holding a form the shell would not leave as it is is refused, and the shell is never started', async () => {
     asPlatform('linux');
     const env = { HOME: '/home/someone' };
     const running = [
@@ -668,6 +668,7 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
       '/opt/a$((1+1))b/bin',
       '/opt/a${HOME@P}b/bin',
       '/opt/a"; touch w; "b/bin',
+      '/opt/a$[X]b/bin',
     ];
     for (const bin of running) {
       const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\n`));
@@ -697,7 +698,12 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
   it('Windows: a %NAME% defined in the launch env is refused at both moments, and the shell is never started', async () => {
     asPlatform('win32');
     const env = { X: 'q"q', Path: 'C:\\w' };
-    for (const bin of ['C:\\p\\%X%&mkdir w&\\bin', 'C:\\p\\%x%\\bin', 'C:\\a%b%PATH%c\\bin']) {
+    for (const bin of [
+      'C:\\p\\%X%&mkdir w&\\bin',
+      'C:\\p\\%x%\\bin',
+      'C:\\a%b%PATH%c\\bin',
+      'C:\\p\\%UNSET%X%\\bin',
+    ]) {
       for (const moment of ['create', 'start'] as const) {
         const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\r\n`));
         const failure = await refuseBinaryFolder(bin, env, moment, {
@@ -807,6 +813,21 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
     ).rejects.toThrow(
       /could not ask the system shell \(C:\\cmd\.exe\).*could not be started \(spawn C:\\cmd\.exe ENOENT\)/,
     );
+  });
+
+  it('Windows: the path of the program the line runs is checked like the folder: a %NAME% defined there is not handed to the shell', async () => {
+    asPlatform('win32');
+    const fake = fakeSpawner(exits(0, 'C:/b/postgres.exe\r\n'));
+    await expect(
+      refuseFolderTheShellRewrites(
+        'C:\\b',
+        { COMSPEC: 'C:\\cmd.exe', X: '1' },
+        { spawner: fake.spawner, nodePath: 'C:\\n%x%\\node.exe' },
+      ),
+    ).rejects.toThrow(
+      'EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (C:\\cmd.exe) how it reads the folder C:\\b: the path of the program it would run, C:\\n%x%\\node.exe, is one it would rewrite',
+    );
+    expect(fake.calls).toEqual([]);
   });
 
   it(`Windows: a shell that does not answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s is said`, async () => {

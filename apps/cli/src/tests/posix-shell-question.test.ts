@@ -7,9 +7,9 @@
 // gives back otherwise, or cannot run at all. No pattern decides: the shell
 // does. A `$` that starts no expansion is left as it is, and such a folder is
 // not refused; a variable, a backquote, a `"`, a backslash before a backslash
-// are rewritten or stop the line, and are. A name that would make the shell
-// run a command is refused without being handed to it: the command it carries
-// never runs (`shellWouldRunFrom`).
+// are rewritten or stop the line, and are. A name the shell would not leave
+// as it is is refused without being handed to it (`shellWouldRunFrom`); each
+// such form but `$[` comes back rewritten when it is handed over anyway.
 //
 // Nothing but the shell runs: no database, no Node child. Each folder is
 // created under a temporary directory, since the question runs in it. Skipped
@@ -20,7 +20,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { refuseFolderTheShellRewrites } from '../lib/postgres-launch.ts';
+import { askTheShell, refuseFolderTheShellRewrites } from '../lib/postgres-launch.ts';
 
 const ON_WINDOWS = process.platform === 'win32';
 const root = ON_WINDOWS ? '' : mkdtempSync(join(tmpdir(), 'nodal-sh-question-'));
@@ -65,31 +65,54 @@ describe.skipIf(ON_WINDOWS)(
       });
     });
 
-    it('a name that would make the shell run a command is refused, and the command never runs', async () => {
-      // The question runs in the folder of the binaries: a command that ran
-      // would leave its witness file there.
+    it('every form refused before the shell is asked is one the shell rewrites anyway', async () => {
+      // `askTheShell` is the question alone, without the check of the name:
+      // each form, handed to the real shell, comes back otherwise or stops the
+      // line. No name the question accepts is lost to the check, but one
+      // holding `$[`, which dash and ash leave as it is (refused at a creation
+      // on every POSIX system).
+      const forms = {
+        substitution: 'a$(echo x)b',
+        arithmetic: 'a$((1+1))b',
+        backquotes: 'a`echo x`b',
+        braces: 'a${HOME}b',
+        prompt: 'a${HOME@P}b',
+        quote: 'a"b',
+        quotesBalanced: 'a"x"b',
+      };
+      const seen: Record<string, string> = {};
+      for (const [label, name] of Object.entries(forms)) {
+        seen[label] = await outcome(askTheShell(folder(name), process.env));
+      }
+      expect(seen).toEqual(
+        Object.fromEntries(
+          Object.keys(forms).map((k) => [k, 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN']),
+        ),
+      );
+    });
+
+    it('a name holding a form the shell would not leave as it is is refused without being handed to it: witness absent', async () => {
+      // The question runs in the folder of the binaries: a witness file there
+      // would say the name was handed over.
+      const env = { ...process.env, NODAL_SH_QUESTION_VAR: 'a[$(touch witness)]' };
       const names = {
         substitution: 'a$(touch witness)b',
         backquotes: 'a`touch witness`b',
         quoteEnded: 'a"; touch witness; "b',
-        // bash: `@P` expands the line as a prompt, where \044 becomes `$`.
         prompt: 'a\\044(touch witness)b${BASH_EXECUTION_STRING@P}c',
+        brackets: 'a$[NODAL_SH_QUESTION_VAR]b',
       };
-      const seen: Record<string, { outcome: string; witness: boolean }> = {};
+      const seen: Record<string, string> = {};
       for (const [label, name] of Object.entries(names)) {
         const bin = folder(name);
-        seen[label] = {
-          outcome: await outcome(refuseFolderTheShellRewrites(bin, process.env)),
-          witness: existsSync(join(bin, 'witness')),
-        };
+        const said = await outcome(refuseFolderTheShellRewrites(bin, env));
+        seen[label] = `${said}, witness ${existsSync(join(bin, 'witness')) ? 'present' : 'absent'}`;
       }
-      const refusedUnrun = { outcome: 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN', witness: false };
-      expect(seen).toEqual({
-        substitution: refusedUnrun,
-        backquotes: refusedUnrun,
-        quoteEnded: refusedUnrun,
-        prompt: refusedUnrun,
-      });
+      expect(seen).toEqual(
+        Object.fromEntries(
+          Object.keys(names).map((k) => [k, 'EMBEDDED_POSTGRES_FOLDER_REWRITTEN, witness absent']),
+        ),
+      );
     });
 
     it('a backslash before another letter is left as it is: the folder passes', async () => {

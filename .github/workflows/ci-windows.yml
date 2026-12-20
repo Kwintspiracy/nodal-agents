@@ -2,11 +2,12 @@
 # of #1324 run once on GitHub's machines, with the expect-tests-ran --no-skip
 # step they gain, plus the real /bin/sh question. Green by construction: every
 # step is bounded and continue-on-error; the last step of each job prints the
-# verdict of vitest and of expect-tests-ran, and exits 0. Then, in each job,
-# the check that refuses a name that would make the shell run a command is
-# removed (`mutate-1324.mjs`) and the probe file runs again: its witness case
-# must go red. Dispatch only; no secret, no artifact, no cache written
-# (setup-node without `cache`).
+# verdict of vitest and of expect-tests-ran, and exits 0. Then, in the
+# runner's tree only, the check of the name before the shell is asked is
+# altered (`mutate-1324.mjs`) and the probe file runs again: its witness case
+# must go red. The Linux job first removes `$[` alone from the forms, then the
+# whole check. Dispatch only; no secret, no artifact, no cache written
+# (setup-node with `package-manager-cache: false`).
 name: CI Windows
 
 on:
@@ -19,10 +20,10 @@ jobs:
   root-refusal:
     runs-on: ubuntu-24.04
     container: node:24-bookworm
-    # checkout 2 + pnpm 2 + node 2 + install 10 + root cases 20 + check 1
-    # + sh question 3 + check 1 + mutation 1 + sh mutated 3 + summary 1 = 46,
-    # plus 5.
-    timeout-minutes: 51
+    # checkout 2 + pnpm 2 + node 2 + install 10 + temp folders 1 + root cases
+    # 20 + check 1 + sh question 3 + check 1 + mutation 1 + sh mutated 3
+    # + mutation 1 + sh mutated 3 + summary 1 = 51, plus 5.
+    timeout-minutes: 56
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 2
@@ -37,11 +38,20 @@ jobs:
         continue-on-error: true
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Install dependencies
         timeout-minutes: 10
         continue-on-error: true
         run: pnpm install --frozen-lockfile
+
+      - name: The temporary folder, as the context and as the environment give it
+        timeout-minutes: 1
+        continue-on-error: true
+        shell: bash
+        run: |
+          echo "MEASURE root runner.temp=${{ runner.temp }} $(test -d '${{ runner.temp }}' && echo exists || echo missing)"
+          echo "MEASURE root RUNNER_TEMP=$RUNNER_TEMP $(test -d "$RUNNER_TEMP" && echo exists || echo missing)"
 
       - name: The database refused to root, and nothing signalled by root
         id: root_vitest
@@ -84,10 +94,26 @@ jobs:
           node scripts/expect-tests-ran.mjs --no-skip "$RUNNER_TEMP/sh-question.json"
           apps/cli/src/tests/posix-shell-question.test.ts
 
+      - name: Mutation, `$[` removed from the forms
+        timeout-minutes: 1
+        continue-on-error: true
+        run: node .github/measure/mutate-1324.mjs brackets
+
+      - name: The real /bin/sh asked, `$[` removed (the witness case red expected)
+        id: sh_br_vitest
+        timeout-minutes: 3
+        continue-on-error: true
+        working-directory: apps/cli
+        shell: bash
+        run: >
+          pnpm exec vitest run src/tests/posix-shell-question.test.ts
+          --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/sh-brackets.json"
+          2>&1 | tee "$RUNNER_TEMP/sh-brackets.log"
+
       - name: Mutation, the check removed
         timeout-minutes: 1
         continue-on-error: true
-        run: node .github/measure/mutate-1324.mjs
+        run: node .github/measure/mutate-1324.mjs check
 
       - name: The real /bin/sh asked, the check removed (witness case red expected)
         id: sh_mut_vitest
@@ -109,6 +135,8 @@ jobs:
           node .github/measure/summary-1324.mjs root "$RUNNER_TEMP/root-refusal.log" "$RUNNER_TEMP/root-refusal.json" apps/cli/src/tests/root-refusal-linux.test.ts || true
           echo "MEASURE sh vitest-step=${{ steps.sh_vitest.outcome }} no-skip-step=${{ steps.sh_ran.outcome }}"
           node .github/measure/summary-1324.mjs sh "$RUNNER_TEMP/sh-question.log" "$RUNNER_TEMP/sh-question.json" apps/cli/src/tests/posix-shell-question.test.ts || true
+          echo "MEASURE sh-brackets vitest-step=${{ steps.sh_br_vitest.outcome }}"
+          node .github/measure/summary-1324.mjs sh-brackets "$RUNNER_TEMP/sh-brackets.log" "$RUNNER_TEMP/sh-brackets.json" apps/cli/src/tests/posix-shell-question.test.ts || true
           echo "MEASURE sh-mutated vitest-step=${{ steps.sh_mut_vitest.outcome }}"
           node .github/measure/summary-1324.mjs sh-mutated "$RUNNER_TEMP/sh-mutated.log" "$RUNNER_TEMP/sh-mutated.json" apps/cli/src/tests/posix-shell-question.test.ts || true
           exit 0
@@ -132,6 +160,7 @@ jobs:
         continue-on-error: true
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Install dependencies
         timeout-minutes: 10
@@ -170,7 +199,7 @@ jobs:
       - name: Mutation, the check removed
         timeout-minutes: 1
         continue-on-error: true
-        run: node .github/measure/mutate-1324.mjs
+        run: node .github/measure/mutate-1324.mjs check
 
       - name: Install folders, the check removed (witness case red expected)
         id: folder_mut_vitest

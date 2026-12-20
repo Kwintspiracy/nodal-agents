@@ -22,7 +22,16 @@ if (existsSync(log)) {
 if (existsSync(json)) {
   const report = JSON.parse(readFileSync(json, 'utf8'));
   for (const result of report.testResults ?? []) {
-    for (const a of result.assertionResults ?? []) say(`case ${a.status}: ${a.fullName}`);
+    for (const a of result.assertionResults ?? []) {
+      say(`case ${a.status}: ${a.fullName}`);
+      // A failed witness case: what each name left, as the test words it.
+      const lines = (a.failureMessages ?? [])
+        .join('\n')
+        .replace(/\x1b\[[0-9;]*m/g, '')
+        .split(/\r?\n/)
+        .filter((l) => /witness (present|absent)/.test(l));
+      for (const l of [...new Set(lines)].slice(0, 12)) say(`    ${l.trim()}`);
+    }
   }
   say(`success=${String(report.success)}`);
 } else {

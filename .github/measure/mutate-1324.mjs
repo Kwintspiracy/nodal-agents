@@ -1,11 +1,23 @@
-// mutate-1324.mjs (measure branch only): removes the check that refuses, before
-// the shell is asked, a folder name that would make it run a command, so that
-// the probe files can show their witness cases go red without it. Says
-// whether the line was found; exits 0 either way (the summary reads it).
+// mutate-1324.mjs (measure branch only), in the runner's tree, never pushed.
+//   check:    removes the check of the name before the shell is asked;
+//   brackets: removes `$[` from the forms that check looks for.
+// Says whether the text was found; exits 0 either way (the summary reads it).
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const file = 'apps/cli/src/lib/postgres-launch.ts';
-const line = '  if (shellWouldRunFrom(bin, process.platform, env)) throw rewritten();';
+const which = process.argv[2];
+const mutations = {
+  check: [
+    '  if (shellWouldRunFrom(bin, process.platform, env)) throw folderRewritten(bin);',
+    '  // measure: the check is removed here',
+  ],
+  brackets: [
+    'return /`|\\$\\(|\\$\\{|\\$\\[|"/.test(text);',
+    'return /`|\\$\\(|\\$\\{|"/.test(text);',
+  ],
+};
+const [from, to] = mutations[which] ?? ['', ''];
 const text = readFileSync(file, 'utf8');
-writeFileSync(file, text.replace(line, '  // measure: the check is removed here'));
-console.log(`MEASURE mutation applied=${String(text.includes(line))}`);
+const found = from !== '' && text.includes(from);
+if (found) writeFileSync(file, text.replace(from, to));
+console.log(`MEASURE mutation ${String(which)} applied=${String(found)}`);

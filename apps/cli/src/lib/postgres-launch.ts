@@ -58,10 +58,13 @@
 // environment, and refuses a name it gives back otherwise, naming it
 // (`refuseFolderTheShellRewrites`). No pattern decides what the shell
 // rewrites: that depends on the shell, its settings and the environment, and
-// only the shell knows. One thing is checked before asking: a name that would
-// make the shell run a command is refused without being handed to it
-// (`shellWouldRunFrom`), and every form it looks for is one the shell always
-// rewrites, so it never refuses a name the question would accept.
+// only the shell knows. One thing is checked before asking, for the whole
+// line Nodal composes: a name, or a path of the program it would run, that the
+// shell would not leave as it is is refused without being handed to it
+// (`shellWouldRunFrom`). Every form it looks for but one is a form the shell
+// always rewrites, so the question would refuse it anyway; the one, `$[`, is
+// left as it is by dash and ash, and is refused there too (at a creation only:
+// an existing database is never refused by its folder's name).
 //   · Windows: `<COMSPEC> /c` with the line `pgwin32_popen` builds, at the
 //     creation AND at every start (pg_ctl, and the postmaster itself). What
 //     `cmd` rewrites depends on the environment and on the machine's settings
@@ -396,32 +399,34 @@ export function posixShellQuestionLine(bin: string): string {
 }
 
 /**
- * Whether handing `bin` to the shell of `platform`, the way the question (and
- * Postgres) does, could make that shell run a command. A name that would make
- * the shell run a command is refused without being handed to it; for every
- * other name, the shell is asked. Each form below is one the shell always
- * substitutes, so such a name is one the question would refuse anyway: this
- * check never refuses a name the shell leaves as it is.
- *   · POSIX, inside double quotes: a backquote and `$(` (command
- *     substitution, `$((…))` included), `${` (in bash, `${…@P}` expands a
- *     value as a prompt, which runs the commands it then contains), and `"`
- *     (it ends the quoted text).
- *   · Windows, `cmd /c`: a `%NAME%` whose NAME is defined in `env`, any case.
- *     `%` is expanded before `cmd` splits the line, so a value carrying a
- *     quote or a `&` becomes part of the command.
+ * Whether `text`, handed to the shell of `platform` inside the line the
+ * question (and Postgres) composes, holds a form that shell would not leave as
+ * it is. Such a text is never handed to the shell; for every other one, the
+ * shell is asked. One rule for every system and for the whole line: the
+ * folder of the binaries, and the path of the program the line runs.
+ *   · POSIX, inside double quotes: a backquote, `$(` (`$((…))` included),
+ *     `${`, `$[` and `"`. Every POSIX shell rewrites all of them but `$[`, so
+ *     the question would refuse them anyway. `$[` is bash's: dash and ash leave
+ *     it as it is, and a folder whose path holds it is refused at a creation
+ *     on every POSIX system, even where the shell would leave it.
+ *   · Windows, `cmd /c`: a `%NAME%` whose NAME is defined in `env`, any case,
+ *     looked for between every two consecutive `%` (cmd resumes at the second
+ *     `%` when the first name is not defined). cmd always rewrites it.
+ * The exception to "the question would refuse it anyway": a variable whose
+ * value repeats its own reference (`X='%X%'`, `X='${X}'`).
  */
 export function shellWouldRunFrom(
-  bin: string,
+  text: string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  if (platform !== 'win32') return /`|\$\(|\$\{|"/.test(bin);
+  if (platform !== 'win32') return /`|\$\(|\$\{|\$\[|"/.test(text);
   const defined = new Set(
     Object.entries(env)
       .filter(([, v]) => v !== undefined)
       .map(([k]) => k.toUpperCase()),
   );
-  const parts = bin.split('%');
+  const parts = text.split('%');
   // parts[i] lies between the i-th and the (i+1)-th `%`: every pair of
   // consecutive `%` is looked at, whichever way cmd pairs them.
   return parts.slice(1, -1).some((name) => defined.has(name.toUpperCase()));
@@ -469,28 +474,55 @@ function shellQuestion(
   };
 }
 
+/** The folder of the binaries is one the system shell would rewrite. */
+function folderRewritten(bin: string): Error {
+  return new Error(
+    `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
+      "would rewrite that folder's name; Postgres hands it to that shell " +
+      (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
+      'Install nodal-agents in a folder whose name the shell leaves as it is.',
+  );
+}
+
 /**
- * Ask the system shell how it reads the folder of the binaries, the way
- * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
- * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
- * Throws when the shell gives the path back otherwise, and when it cannot be
- * asked (no fallback). A name that would make the shell run a command
- * (`shellWouldRunFrom`) is refused the same way, and the shell is not started.
+ * Refuse a folder of the binaries the system shell would rewrite. One rule on
+ * every system: a name the shell would not leave as it is (`shellWouldRunFrom`)
+ * is refused without being handed to it; the shell is asked about every other
+ * name (`askTheShell`).
  */
 export async function refuseFolderTheShellRewrites(
   bin: string,
   env: NodeJS.ProcessEnv,
   deps: ShellQuestionDeps = {},
 ): Promise<void> {
-  const rewritten = (): Error =>
-    new Error(
-      `EMBEDDED_POSTGRES_FOLDER_REWRITTEN: Postgres is installed in ${bin}, and the system shell ` +
-        "would rewrite that folder's name; Postgres hands it to that shell " +
-        (process.platform === 'win32' ? 'at every start. ' : 'when it creates the database. ') +
-        'Install nodal-agents in a folder whose name the shell leaves as it is.',
-    );
-  if (shellWouldRunFrom(bin, process.platform, env)) throw rewritten();
+  if (shellWouldRunFrom(bin, process.platform, env)) throw folderRewritten(bin);
+  await askTheShell(bin, env, deps);
+}
+
+/**
+ * Ask the system shell how it reads the folder of the binaries, the way
+ * Postgres hands it over, with `env` exactly: on Windows `<COMSPEC> /c` and
+ * the `_popen` line, elsewhere `/bin/sh -c` and the path inside double quotes.
+ * Throws when the shell gives the path back otherwise, and when it cannot be
+ * asked (no fallback). The folder's name is not checked first: that is
+ * `refuseFolderTheShellRewrites`, the one caller outside the tests. The rest of
+ * the line, the path of the program the Windows line runs, is: one the shell
+ * would rewrite is not handed to it, and the shell is said not to be asked.
+ */
+export async function askTheShell(
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  deps: ShellQuestionDeps = {},
+): Promise<void> {
   const q = shellQuestion(process.platform, bin, env, deps.nodePath ?? process.execPath);
+  const cannotAsk = (why: string): Error =>
+    new Error(
+      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${q.shell}) how it reads ` +
+        `the folder ${bin}: ${why}`,
+    );
+  if (q.program !== null && shellWouldRunFrom(q.program, process.platform, env)) {
+    throw cannotAsk(`the path of the program it would run, ${q.program}, is one it would rewrite`);
+  }
   const r = await launch(
     {
       file: q.shell,
@@ -503,11 +535,6 @@ export async function refuseFolderTheShellRewrites(
     },
     deps.spawner,
   );
-  const cannotAsk = (why: string): Error =>
-    new Error(
-      `EMBEDDED_POSTGRES_SHELL_UNANSWERED: could not ask the system shell (${q.shell}) how it reads ` +
-        `the folder ${bin}: ${why}`,
-    );
   if (r.startError !== null) throw cannotAsk(`it could not be started (${r.startError.message})`);
   if (r.boundReached) {
     throw cannotAsk(`no answer within ${SHELL_QUESTION_TIMEOUT_MS / 1000} s`);
@@ -519,7 +546,7 @@ export async function refuseFolderTheShellRewrites(
     );
   }
   const returned = r.stdout.replace(/\r?\n$/, '');
-  if (r.exitCode !== 0 || returned !== q.asked) throw rewritten();
+  if (r.exitCode !== 0 || returned !== q.asked) throw folderRewritten(bin);
 }
 
 /**
