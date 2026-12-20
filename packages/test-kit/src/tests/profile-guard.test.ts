@@ -10,7 +10,12 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { TEST_PROFILE_PREFIX, isolateProfile } from '../profile-guard';
+import {
+  TEST_PROFILE_NAME,
+  TEST_PROFILE_TMP,
+  isTestProfile,
+  isolateProfile,
+} from '../profile-guard';
 import { SHARED_TMPDIR_ENV } from '../shared-tmpdir';
 import { TEST_RUN_DIR_ENV, TEST_RUN_PREFIX } from '../test-run-dir';
 import { CLUSTER_LOCK_DIR } from '../cluster-lock';
@@ -73,18 +78,34 @@ const PROJECTS_FIXTURE = join(
 );
 
 describe('every test file runs in a profile of its own, never the person’s', () => {
+  it('a test profile is a profile name in a run folder, and nothing else is', () => {
+    const run = join('x', `${TEST_RUN_PREFIX}AbC123`);
+    expect(isTestProfile(join(run, 'pAb12Cd'))).toBe(true);
+    // The person's home, a profile name outside a run, a run's other entries.
+    expect(isTestProfile(join('x', 'home', 'me'))).toBe(false);
+    expect(isTestProfile(join('x', 'pAb12Cd'))).toBe(false);
+    expect(isTestProfile(join(run, 'pAb12C'))).toBe(false);
+    expect(isTestProfile(join(run, 'tAb12Cd'))).toBe(false);
+    expect(isTestProfile(join(run, 'pAb12Cd', 't'))).toBe(false);
+  });
+
   it('in this test process, the profile is a new folder in the run’s folder, in the run’s temporary directory, with the Nodal folder and the file’s own temporary directory in it', () => {
     const profile = homedir();
     const shared = process.env[SHARED_TMPDIR_ENV];
     const run = process.env[TEST_RUN_DIR_ENV];
     expect(shared, 'the base passes the run’s temporary directory').toBeTruthy();
     expect(run, 'the base’s globalSetup passes the run’s folder').toBeTruthy();
-    expect(basename(profile)).toMatch(new RegExp(`^${TEST_PROFILE_PREFIX}`));
+    expect(basename(profile)).toMatch(TEST_PROFILE_NAME);
+    expect(isTestProfile(profile)).toBe(true);
+    // Short names: the profile and its temporary folder add ten characters to
+    // the run folder's path (`/pXXXXXX/t`), the run folder alone naming what it is.
+    expect(tmpdir().length - run!.length).toBe(10);
     expect(resolve(dirname(profile))).toBe(resolve(run!));
     expect(basename(run!)).toMatch(new RegExp(`^${TEST_RUN_PREFIX}`));
     expect(resolve(dirname(run!))).toBe(resolve(shared!));
-    expect(tmpdir()).toBe(join(profile, 'tmp'));
-    for (const v of ['TEMP', 'TMP', 'TMPDIR']) expect(process.env[v]).toBe(join(profile, 'tmp'));
+    expect(tmpdir()).toBe(join(profile, TEST_PROFILE_TMP));
+    for (const v of ['TEMP', 'TMP', 'TMPDIR'])
+      expect(process.env[v]).toBe(join(profile, TEST_PROFILE_TMP));
     expect(process.env['USERPROFILE']).toBe(profile);
     expect(process.env['HOME']).toBe(profile);
     if (process.platform === 'win32') {
@@ -144,8 +165,9 @@ describe('every test file runs in a profile of its own, never the person’s', (
       };
       const profile = isolateProfile(env, platform);
       expect(resolve(dirname(profile.dir))).toBe(resolve(runFolder));
-      for (const v of ['TEMP', 'TMP', 'TMPDIR']) expect(env[v]).toBe(join(profile.dir, 'tmp'));
-      expect(existsSync(join(profile.dir, 'tmp'))).toBe(true);
+      for (const v of ['TEMP', 'TMP', 'TMPDIR'])
+        expect(env[v]).toBe(join(profile.dir, TEST_PROFILE_TMP));
+      expect(existsSync(join(profile.dir, TEST_PROFILE_TMP))).toBe(true);
       expect(env['USERPROFILE']).toBe(profile.dir);
       expect(env['HOME']).toBe(profile.dir);
       expect(env['NODALAI_HOME']).toBe(join(profile.dir, '.nodalai'));
