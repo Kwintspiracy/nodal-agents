@@ -70,13 +70,14 @@ function listRun(shared) {
   return out.length ? out.join('; ') : 'nothing';
 }
 
-// The profiles inside the run folder(s) of `shared`.
+// The profiles inside the run folder(s) of `shared`: a run folder holds
+// nothing else, so every entry of it counts, whatever the profile's name.
 function profiles(shared) {
   let n = 0;
   for (const e of readdirSync(shared)) {
     if (!e.startsWith('nodalai-test-run-')) continue;
     try {
-      n += readdirSync(join(shared, e)).filter((i) => i.startsWith('nodalai-test-profile-')).length;
+      n += readdirSync(join(shared, e)).length;
     } catch {
       /* removed meanwhile */
     }

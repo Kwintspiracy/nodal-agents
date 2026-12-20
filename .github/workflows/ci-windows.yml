@@ -384,9 +384,9 @@ jobs:
     name: measure root-refusal
     runs-on: ubuntu-24.04
     container: node:24-bookworm
-    # Steps: checkout 5 + pnpm 3 + node 5 + install 10 + lot 20 + check 1 +
-    # summary 2 = 46, + 7 for setup and post steps.
-    timeout-minutes: 53
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 10 + lot 20 + mutation 20 +
+    # check 1 + summary 2 = 66, + 7 for setup and post steps.
+    timeout-minutes: 73
     steps:
       - uses: actions/checkout@v5
         continue-on-error: true
@@ -419,6 +419,16 @@ jobs:
             pnpm --filter nodal-agents exec vitest run src/tests/root-refusal-linux.test.ts
             --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/root-refusal.json"
         run: node scripts/measure/test-profile-guard/run-lot.mjs root-refusal
+
+      # The ordinary account given back the caller's environment, as before the
+      # fix: the file must go red (it is green in the lot above).
+      - name: Mutation, the ordinary account in root's environment
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          NODAL_ROOT_PROBE: '1'
+          NODAL_REAL_POSTGRES: '1'
+        run: node scripts/measure/test-profile-guard/root-mutation.mjs
 
       - name: Every case of the root file ran
         continue-on-error: true
