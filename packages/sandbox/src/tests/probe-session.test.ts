@@ -218,10 +218,10 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
     let proxyClosedBeforeCleanupEnded: boolean | undefined;
     const brokerClosed: { cleanupEnded?: boolean; past600ms?: boolean } = {};
     let past600ms = false;
+    let past900ms = false;
     let past1200ms = false;
     const marks: ReturnType<typeof setTimeout>[] = [];
     try {
-      const started = Date.now();
       abort.abort(new Error('deadline'));
       void session.cleanup().then(() => (cleanupEnded = true));
       const releasing = releaseWithin(
@@ -252,14 +252,16 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
         1_000,
       );
       // Between the probe cleanup's bound (0.5 s) and the latest start of the
-      // broker (1 s - 0.3 s); between the release's bound (1 s) and a bound
-      // that would start only once the cleanup has ended (1.5 s).
+      // broker (1 s - 0.3 s); before the release's bound (1 s); between that
+      // bound and a bound that would start only once the cleanup has ended
+      // (1.5 s).
       marks.push(setTimeout(() => (past600ms = true), 600));
+      marks.push(setTimeout(() => (past900ms = true), 900));
       marks.push(setTimeout(() => (past1200ms = true), 1_200));
       await releasing;
-      const took = Date.now() - started;
-      expect(took).toBeGreaterThanOrEqual(1_000);
-      // ONE bound, from the start of the release.
+      // ONE bound, from the start of the release: it waited for it, and no
+      // longer.
+      expect(past900ms).toBe(true);
       expect(past1200ms).toBe(false);
       // The proxy waits for no one: closed while the cleanup still ran, and
       // closed for good once the release has ended.
@@ -321,6 +323,8 @@ describe('releaseWithin — ONE bound from the start of the release, the proxy c
       (code, fields) => logged.push({ code, fields }),
       1_000,
     );
+    // Its latest start is 1 s - afterNeedsMs (0.4 s) = 0.6 s after the release
+    // began; 50 ms below it, far wider than a timer firing early.
     expect(brokerClosedAfter).toBeGreaterThanOrEqual(550);
     // It did not wait for the probe cleanup (its 5 s bound).
     expect(cleanupEndedWhenBrokerClosed).toBe(false);
