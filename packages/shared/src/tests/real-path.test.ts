@@ -1,0 +1,81 @@
+// real-path.test.ts — the real path of a path that may not exist yet: two
+// spellings of one folder give one answer, whether the folder exists or not.
+//
+// The alias is a real one, made on this disk: a junction on Windows (no
+// privilege needed), a symbolic link elsewhere. A Windows short name is proved
+// only where the machine already provides one (the temporary folder of the
+// GitHub Windows runner is written `RUNNER~1`): nothing here changes a machine
+// setting to fabricate one.
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { realPathOf } from '../real-path';
+
+let base: string;
+let target: string;
+let alias: string;
+
+beforeAll(() => {
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'nodal-real-path-')));
+  target = join(base, 'target');
+  alias = join(base, 'alias');
+  mkdirSync(join(target, 'exists'), { recursive: true });
+  symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+});
+afterAll(() => {
+  rmSync(base, { recursive: true, force: true });
+});
+
+describe('realPathOf — one folder, one answer, whether it exists or not', () => {
+  it('an existing folder reached through an alias is its target', () => {
+    expect(realPathOf(join(alias, 'exists'))).toBe(join(target, 'exists'));
+  });
+
+  it('an absent folder under an alias is the same absent folder under its target, at any depth', () => {
+    for (const rest of [['absent'], ['absent', 'deeper', 'still']]) {
+      expect(realPathOf(join(alias, ...rest))).toBe(join(target, ...rest));
+      expect(realPathOf(join(target, ...rest))).toBe(join(target, ...rest));
+    }
+  });
+
+  it('an absent folder under an existing one keeps the existing one resolved', () => {
+    expect(realPathOf(join(alias, 'exists', 'absent'))).toBe(join(target, 'exists', 'absent'));
+  });
+
+  it('reads either separator and a trailing one, and answers with the system one', () => {
+    const forward = `${join(alias, 'absent').replace(/\\/g, '/')}/`;
+    expect(realPathOf(forward)).toBe(join(target, 'absent'));
+  });
+
+  // A drive letter that no machine running this suite carries; where one does,
+  // the case is not this one and is not played.
+  const noRoot = process.platform === 'win32' ? 'Q:\\' : '/nodal-absent-root';
+  const noRootExists = ((): boolean => {
+    try {
+      realpathSync.native(noRoot);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  it.runIf(!noRootExists)('a path whose every ancestor is absent is given back as written', () => {
+    const nowhere = join(noRoot, 'nodal-absent', 'a');
+    expect(realPathOf(nowhere)).toBe(nowhere);
+  });
+
+  // The temporary folder is written with an alias on some machines: a short
+  // name on the GitHub Windows runner, `/var` -> `/private/var` on macOS.
+  const tmp = tmpdir();
+  const tmpReal = realpathSync.native(tmp);
+  it.runIf(tmpReal !== tmp)(
+    'where the machine writes its temporary folder with an alias, an absent child of it is under the resolved folder',
+    () => {
+      const child = join(tmp, `nodal-real-path-absent-${process.pid}`, 'leaf');
+      expect(realPathOf(child)).toBe(
+        join(tmpReal, `nodal-real-path-absent-${process.pid}`, 'leaf'),
+      );
+    },
+  );
+});

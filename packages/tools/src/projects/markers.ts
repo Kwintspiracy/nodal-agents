@@ -11,7 +11,8 @@
 // écran ne montre le désaccord — exactement ce que le commentaire de
 // project-roots.ts dit vouloir éviter.
 
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { realPathOf as realPathOfPossiblyAbsent } from '@nodal-agents/shared/real-path';
 import { PROJECT_MARKERS, normalizePath, type MutationTarget } from '@nodal-agents/shared';
 
 /** Le manifeste d'un dossier, lu sur le disque (injecté dans le résolveur pur). */
@@ -29,43 +30,15 @@ export function hasMarker(dir: string): boolean {
  *
  * Un chemin qui N'EXISTE PLUS (un fichier écrit puis supprimé dans le même
  * tour, revue Codex passe 33) est ramené à son ancêtre EXISTANT le plus
- * proche, résolu, puis le reste est rappendu tel quel — la même règle que la
- * contenance physique de Spaces (`project-actions.ts`). Sans ça, un chemin
- * sous un alias (`C:/DEVELO~1/app`, une jonction) restait sous son alias dès
- * que sa feuille avait disparu, ne tombait plus sous aucune racine réelle, et
- * la production n'était ni déclarée ni rattachée.
+ * proche, résolu, puis le reste est rappendu tel quel : la règle de
+ * `@nodal-agents/shared/real-path`, la seule du dépôt (le bac à sable et le
+ * runner comparent avec elle). Sans ça, un chemin sous un alias
+ * (`C:/DEVELO~1/app`, une jonction) restait sous son alias dès que sa feuille
+ * avait disparu, ne tombait plus sous aucune racine réelle, et la production
+ * n'était ni déclarée ni rattachée.
  */
 export function realPathOf(p: string): string {
-  const normalized = normalizePath(p);
-  try {
-    return normalizePath(realpathSync.native(normalized));
-  } catch {
-    // absent, ou alias d'un chemin absent : on remonte.
-  }
-  // Un chemin UNC (`//serveur/partage/...`) : la remontée s'arrête au PARTAGE
-  // (revue Codex, passe 34). Sonder `//serveur` seul n'est pas une racine, et
-  // sous Windows c'est une résolution réseau synchrone qui peut attendre un
-  // serveur absent — le thread du runner avec elle.
-  const uncRoot = normalized.startsWith('//') ? normalized.split('/').slice(0, 4).join('/') : null;
-  let current = normalized;
-  const tail: string[] = [];
-  for (;;) {
-    const idx = current.lastIndexOf('/');
-    // Plus d'ancêtre à essayer (racine POSIX, ou chemin sans séparateur).
-    if (idx <= 0) return normalized;
-    const parent = current.slice(0, idx);
-    if (uncRoot !== null && parent.length < uncRoot.length) return normalized;
-    tail.unshift(current.slice(idx + 1));
-    current = parent;
-    // `C:` seul désignerait le dossier courant du lecteur, pas sa racine.
-    const probe = /^[a-z]:$/i.test(current) ? `${current}/` : current;
-    try {
-      const real = normalizePath(realpathSync.native(probe)).replace(/\/$/, '');
-      return `${real}/${tail.join('/')}`;
-    } catch {
-      // cet ancêtre n'existe pas non plus : un cran plus haut.
-    }
-  }
+  return normalizePath(realPathOfPossiblyAbsent(normalizePath(p)));
 }
 
 /**

@@ -29,11 +29,12 @@
 //      installé plus tard apparaît tout seul ;
 //   4. rien d'autre.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, resolve, sep, win32 } from 'node:path';
 import { defaultNodalHome, nodalHomeEntry } from '@nodal-agents/shared/nodal-home';
 import { nodalInstanceRecord, readNodalInstances } from '@nodal-agents/shared/nodal-instances';
+import { realPathOf } from '@nodal-agents/shared/real-path';
 import type {
   BroadFolder,
   SandboxFolders,
@@ -361,13 +362,14 @@ export function broadFolder(
   return null;
 }
 
-/** Le chemin réel quand il existe, sinon tel quel, résolu. */
+/**
+ * Le chemin réel, qu'il existe ou non : celui de son ancêtre existant le plus
+ * proche, suivi du reste (`@nodal-agents/shared/real-path`). Deux écritures
+ * d'un même dossier (un nom court Windows, une jonction, un lien dans un
+ * ancêtre) ont ainsi la même clé, que le dossier existe déjà ou pas encore.
+ */
 function real(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
-  }
+  return realPathOf(resolve(path));
 }
 
 function pathOf(platform: NodeJS.Platform): typeof posix {
@@ -419,23 +421,14 @@ function deniedMovedEntry(entry: string, mustReach: readonly string[]): string[]
 /** Les enfants d'UN dossier de données à refuser, sauf ceux que `mustReach` traverse. */
 function deniedChildrenOf(dataDir: string, mustReach: readonly string[]): string[] {
   if (!existsSync(dataDir)) return [];
-  let data = dataDir;
-  try {
-    data = realpathSync.native(dataDir);
-  } catch {
-    /* tel quel */
-  }
+  const data = real(dataDir);
   const cmp = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   const base = cmp(data.endsWith(sep) ? data : data + sep);
   // Les enfants de tête qu'un chemin à atteindre traverse.
   const needed = new Set<string>();
   for (const raw of mustReach) {
-    let reach = raw;
-    try {
-      reach = realpathSync.native(raw);
-    } catch {
-      /* un chemin pas encore créé : tel quel */
-    }
+    // Un chemin pas encore créé a lui aussi sa forme réelle : celle de son ancêtre.
+    const reach = real(raw);
     const r = cmp(reach);
     if (!r.startsWith(base)) continue;
     const seg = reach.slice(base.length).split(/[\\/]/)[0];
@@ -537,12 +530,10 @@ export function resolveWritableRoots(
     }
     const abs = resolve(root);
     add(abs);
-    try {
-      add(realpathSync.native(abs));
-    } catch {
-      // Un dossier qui n'existe pas encore n'a pas de chemin résolu : on le
-      // déclare tel quel, MXC l'accepte sans le créer (mesure 5).
-    }
+    // Un dossier qui n'existe pas encore a lui aussi sa forme résolue, celle de
+    // son ancêtre : il s'écrira à travers elle une fois créé. MXC accepte un
+    // dossier absent sans le créer (mesure 5).
+    add(real(abs));
   }
   return out;
 }
