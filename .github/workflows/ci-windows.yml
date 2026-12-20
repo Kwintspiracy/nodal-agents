@@ -7,7 +7,8 @@ name: CI Windows
 # each file the way the runner stops (job scopes closed, sandbox backends
 # released). Before its PR, this plays the SAME lots as ci.yml and
 # ci-windows.yml on Linux and Windows — the six `test` lots of each system, the
-# `.pg` step of the `build` job, `console-windows`, `sandbox-windows` — and
+# `.pg` step of the `build` job, `console-windows`, `sandbox-windows`, and a
+# Linux run interrupted by SIGINT (`interrupt-linux`) — and
 # prints what they say, without ever turning red:
 #   - EVERY step, the `uses:` ones included, is `continue-on-error: true` and
 #     bounded by `timeout-minutes`;
@@ -207,6 +208,41 @@ jobs:
           # The bound of the same command in main's workflows.
           CI_STEP_BOUND_MINUTES: '12'
         run: node scripts/measure/test-profile-guard/summary.mjs up-stop-signals
+
+  # ── A run interrupted by Ctrl+C (Linux) ──────────────────────────────────
+  # What a run that receives SIGINT leaves in the run's temporary directory:
+  # SIGINT to the main process alone, then to its process group as a terminal
+  # does (scripts/measure/test-profile-guard/interrupt.mjs).
+  interrupt-linux:
+    name: measure interrupt (Linux)
+    runs-on: ubuntu-24.04
+    # Steps: checkout 5 + pnpm 3 + node 5 + install 15 + interrupt 5 = 33, + 7.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
+
+      - uses: pnpm/action-setup@v4
+        continue-on-error: true
+        timeout-minutes: 3
+
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          package-manager-cache: false
+          node-version: '24'
+
+      - name: Install dependencies
+        continue-on-error: true
+        timeout-minutes: 15
+        run: pnpm install --frozen-lockfile
+
+      - name: Interrupt a run
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node scripts/measure/test-profile-guard/interrupt.mjs
 
   # ── ci.yml's `sandbox-windows` ──────────────────────────────────────────────
   sandbox-windows:
