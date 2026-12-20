@@ -58,6 +58,12 @@ vi.mock('../lib/postgres-launch.ts', async (importOriginal) => {
 const { resolvePgCtl, startEmbeddedPostgres, livePostmasterPid } =
   await import('../lib/postgres.ts');
 const { findFreePort } = await import('../lib/ports.ts');
+const { stopRealCluster } = await import('./cluster-probe.ts');
+
+// Every stop of a database here goes through stopRealCluster (#1330): asked
+// again while the system does not answer, within Q = STOP_QUESTIONS_BUDGET_MS
+// (30 s, pinned in cluster-probe.test.ts). A case that stops one has what it
+// had, plus Q, written as a number so that the test keeps its form.
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-pg-creation-'));
 const port = await findFreePort('postgres', 25520);
@@ -84,7 +90,9 @@ async function startOnce(dataDir: string, logDir: string): Promise<void> {
       try {
         expect(livePostmasterPid(dataDir)).not.toBeNull();
       } finally {
-        expect((await handle.stop()).state).toBe('stopped');
+        expect((await stopRealCluster(`the stop of ${dataDir}`, () => handle.stop())).state).toBe(
+          'stopped',
+        );
       }
     });
   } finally {
@@ -126,7 +134,7 @@ describe('a database creation cut short @cap:installer-et-demarrer/moteur', () =
         expect(besideData(dataDir)).toEqual(['pg-data']);
         expect(livePostmasterPid(dataDir)).toBeNull();
       },
-      240_000,
+      270_000, // 240 s + 1 stop x Q
     );
   }
 
@@ -157,6 +165,6 @@ describe('a database creation cut short @cap:installer-et-demarrer/moteur', () =
       expect(existsSync(join(dataDir, 'PG_VERSION'))).toBe(true);
       expect(besideData(dataDir)).toEqual(['pg-data']);
     },
-    240_000,
+    270_000, // 240 s + 1 stop x Q
   );
 });

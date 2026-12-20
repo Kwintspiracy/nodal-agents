@@ -30,6 +30,7 @@ import {
   unregisterTestCluster,
   withPostgresClusterStart,
   type TestClusterEntry,
+  untilAnswered,
   waitForDeath,
   watchProcess,
   type ProcessWatch,
@@ -45,6 +46,12 @@ import {
 import { findFreePort } from '../lib/ports.ts';
 import { readPids, recordServiceTree } from '../lib/processes.ts';
 import { processTable } from './process-table-available.ts';
+import { STOP_QUESTIONS_BUDGET_MS, downRealCluster } from './cluster-probe.ts';
+
+// The down and the reading of the table go through the real system's questions
+// (#1330), each within Q = STOP_QUESTIONS_BUDGET_MS (30 s, pinned in
+// cluster-probe.test.ts). Each timeout is what it had, plus Q per question,
+// written as a number.
 
 const PASSWORD = 'nodalai-down-fresh-pw';
 const port = await findFreePort('postgres', 25520);
@@ -105,10 +112,10 @@ afterAll(async () => {
   }
   for (const watch of held.splice(0)) watch.release();
   if (clusterStarted && livePostmasterPid(PG_DATA_DIR) !== null) {
-    await runDown().catch(() => undefined);
+    await downRealCluster('the cleanup down', () => runDown()).catch(() => undefined);
   }
   rmSync(home, { recursive: true, force: true });
-}, 120_000);
+}, 150_000); // 120 s + 1 down x Q
 
 describe('down after a fresh start stops Postgres, runner and web @cap:installer-et-demarrer/moteur', () => {
   it.skipIf(!setup.ok)(
@@ -133,14 +140,22 @@ describe('down after a fresh start stops Postgres, runner and web @cap:installer
       const pgHeld = await hold(pgPid!);
       // Postgres is identified by its data dir, confirmed by the table.
       if (process.platform === 'win32') {
-        const reading = await postgresProcessesForDataDir();
+        // A reading bounded by the product (a PowerShell of 10 s): asked again
+        // while it did not answer (`read: false`), never asserted to answer
+        // within that bound (#1330).
+        const reading = await untilAnswered(
+          'the reading of the process table',
+          () => postgresProcessesForDataDir(),
+          (r) => !r.read,
+          STOP_QUESTIONS_BUDGET_MS,
+        );
         expect(reading.read).toBe(true);
         expect(reading.owned).toContain(pgPid);
       }
 
       const out = vi.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        await runDown();
+        await downRealCluster('the down under test', () => runDown());
       } finally {
         out.mockRestore();
       }
@@ -151,6 +166,6 @@ describe('down after a fresh start stops Postgres, runner and web @cap:installer
       expect(livePostmasterPid(PG_DATA_DIR)).toBeNull();
       expect(readPids()).toEqual({});
     },
-    240_000,
+    300_000, // 240 s + the reading and the down x Q
   );
 });

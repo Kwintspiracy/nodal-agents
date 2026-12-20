@@ -17,11 +17,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { untilAnswered } from '@nodal-agents/test-kit';
 import {
+  PROBE_TIMEOUT_MS,
   readLockHolder as readHolder,
   type LockHolder,
   type LockProbes,
 } from '@nodal-agents/shared/owned-lock';
+import { RENAME_RETRY_MS } from '@nodal-agents/shared/rename-with-retry';
 import { START_LOCK_FILE, StartLockError, acquireStartLock } from '../lib/start-lock.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'nodal-start-lock-'));
@@ -217,17 +220,59 @@ describe('acquireStartLock @cap:installer-et-demarrer/moteur', () => {
   });
 });
 
+/**
+ * The timeout of a case with a real holder is ONE addition (#1330), written
+ * here once. untilAnswered starts no question once its budget is spent, so past
+ * it one question at most is in flight; when a budget is spent, the case fails
+ * naming what was never answered, never by its timeout.
+ */
+/** The holder fixture's budget for its own mark, given to it (argv). */
+const HOLDER_READ_BUDGET_MS = 10_000;
+/** The case's budget for its starts against the live holder. */
+const CASE_READ_BUDGET_MS = 20_000;
+/** One reading of a mark. */
+const READ_MS = PROBE_TIMEOUT_MS;
+/** A start: its own mark the first time, then the holder's (owned-lock.ts, THE BOUND OF A TAKE). */
+const START_MS = 2 * PROBE_TIMEOUT_MS;
+/** A takeover on Windows: the ended holder's file, then the takeover lock read and removed, each retried up to RENAME_RETRY_MS. */
+const TAKEOVER_MS = 3 * RENAME_RETRY_MS;
+/** A release on Windows: the file read, then removed, each retried up to RENAME_RETRY_MS (owned-lock.ts, `held`). */
+const RELEASE_MS = 2 * RENAME_RETRY_MS;
+/** Starting, booting and killing a process on a loaded runner. */
+const PROCESS_MARGIN_MS = 15_000;
+/** The holder's own reading (its budget, its last reading in flight). */
+const HOLDER_UP_MS = HOLDER_READ_BUDGET_MS + READ_MS;
+/**
+ * The holder up, the starts against it (the last in flight), then the start
+ * that takes over (its own mark, if no start read it; the ended holder's is not
+ * read), then the release.
+ */
+const HELD_THEN_TAKEN_TIMEOUT_MS =
+  HOLDER_UP_MS +
+  CASE_READ_BUDGET_MS +
+  START_MS +
+  READ_MS +
+  TAKEOVER_MS +
+  RELEASE_MS +
+  PROCESS_MARGIN_MS;
+/** The holder up, then its exit, whose hook releases the lock. */
+const EXIT_TIMEOUT_MS = HOLDER_UP_MS + RELEASE_MS + PROCESS_MARGIN_MS;
+
 describe('the start lock with the real OS probes @cap:installer-et-demarrer/moteur', () => {
   const cliDir = fileURLToPath(new URL('../..', import.meta.url));
   const fixture = fileURLToPath(new URL('./fixtures/hold-start-lock.fixture.ts', import.meta.url));
 
   function holdIn(dir: string, mode: 'hold' | 'exit') {
-    const child = spawn(process.execPath, ['--import', 'tsx', fixture, dir, mode], {
-      cwd: cliDir,
-      env: { ...process.env, NODALAI_HOME: dir },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const child = spawn(
+      process.execPath,
+      ['--import', 'tsx', fixture, dir, mode, String(HOLDER_READ_BUDGET_MS)],
+      {
+        cwd: cliDir,
+        env: { ...process.env, NODALAI_HOME: dir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      },
+    );
     let output = '';
     child.stderr.on('data', (b: Buffer) => (output += b.toString()));
     const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
@@ -241,32 +286,48 @@ describe('the start lock with the real OS probes @cap:installer-et-demarrer/mote
     return { child, held, exited };
   }
 
-  it('held by a live process: refused; killed outright: taken over by the next start', async () => {
-    const dir = newDir();
-    const holderProcess = holdIn(dir, 'hold');
-    try {
-      expect(await holderProcess.held).toContain(`HELD ${holderProcess.child.pid}`);
-      const err = await refusal(acquireStartLock('up', { dir }));
-      expect(err.code).toBe('START_LOCK_HELD');
-      expect(err.message).toContain(`pid ${holderProcess.child.pid}`);
-    } finally {
-      // Outright, through the handle we hold (#841): no exit hook runs.
-      holderProcess.child.kill('SIGKILL');
-      await holderProcess.exited;
-    }
-    // Killed outright: nothing released the file.
-    expect(readHolder(join(dir, START_LOCK_FILE))?.pid).toBe(holderProcess.child.pid);
-    const lock = await acquireStartLock('up', { dir });
-    expect(lock.tookOver?.pid).toBe(holderProcess.child.pid);
-    expect(readHolder(lock.path)?.pid).toBe(process.pid);
-    lock.release();
-  }, 60_000);
+  it(
+    'held by a live process: refused; killed outright: taken over by the next start',
+    async () => {
+      const dir = newDir();
+      const holderProcess = holdIn(dir, 'hold');
+      try {
+        expect(await holderProcess.held).toContain(`HELD ${holderProcess.child.pid}`);
+        // The start reads the holder's mark: START_LOCK_UNCONFIRMED is that
+        // reading not answering in time, asked again within the case's budget
+        // (#1330); START_LOCK_HELD is the verdict.
+        const err = await untilAnswered(
+          'a start against the live holder',
+          () => refusal(acquireStartLock('up', { dir })),
+          (e) => e.code === 'START_LOCK_UNCONFIRMED',
+          CASE_READ_BUDGET_MS,
+        );
+        expect(err.code).toBe('START_LOCK_HELD');
+        expect(err.message).toContain(`pid ${holderProcess.child.pid}`);
+      } finally {
+        // Outright, through the handle we hold (#841): no exit hook runs.
+        holderProcess.child.kill('SIGKILL');
+        await holderProcess.exited;
+      }
+      // Killed outright: nothing released the file.
+      expect(readHolder(join(dir, START_LOCK_FILE))?.pid).toBe(holderProcess.child.pid);
+      const lock = await acquireStartLock('up', { dir });
+      expect(lock.tookOver?.pid).toBe(holderProcess.child.pid);
+      expect(readHolder(lock.path)?.pid).toBe(process.pid);
+      lock.release();
+    },
+    HELD_THEN_TAKEN_TIMEOUT_MS,
+  );
 
-  it('a holder leaving through process.exit releases the lock itself', async () => {
-    const dir = newDir();
-    const run = holdIn(dir, 'exit');
-    expect(await run.held).toContain('HELD');
-    expect(await run.exited).toBe(0);
-    expect(existsSync(join(dir, START_LOCK_FILE))).toBe(false);
-  }, 60_000);
+  it(
+    'a holder leaving through process.exit releases the lock itself',
+    async () => {
+      const dir = newDir();
+      const run = holdIn(dir, 'exit');
+      expect(await run.held).toContain('HELD');
+      expect(await run.exited).toBe(0);
+      expect(existsSync(join(dir, START_LOCK_FILE))).toBe(false);
+    },
+    EXIT_TIMEOUT_MS,
+  );
 });

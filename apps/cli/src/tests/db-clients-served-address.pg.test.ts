@@ -52,6 +52,11 @@ import {
 import { embeddedPostgres } from './embedded-postgres-available.ts';
 import { stopTestCluster } from './cluster-probe.ts';
 
+// Every stop of a cluster here goes through stopRealCluster (#1330), by
+// stopTestCluster: asked again while the system does not answer, within
+// Q = STOP_QUESTIONS_BUDGET_MS (30 s, pinned in cluster-probe.test.ts). Each
+// timeout is what it had, plus Q per stop, written as a number.
+
 // The probe's cluster answered the question; this case starts its own. It is
 // stopped before this file opens anything of its own; a stop that fails ends
 // the file here, saying where a postmaster may still run (the probe's folder
@@ -232,6 +237,6 @@ describe.skipIf(SKIP_REASON !== '')(
         dns.setDefaultResultOrder(order);
         await held?.close();
       }
-    }, 300_000);
+    }, 360_000); // 300 s + 2 stops x Q
   },
 );

@@ -60,6 +60,14 @@ import {
   stopCluster,
 } from '../lib/postgres.ts';
 import { processTable } from './process-table-available.ts';
+import { STOP_QUESTIONS_BUDGET_MS, downRealCluster, stopRealCluster } from './cluster-probe.ts';
+
+/**
+ * Q, the budget of one stop's questions (#1330; 30 s, pinned in
+ * cluster-probe.test.ts). Each timeout is what the case had, plus Q per stop it
+ * asks, written as a number so that the test keeps its form.
+ */
+const Q = STOP_QUESTIONS_BUDGET_MS;
 
 // The fixture's own; importing it would run it.
 const PASSWORD = 'detached-launcher-password-0123456789';
@@ -89,7 +97,7 @@ async function launch(mode: Mode): Promise<Launched> {
     return await withPostgresClusterStart(`cli/detach-keeps-postgres:${mode}`, async () => {
       const child = spawn(
         process.execPath,
-        ['--import', 'tsx', fixture, PG_DATA_DIR, String(port), mode],
+        ['--import', 'tsx', fixture, PG_DATA_DIR, String(port), mode, String(Q)],
         { cwd: cliDir, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
       );
       let output = '';
@@ -206,7 +214,13 @@ beforeEach(({ onTestFailed }) => {
  */
 async function stopLeftover(postmaster: ProcessWatch | null): Promise<void> {
   if (postmaster === null || !postmaster.alive()) return;
-  await stopCluster(PG_DATA_DIR, 60_000);
+  // Asked again while the system does not answer (#1330); whatever it says,
+  // the watch below is the last resort.
+  await stopRealCluster('the stop of a leftover postmaster', () =>
+    stopCluster(PG_DATA_DIR, 60_000),
+  ).catch((err: unknown) =>
+    console.warn(`[tests] ${err instanceof Error ? err.message : String(err)}`),
+  );
   if (await waitUntil(async () => !postmaster.alive(), 15_000)) return;
   postmaster.kill();
 }
@@ -221,7 +235,7 @@ afterAll(async () => {
   await cleanUpLeftovers();
   for (const postmaster of held.splice(0)) postmaster.release();
   rmSync(home, { recursive: true, force: true });
-}, 120_000);
+}, 150_000); // 120 s + 1 stop x Q
 
 // `down` needs a process table on Windows to prove the cluster is ours (see
 // process-table-available.ts). Off Windows the single-pid proofs do not.
@@ -248,7 +262,7 @@ describe('the database outlives the launcher that started it @cap:installer-et-d
     expect(livePostmasterPid(PG_DATA_DIR)).toBe(launched.pid);
 
     await stopLeftover(launched.postmaster);
-  }, 180_000);
+  }, 210_000); // 180 s + 1 stop x Q
 
   it.skipIf(!canDown)(
     '`down` stops it afterwards, and the port is closed',
@@ -261,7 +275,7 @@ describe('the database outlives the launcher that started it @cap:installer-et-d
       const quiet = vi.spyOn(console, 'log').mockImplementation(() => {});
       let result;
       try {
-        result = await runDown();
+        result = await downRealCluster('the down under test', () => runDown());
       } finally {
         quiet.mockRestore();
       }
@@ -270,7 +284,7 @@ describe('the database outlives the launcher that started it @cap:installer-et-d
       expect(await waitUntil(async () => !(await portAnswers()), 20_000)).toBe(true);
       expect(livePostmasterPid(PG_DATA_DIR)).toBeNull();
     },
-    240_000,
+    270_000, // 240 s + 1 stop x Q
   );
 
   it.skipIf(!canDown)(
@@ -282,14 +296,18 @@ describe('the database outlives the launcher that started it @cap:installer-et-d
       await launched.exited;
       expect(await portAnswers()).toBe(true);
 
-      expect(await stopCluster(PG_DATA_DIR, 60_000)).toEqual({
+      expect(
+        await stopRealCluster('the stop from another process', () =>
+          stopCluster(PG_DATA_DIR, 60_000),
+        ),
+      ).toEqual({
         state: 'stopped',
         pid: launched.pid,
       });
       expect(await portAnswers()).toBe(false);
       expect(launched.postmaster!.alive()).toBe(false);
     },
-    240_000,
+    270_000, // 240 s + 1 stop x Q
   );
 });
 
@@ -305,7 +323,8 @@ describe('a foreground up stops the database through the one stop @cap:installer
       expect(await portAnswers()).toBe(false);
       expect(launched.postmaster!.alive()).toBe(false);
     },
-    180_000,
+    // The launcher's stop asks again within Q (its argv).
+    210_000, // 180 s + 1 stop x Q
   );
 });
 
@@ -324,7 +343,11 @@ describe('a database started by a version before #1263 @cap:installer-et-demarre
         expect(await selectTwo()).toBe(2);
 
         // As `up` meets it at its orphan step, or `down` does: from another process.
-        expect(await stopCluster(PG_DATA_DIR, 60_000)).toEqual({
+        expect(
+          await stopRealCluster('the stop from another process', () =>
+            stopCluster(PG_DATA_DIR, 60_000),
+          ),
+        ).toEqual({
           state: 'stopped',
           pid: launched.pid,
         });
@@ -350,14 +373,17 @@ describe('a database started by a version before #1263 @cap:installer-et-demarre
           try {
             expect(await selectTwo()).toBe(2);
           } finally {
-            expect((await handle.stop()).state).toBe('stopped');
+            expect(
+              (await stopRealCluster('the stop of the new start', () => handle.stop())).state,
+            ).toBe('stopped');
           }
         });
       } finally {
         unregisterTestCluster(entry);
       }
     },
-    300_000,
+    // Three stops: from another process, the leftover's, the new start's.
+    390_000, // 300 s + 3 stops x Q
   );
 });
 
@@ -381,7 +407,11 @@ describe("a start's handle stops the cluster it began, never the next one of the
           const c1 = livePostmasterPid(PG_DATA_DIR);
           if (c1 !== null) held.push(await watchProcess(c1));
           // `down`, or the orphan step of another `up`: whatever runs in the folder.
-          expect(await stopCluster(PG_DATA_DIR, 60_000)).toEqual({ state: 'stopped', pid: c1 });
+          expect(
+            await stopRealCluster('the stop of C1 from elsewhere', () =>
+              stopCluster(PG_DATA_DIR, 60_000),
+            ),
+          ).toEqual({ state: 'stopped', pid: c1 });
 
           const h2 = await startEmbeddedPostgres(
             PG_DATA_DIR,
@@ -392,21 +422,24 @@ describe("a start's handle stops the cluster it began, never the next one of the
           const c2 = livePostmasterPid(PG_DATA_DIR);
           if (c2 !== null) held.push(await watchProcess(c2));
           try {
-            const late = await h1.stop();
+            const late = await stopRealCluster('the late stop of C1', () => h1.stop());
             expect({
               late: late.state,
               running: livePostmasterPid(PG_DATA_DIR),
               answers: await selectTwo(),
             }).toEqual({ late: 'absent', running: c2, answers: 2 });
           } finally {
-            expect((await h2.stop()).state).toBe('stopped');
+            expect((await stopRealCluster('the stop of C2', () => h2.stop())).state).toBe(
+              'stopped',
+            );
           }
         });
       } finally {
         unregisterTestCluster(entry);
       }
     },
-    300_000,
+    // Three stops: C1 from elsewhere, C1's late one, C2's.
+    390_000, // 300 s + 3 stops x Q
   );
 });
 
@@ -433,6 +466,8 @@ describe('the cleanup of this file reaches only the postmasters it started (#841
     writeFileSync(lockfile, `${String(stranger.pid)}\n${PG_DATA_DIR}\n${String(seconds)}\n`);
     try {
       await cleanUpLeftovers();
+      // Not through stopRealCluster: the promise here is that the stranger is
+      // not signalled, and every refusal keeps it, UNCONFIRMED included (#1330).
       expect(await stopCluster(PG_DATA_DIR, 60_000)).toMatchObject({ state: 'refused' });
       await new Promise((r) => setTimeout(r, 500));
       expect([stranger.exitCode, stranger.signalCode]).toEqual([null, null]);
@@ -440,5 +475,5 @@ describe('the cleanup of this file reaches only the postmasters it started (#841
       stranger.kill('SIGKILL');
       rmSync(lockfile, { force: true });
     }
-  }, 120_000);
+  }, 150_000); // 120 s + 1 stop x Q (cleanUpLeftovers: one leftover at most)
 });
