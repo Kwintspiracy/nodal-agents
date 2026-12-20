@@ -29,6 +29,11 @@ import {
 } from '../lib/processes.ts';
 
 import { processTable } from './process-table-available.ts';
+import {
+  TABLE_QUESTIONS_BUDGET_MS,
+  readTableUntilAnswered,
+  untilTableAnswers,
+} from './table-question.ts';
 
 const onWindows = process.platform === 'win32';
 // Needs BOTH: the right OS, and an OS that will actually answer. See
@@ -38,6 +43,12 @@ const canReadProcessTable = onWindows && processTable.available;
 // A PowerShell start-up plus a WMI enumeration runs ~0.5s warm and past 5s on a
 // cold CI runner. Budgets are sized for the cold runner.
 const WMI_BUDGET_MS = 60_000;
+
+// Each reading of the table goes through table-question.ts (#1330): asked again
+// while the table does not answer, within QT = TABLE_QUESTIONS_BUDGET_MS (60 s,
+// pinned in table-question.test.ts). A case has what it had, plus QT per
+// question.
+const QT = TABLE_QUESTIONS_BUDGET_MS;
 
 // Each process is held from its spawn (#1319): its death is read on the
 // process held, never on its number, which Windows may hand to another process
@@ -62,7 +73,7 @@ describe('processSnapshotWin', () => {
     async () => {
       const child = await spawnIdle();
       try {
-        const snapshot = await processSnapshotWin();
+        const snapshot = await readTableUntilAnswered('the table, with the child just started');
         // Separate the ways this can fail, because they need opposite fixes and
         // the assertion below cannot tell them apart. An EMPTY map means the
         // query never delivered — and `lastSnapshotFailure` says which of
@@ -91,7 +102,7 @@ describe('processSnapshotWin', () => {
         child.kill();
       }
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 
   it.skipIf(onWindows)('is empty off Windows rather than throwing', async () => {
@@ -116,18 +127,26 @@ describe('sweepRecordedChildren', () => {
     async () => {
       const child = await spawnIdle();
       try {
-        const snapshot = await processSnapshotWin();
+        const snapshot = await readTableUntilAnswered('the table, with the child just started');
         const rec = snapshot.get(child.pid!);
         expect(rec).toBeDefined();
 
-        const killed = await sweepRecordedChildren(recordOf(snapshot, rec!));
+        // The sweep reads the table itself; with no answer it kills nothing
+        // (TABLE_UNREADABLE), so it is asked again then. The reading above
+        // answered: a sweep that returns before reading cannot pass for one
+        // that got no answer.
+        const killed = await untilTableAnswers(
+          'the sweep of the recorded worker',
+          () => sweepRecordedChildren(recordOf(snapshot, rec!)),
+          (k) => k.length === 0,
+        );
         expect(killed, 'the surviving worker was not swept').toContain(child.pid);
         await mustDie(watches.of(child.pid!), 'the recorded worker', 'sweepRecordedChildren');
       } finally {
         child.kill();
       }
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + 2 * QT, // the reading, the sweep
   );
 
   it.skipIf(!canReadProcessTable)(
@@ -143,7 +162,7 @@ describe('sweepRecordedChildren', () => {
       // recycling looks like from the sweep's side.
       const bystander = await spawnIdle();
       try {
-        const snapshot = await processSnapshotWin();
+        const snapshot = await readTableUntilAnswered('the table, with the child just started');
         const real = snapshot.get(bystander.pid!);
         expect(real).toBeDefined();
 
@@ -159,7 +178,7 @@ describe('sweepRecordedChildren', () => {
         bystander.kill();
       }
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 
   it('does nothing, and never throws, on an empty record', async () => {
@@ -172,7 +191,7 @@ describe('sweepRecordedChildren', () => {
     'skips pids that already died without touching anything else',
     async () => {
       const child = await spawnIdle();
-      const snapshot = await processSnapshotWin();
+      const snapshot = await readTableUntilAnswered('the table, with the child just started');
       const rec = snapshot.get(child.pid!);
       expect(rec).toBeDefined();
       child.kill();
@@ -180,7 +199,7 @@ describe('sweepRecordedChildren', () => {
 
       expect(await sweepRecordedChildren(recordOf(snapshot, rec!))).toEqual([]);
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 
   it.skipIf(!canReadProcessTable)(
@@ -193,7 +212,7 @@ describe('sweepRecordedChildren', () => {
       // else was reused, whatever the clock says.
       const bystander = await spawnIdle();
       try {
-        const snapshot = await processSnapshotWin();
+        const snapshot = await readTableUntilAnswered('the table, with the child just started');
         const real = snapshot.get(bystander.pid!);
         expect(real).toBeDefined();
 
@@ -207,7 +226,7 @@ describe('sweepRecordedChildren', () => {
         bystander.kill();
       }
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 
   it.skipIf(!canReadProcessTable)(
@@ -224,7 +243,7 @@ describe('sweepRecordedChildren', () => {
       // itself is exercised from both sides in pid-confirm.test.ts.
       const bystander = await spawnIdle();
       try {
-        const snapshot = await processSnapshotWin();
+        const snapshot = await readTableUntilAnswered('the table, with the child just started');
         const real = snapshot.get(bystander.pid!);
         expect(real).toBeDefined();
 
@@ -239,6 +258,6 @@ describe('sweepRecordedChildren', () => {
         bystander.kill();
       }
     },
-    WMI_BUDGET_MS,
+    WMI_BUDGET_MS + QT,
   );
 });
