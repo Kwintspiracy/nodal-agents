@@ -6,11 +6,17 @@
 //                                    written through an alias: the runner's
 //                                    TEMP (an 8.3 short name) on Windows, a
 //                                    symbolic link elsewhere
-//   node measure.mjs mutation <mode> puts back the existence-dependent key
-//                                    (policy: the sandbox's real(); shared:
-//                                    the shared rule), runs the files that
-//                                    prove the fix, restores the file; exit 0
-//                                    only if EVERY file went red
+//   node measure.mjs mutation <mode> puts a defect back (policy: the
+//                                    sandbox's existence-dependent real();
+//                                    shared: the shared rule without its
+//                                    climb; backslash: the backslash read as a
+//                                    separator on every system), runs the
+//                                    files that prove the fix, restores the
+//                                    file; exit 0 only if EVERY file did what
+//                                    it should: red, or, for the backslash
+//                                    files on the real disk, red on POSIX and
+//                                    green on Windows, where a backslash IS a
+//                                    separator and the mutation changes nothing
 //   node measure.mjs summary         the outcome of each step, against what
 //                                    it should be; always exit 0
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -83,8 +89,12 @@ const MUTATIONS = {
       );
     },
     runs: [
-      ['sandbox policy.test.ts', () => vitest('packages/sandbox', ['src/tests/policy.test.ts'])],
-      ['web sandbox-actions.test.ts', web],
+      [
+        'sandbox policy.test.ts',
+        () => vitest('packages/sandbox', ['src/tests/policy.test.ts']),
+        'red',
+      ],
+      ['web sandbox-actions.test.ts', web, 'red'],
     ],
   },
   shared: {
@@ -104,6 +114,7 @@ const MUTATIONS = {
             'src/tests/real-path.test.ts',
             'src/tests/real-path-probes.test.ts',
           ]),
+        'red',
       ],
       [
         'tools markers tests',
@@ -112,6 +123,32 @@ const MUTATIONS = {
             'src/tests/projects/markers.test.ts',
             'src/tests/projects/markers-unc.test.ts',
           ]),
+        'red',
+      ],
+    ],
+  },
+  backslash: {
+    file: 'packages/shared/src/real-path.ts',
+    apply(file) {
+      edit(file, "(windows ? p.replace(/\\\\/g, '/') : p)", "p.replace(/\\\\/g, '/')");
+    },
+    runs: [
+      // The probes read POSIX paths on any machine (the disk is a spy): red everywhere.
+      [
+        'shared real-path-probes (POSIX paths, any machine)',
+        () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),
+        'red',
+      ],
+      // The real disk: a backslash is a name character on POSIX only.
+      [
+        'shared real-path (real disk)',
+        () => vitest('packages/shared', ['src/tests/real-path.test.ts']),
+        'red-on-posix',
+      ],
+      [
+        'sandbox policy.test.ts (real disk)',
+        () => vitest('packages/sandbox', ['src/tests/policy.test.ts']),
+        'red-on-posix',
       ],
     ],
   },
@@ -123,17 +160,21 @@ function mutation(mode) {
   m.apply(m.file);
   const results = [];
   try {
-    for (const [name, run] of m.runs) results.push([name, run()]);
+    for (const [name, run, expected] of m.runs) {
+      const wantRed = expected === 'red' || process.platform !== 'win32';
+      results.push([name, run(), wantRed]);
+    }
   } finally {
     execFileSync('git', ['checkout', '--', m.file], { stdio: 'inherit' });
     console.log(`restored ${m.file}`);
   }
-  for (const [name, status] of results) {
+  for (const [name, status, wantRed] of results) {
+    const red = status !== 0;
     console.log(
-      `MUTATION ${mode}: ${name} exit ${status} -> ${status !== 0 ? 'RED, caught' : 'GREEN, NOT caught'}`,
+      `MUTATION ${mode}: ${name} exit ${status} -> ${red ? 'RED' : 'GREEN'}, expected ${wantRed ? 'RED' : 'GREEN'} on ${process.platform}: ${red === wantRed ? 'AS EXPECTED' : 'NOT AS EXPECTED'}`,
     );
   }
-  return results.every(([, status]) => status !== 0) ? 0 : 1;
+  return results.every(([, status, wantRed]) => (status !== 0) === wantRed) ? 0 : 1;
 }
 
 function summary() {

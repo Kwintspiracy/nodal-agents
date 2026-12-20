@@ -6,10 +6,12 @@ name: CI Windows
 # sandbox package, the shared rule, the projects markers, the touched runner
 # files, and the web sandbox-actions file with a home written through an
 # alias (the runner's TEMP, an 8.3 short name, on Windows; a symbolic link on
-# Linux); then the two mutations that put the old key back, which must go red.
+# Linux); then the mutations: the two that put the old key back must go red,
+# and the backslash read as a separator on every system must go red on Linux
+# and leave the real-disk files green on Windows, where it changes nothing.
 #
 # Green by construction: every step is continue-on-error and bounded, the sum
-# of the step bounds (115 min) is below the job bound (125 min), and the
+# of the step bounds (130 min) is below the job bound (140 min), and the
 # summary says which step did not do what it should. Nothing is cached.
 
 on:
@@ -25,7 +27,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 125
+    timeout-minutes: 140
     name: folder-key (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v5
@@ -100,6 +102,12 @@ jobs:
         timeout-minutes: 10
         run: node .github/folder-key-measure/measure.mjs mutation shared
 
+      - name: Mutation, the backslash read as a separator on every system (red on POSIX, unchanged on Windows)
+        id: mutation_backslash
+        continue-on-error: true
+        timeout-minutes: 15
+        run: node .github/folder-key-measure/measure.mjs mutation backslash
+
       - name: Nothing left mutated
         id: clean
         continue-on-error: true
@@ -120,5 +128,6 @@ jobs:
              "web": "${{ steps.web.outcome }}",
              "mutation_policy": "${{ steps.mutation_policy.outcome }}",
              "mutation_shared": "${{ steps.mutation_shared.outcome }}",
+             "mutation_backslash": "${{ steps.mutation_backslash.outcome }}",
              "clean": "${{ steps.clean.outcome }}"}
         run: node .github/folder-key-measure/measure.mjs summary
