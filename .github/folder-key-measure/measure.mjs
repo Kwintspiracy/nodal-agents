@@ -12,7 +12,11 @@
 //                                    climb; backslash: the backslash read as a
 //                                    separator on every system; first-probe:
 //                                    the path given probed without the rule of
-//                                    what is never probed), runs the
+//                                    what is never probed; segments: the rule
+//                                    back to the canonical share spelling
+//                                    `//server/share`; device-drive: a drive
+//                                    alone in its device form probed as the
+//                                    volume), runs the
 //                                    files that prove the fix BEFORE it (each
 //                                    must be green: a file already red proves
 //                                    nothing) and after it, restores the file;
@@ -135,6 +139,38 @@ const MUTATIONS = {
     },
     runs: [
       // The probes read each system's paths on any machine (the disk is a spy).
+      [
+        'shared real-path-probes (both systems, any machine)',
+        () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),
+        'red',
+      ],
+    ],
+  },
+  segments: {
+    file: 'packages/shared/src/real-path.ts',
+    apply(file) {
+      edit(
+        file,
+        "  const device = segments[0] === '?' || segments[0] === '.';\n" +
+          '  if (!device) return segments.length >= 2;\n' +
+          "  return segments[1]?.toUpperCase() === 'UNC' ? segments.length >= 4 : segments.length >= 2;\n",
+        '  return /^\\/\\/[^/]+\\/[^/]+/.test(path);\n',
+      );
+    },
+    runs: [
+      [
+        'shared real-path-probes (both systems, any machine)',
+        () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),
+        'red',
+      ],
+    ],
+  },
+  'device-drive': {
+    file: 'packages/shared/src/real-path.ts',
+    apply(file) {
+      edit(file, '/^(?:\\/\\/[?.]\\/+)?([a-z]:)\\/?$/i', '/^([a-z]:)\\/?$/i');
+    },
+    runs: [
       [
         'shared real-path-probes (both systems, any machine)',
         () => vitest('packages/shared', ['src/tests/real-path-probes.test.ts']),

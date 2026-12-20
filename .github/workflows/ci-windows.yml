@@ -9,12 +9,13 @@ name: CI Windows
 # Linux); then the mutations, each file played BEFORE the mutation (it must be
 # green: a file already red proves nothing) and after it: the two that put the
 # old key back must go red, and so must the path given probed without the rule
-# of what is never probed,
+# of what is never probed, the rule back to the canonical share spelling, and a
+# drive alone in its device form probed as the volume,
 # and the backslash read as a separator on every system must go red on Linux
 # and leave the real-disk files green on Windows, where it changes nothing.
 #
 # Green by construction: every step is continue-on-error and bounded, the sum
-# of the step bounds (165 min) is below the job bound (175 min), and the
+# of the step bounds (185 min) is below the job bound (195 min), and the
 # summary says which step did not do what it should. Nothing is cached.
 
 on:
@@ -30,7 +31,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 175
+    timeout-minutes: 195
     name: folder-key (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v5
@@ -117,6 +118,18 @@ jobs:
         timeout-minutes: 10
         run: node .github/folder-key-measure/measure.mjs mutation first-probe
 
+      - name: Mutation, the rule back to the canonical share spelling (must go red)
+        id: mutation_segments
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node .github/folder-key-measure/measure.mjs mutation segments
+
+      - name: Mutation, a drive alone in its device form probed as the volume (must go red)
+        id: mutation_device_drive
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node .github/folder-key-measure/measure.mjs mutation device-drive
+
       - name: Nothing left mutated
         id: clean
         continue-on-error: true
@@ -139,5 +152,7 @@ jobs:
              "mutation_shared": "${{ steps.mutation_shared.outcome }}",
              "mutation_backslash": "${{ steps.mutation_backslash.outcome }}",
              "mutation_first_probe": "${{ steps.mutation_first_probe.outcome }}",
+             "mutation_segments": "${{ steps.mutation_segments.outcome }}",
+             "mutation_device_drive": "${{ steps.mutation_device_drive.outcome }}",
              "clean": "${{ steps.clean.outcome }}"}
         run: node .github/folder-key-measure/measure.mjs summary
