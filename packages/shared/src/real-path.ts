@@ -14,8 +14,12 @@
 // Separators are the system's: `/` and `\` on Windows, `/` alone elsewhere. On
 // POSIX a backslash is a character of a folder's name: `/srv/a\b` is one folder,
 // `/srv/a/b` another, and an existing folder whose name holds one is found as
-// it is. A relative path is the caller's to resolve first. The answer uses the
-// system's separator.
+// it is. After the leading run of separators, kept as written, every run of
+// separators is read as one: the rule of both systems (POSIX path resolution
+// reads several slashes as one; Windows collapses "a series of slashes that
+// follow the first two slashes"), so `a//b` is `a/b` and the climb never
+// meets an empty segment. A relative path is the caller's to resolve first.
+// The answer uses the system's separator.
 //
 // What is never probed (real-path-probes.test.ts), ONE rule for the path given
 // and for each ancestor of the climb. It counts the path's segments (the
@@ -34,7 +38,9 @@
 // `C:/`: `C:` alone is the drive's current folder, and the device form of a
 // drive is its volume, which `realpath` does not resolve.
 // A path the rule does not probe is given back as written, with the system's
-// separators: an empty path stays empty, never a root it did not name. On
+// separators and its runs of separators reduced: two spellings of one such
+// path have one answer, and an empty path stays empty, never a root it did
+// not name. On
 // POSIX a path that starts with `//` is no share: it climbs like any other.
 //
 // Node only (`node:fs`): exposed by the `@nodal-agents/shared/real-path`
@@ -43,20 +49,23 @@
 import { realpathSync } from 'node:fs';
 
 /**
- * The path with `/` as its only separator (Windows: `\` read as one), no
+ * The path with `/` as its only separator (Windows: `\` read as one), its
+ * leading run of separators as written and every other run reduced to one, no
  * trailing one, except on a path of separators only, kept as written, and on a
  * drive: `C:` alone would be the drive's current folder.
  */
 function normalized(p: string, windows: boolean): string {
   const slashed = windows ? p.replace(/\\/g, '/') : p;
   if (/^\/+$/.test(slashed)) return slashed;
-  const out = slashed.replace(/\/+$/, '');
+  const lead = /^\/*/.exec(slashed)?.[0] ?? '';
+  const reduced = lead + slashed.slice(lead.length).replace(/\/+/g, '/');
+  const out = reduced.replace(/\/+$/, '');
   return windows && /^[a-z]:$/i.test(out) ? `${out}/` : out;
 }
 
 /** What is probed for `path`: itself, or a drive alone as its root (header). */
 function probeOf(path: string, windows: boolean): string {
-  const drive = windows ? /^(?:\/\/[?.]\/+)?([a-z]:)\/?$/i.exec(path) : null;
+  const drive = windows ? /^(?:\/\/[?.]\/)?([a-z]:)\/?$/i.exec(path) : null;
   return drive ? `${drive[1]}/` : path;
 }
 
