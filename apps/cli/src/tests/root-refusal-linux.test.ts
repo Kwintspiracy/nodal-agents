@@ -21,11 +21,18 @@
 // only where the job declares it (`NODAL_ROOT_PROBE=1`, the `root-refusal` job
 // of `ci.yml`). Declared where the process is not root, every case is
 // skipped, and the job's `expect-tests-ran --no-skip` names them.
+//
+// What the ordinary account runs gets THAT account's environment, never this
+// process's (`accountEnv`): its home, its temporary folder and Nodal's home
+// under it. This process's own folders are its test profile, made by mkdtemp
+// and closed to other accounts; nothing of them is opened. What the account
+// writes is removed by this file (`afterAll`), in a container that is thrown
+// away after the job.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -40,6 +47,37 @@ const AS_ROOT =
 const cliDir = fileURLToPath(new URL('../..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/detached-launcher.fixture.ts', import.meta.url));
 const USER = 'nodalprobe';
+
+/** The home `useradd --create-home` gave USER, read from the account database. */
+function accountHome(): string {
+  const home = execFileSync('getent', ['passwd', USER], { encoding: 'utf8' }).trim().split(':')[5];
+  if (home === undefined || home === '') {
+    throw new Error(`ACCOUNT_HOME_UNKNOWN: \`getent passwd ${USER}\` gave no home`);
+  }
+  return home;
+}
+
+/** The temporary folders `accountEnv` made, removed by `afterAll`. */
+const accountTemps = new Set<string>();
+
+/**
+ * The environment of a process USER runs: its home, its temporary folder and
+ * Nodal's home `nodalHome` under it, PATH by name. Never this process's.
+ */
+function accountEnv(nodalHome: string): NodeJS.ProcessEnv {
+  const home = accountHome();
+  const tmp = join(home, 'tmp');
+  execFileSync('runuser', ['-u', USER, '--', 'mkdir', '-p', tmp]);
+  accountTemps.add(tmp);
+  return {
+    PATH: process.env['PATH'],
+    HOME: home,
+    TMPDIR: tmp,
+    TEMP: tmp,
+    TMP: tmp,
+    NODALAI_HOME: nodalHome,
+  };
+}
 
 /**
  * The database of `dataDir` stopped by the account that started it (root
@@ -60,7 +98,7 @@ async function stopAsTheAccount(dataDir: string): Promise<{ said: string; ms: nu
       '-e',
       `const { stopCluster } = await import(${JSON.stringify(join(cliDir, 'src', 'lib', 'postgres.ts'))}); console.log(JSON.stringify(await stopCluster(${JSON.stringify(dataDir)}, 60000)));`,
     ],
-    { cwd: cliDir, reject: false },
+    { cwd: cliDir, env: accountEnv(dirname(dataDir)), extendEnv: false, reject: false },
   );
   return {
     said: `${String(r.stdout).trim()}${r.stderr ? ` stderr: ${String(r.stderr)}` : ''}`,
@@ -75,6 +113,7 @@ afterAll(async () => {
     if (livePostmasterPid(dataDir) !== null) await stopAsTheAccount(dataDir);
     rmSync(home, { recursive: true, force: true });
   }
+  for (const tmp of accountTemps) rmSync(tmp, { recursive: true, force: true });
 }, 120_000);
 
 /** Every entry under `root`, itself included, with its type, owner and mode. */
@@ -150,10 +189,10 @@ describe.runIf(PROBE && AS_ROOT)(
         : "`down` as root on an ordinary account's stack: skipped, it creates a system account and runs only in CI (GITHUB_ACTIONS=true)",
       async () => {
         execFileSync('useradd', ['--create-home', USER], { stdio: 'ignore' });
-        const home = mkdtempSync(join(tmpdir(), 'nodal-root-down-'));
+        // Nodal's home of the account, under ITS home, made by the account.
+        const home = join(accountHome(), 'nodal-home');
+        execFileSync('runuser', ['-u', USER, '--', 'mkdir', home]);
         homes.push(home);
-        chmodSync(home, 0o777);
-        execFileSync('chown', [`${USER}:${USER}`, home]);
         const dataDir = join(home, 'pg-data');
         const port = await findFreePort('postgres', 26400);
 
@@ -176,7 +215,7 @@ describe.runIf(PROBE && AS_ROOT)(
           {
             cwd: cliDir,
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: { ...process.env, NODALAI_HOME: home },
+            env: accountEnv(home),
           },
         );
         let said = '';
