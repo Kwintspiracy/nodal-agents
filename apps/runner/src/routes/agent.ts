@@ -5,10 +5,10 @@
 
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { projectKey } from '@nodal-agents/shared';
 import { ownServerUrl } from '@nodal-agents/shared/own-server';
+import { realPathOf } from '@nodal-agents/shared/real-path';
 import { isExistingDirectory } from '@nodal-agents/tools';
 import { eq, and, designateChat } from '@nodal-agents/db';
 import { resolveTransportChannel } from '@nodal-agents/delivery';
@@ -54,16 +54,12 @@ export type AgentRequest = z.infer<typeof AgentRequestSchema>;
  * de #507, passe 4) : le chemin résolu sur le disque (une jonction ou un lien
  * mène à sa cible), puis la clé de chemin de la plateforme (`projectKey` :
  * insensible à la casse et au séparateur sous Windows, telle quelle ailleurs).
- * Un chemin qui n'existe plus garde sa forme résolue lexicalement.
+ * Un chemin qui n'existe plus a la forme réelle de son ancêtre existant
+ * (`@nodal-agents/shared/real-path`) : deux écritures du même dossier restent
+ * le même dossier une fois celui-ci supprimé.
  */
 function memeDossier(a: string, b: string): boolean {
-  const reel = (p: string): string => {
-    try {
-      return realpathSync.native(p);
-    } catch {
-      return resolve(p);
-    }
-  };
+  const reel = (p: string): string => realPathOf(resolve(p));
   return projectKey(reel(a)) === projectKey(reel(b));
 }
 
