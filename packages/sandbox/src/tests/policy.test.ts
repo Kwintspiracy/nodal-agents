@@ -402,6 +402,57 @@ describe('two spellings of one folder compare equal whether or not the folder ex
   });
 });
 
+// On POSIX a backslash is a character of a folder's name, never a separator:
+// a data folder named `nodal\data` is that folder, and `nodal/data` another.
+// Windows reads it as a separator, so these cases have no meaning there.
+describe.runIf(process.platform !== 'win32')(
+  'on POSIX, a backslash in a folder name is a character of the name @cap:executer-une-commande/moteur',
+  () => {
+    /** A home whose data folder (NODALAI_HOME) is named `nodal\data`, and the folder `nodal/data` beside it. */
+    function dataNamedWithBackslash(): { m: MachineView; data: string; neighbour: string } {
+      const home = mkdtempSync(join(base, 'home-bs-'));
+      const data = join(home, 'nodal\\data');
+      const neighbour = join(home, 'nodal', 'data');
+      mkdirSync(join(data, 'pg-data'), { recursive: true });
+      writeFileSync(join(data, 'config.json'), '{}');
+      mkdirSync(join(neighbour, 'other'), { recursive: true });
+      return {
+        m: { platform: process.platform, home, env: { NODALAI_HOME: data } },
+        data,
+        neighbour,
+      };
+    }
+
+    it('the children of such a data folder are refused, by their own paths, and nothing of the folder beside it', () => {
+      const { m, data, neighbour } = dataNamedWithBackslash();
+      const denied = sandboxDeniedPaths([], m);
+      expect(denied).toContain(join(data, 'config.json'));
+      expect(denied).toContain(join(data, 'pg-data'));
+      expect(denied.filter((p) => p.startsWith(neighbour))).toEqual([]);
+    });
+
+    it('a folder under such a data folder is refused with it as within; the folder beside it is not refused in its place', () => {
+      const { m, data, neighbour } = dataNamedWithBackslash();
+      const refusal = allowedFolderRefusal(join(data, 'pg-data'), m);
+      expect(refusal?.code).toBe('SANDBOX_REACH_IS_NODAL_HOME');
+      expect(resolve(refusal!.within)).toBe(resolve(data));
+      expect(allowedFolderRefusal(join(neighbour, 'other'), m)).toBeNull();
+    });
+
+    it('a writable root whose name holds a backslash is declared alone, never with a folder nobody allowed', () => {
+      const home = mkdtempSync(join(base, 'home-bs-root-'));
+      const root = join(home, 'x\\y');
+      mkdirSync(root);
+      const roots = resolveWritableRoots({ writableRoots: [root] }, NO_GESTURE, {
+        machine: { platform: process.platform, home, env: {} },
+      });
+      expect(roots[0]).toBe(root);
+      expect(roots).not.toContain(join(home, 'x', 'y'));
+      expect(roots.filter((r) => r.startsWith(home))).toEqual([root]);
+    });
+  },
+);
+
 describe('broadFolder — what asks for a confirmation before it is allowed, decided by what the folder holds @cap:executer-une-commande/moteur', () => {
   it('a volume root and the home folder are broad, and say the Nodal data they hold; any other folder is not', () => {
     const m = machineAt();

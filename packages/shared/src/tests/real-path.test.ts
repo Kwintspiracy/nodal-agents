@@ -79,3 +79,38 @@ describe('realPathOf — one folder, one answer, whether it exists or not', () =
     },
   );
 });
+
+// On POSIX a backslash is a character of a folder's name, never a separator:
+// `x\y` and `x/y` are two folders. Windows reads it as a separator, so
+// these cases have no meaning there.
+describe.runIf(process.platform !== 'win32')(
+  'realPathOf — on POSIX, a backslash is a character of the name',
+  () => {
+    it('an existing folder whose name holds a backslash is itself, directly or through an alias', () => {
+      const named = join(target, 'with\\backslash');
+      mkdirSync(named);
+      expect(realPathOf(named)).toBe(named);
+      expect(realPathOf(join(alias, 'with\\backslash'))).toBe(named);
+    });
+
+    it('an absent folder under such a folder is under it, directly or through an alias', () => {
+      const named = join(target, 'holds\\one');
+      mkdirSync(named);
+      expect(realPathOf(join(named, 'absent'))).toBe(join(named, 'absent'));
+      expect(realPathOf(join(alias, 'holds\\one', 'absent'))).toBe(join(named, 'absent'));
+    });
+
+    it('a folder named x\\y and the folder y in x are two folders, with two answers', () => {
+      const oneName = join(target, 'x\\y');
+      const nested = join(target, 'x', 'y');
+      mkdirSync(oneName);
+      mkdirSync(nested, { recursive: true });
+      expect(realPathOf(oneName)).toBe(oneName);
+      expect(realPathOf(nested)).toBe(nested);
+      expect(realPathOf(join(alias, 'x\\y'))).toBe(oneName);
+      expect(realPathOf(join(alias, 'x\\y', 'absent'))).not.toBe(
+        realPathOf(join(alias, 'x', 'y', 'absent')),
+      );
+    });
+  },
+);
