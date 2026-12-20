@@ -252,15 +252,30 @@ export async function stopRenderer(
   child: ChildProcess,
   confirmMs: number,
 ): Promise<boolean> {
+  let at = Date.now();
   if (child.exitCode === null && child.signalCode === null) {
     await killProcessTree(pid, {
       backstop: () => child.kill('SIGKILL'),
       context: { what: 'page-renderer' },
     });
+    measureStop('killProcessTree', at, pid);
+  } else {
+    measureStop('killProcessTree-skipped', at, pid);
   }
+  at = Date.now();
   const gone = await waitGone(pid, confirmMs);
+  measureStop(`waitGone-${gone ? 'gone' : 'alive'}`, at, pid);
   if (gone) live.delete(pid);
   return !gone;
+}
+
+// MEASURE ONLY (branch measure/test-profile-guard, never merged): how long each
+// step of a renderer's stop takes, one stderr line each, `MEASURE render-stop
+// <step> <ms> pid=<pid>`.
+function measureStop(step: string, at: number, pid: number | undefined): void {
+  process.stderr.write(
+    `MEASURE render-stop ${step} ${String(Date.now() - at)} pid=${String(pid ?? '-')}\n`,
+  );
 }
 
 async function waitGone(pid: number, ms: number): Promise<boolean> {
@@ -650,11 +665,12 @@ export async function renderPdf(req: RenderPdfRequest): Promise<RenderPdfResult>
     pid !== undefined && child !== null && live.has(pid)
       ? await stopRenderer(pid, child, RENDER_STOP_CONFIRM_MS)
       : false;
+  const closing = Date.now();
   await Promise.all([
-    proxy.close(),
-    rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
-      () => undefined,
-    ),
+    proxy.close().then(() => measureStop('proxy.close', closing, pid)),
+    rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      .catch(() => undefined)
+      .then(() => measureStop('rm(profile)', closing, pid)),
   ]);
   const where = { ...(pid !== undefined ? { pid } : {}), profileDir: profile };
   if (survived) {
