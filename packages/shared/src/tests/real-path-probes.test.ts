@@ -1,11 +1,13 @@
 // real-path-probes.test.ts — what `realPathOf` PROBES when nothing exists, for
 // each system's paths, on any machine. One rule, for the path given as for
-// each ancestor: never an empty path, never a path of separators only (the
-// POSIX root); on Windows never `//server` alone (a synchronous network
-// resolution that can wait on a server that is gone, and the caller's thread
-// with it) nor `C:` alone (the drive's current folder, not its root); on POSIX
-// a backslash is a character of a name, never a separator. What is not probed
-// is given back as written: an empty path stays empty, never a root. The disk is replaced by a spy that refuses
+// each ancestor, that counts segments whatever the separators around them:
+// never a path without one (empty, separators only, the POSIX root); on
+// Windows never a server without its share, in either form (`//server`,
+// `//?/UNC/server`: a synchronous network resolution that can wait on a
+// server that is gone, and the caller's thread with it), nor `C:` alone (the
+// drive's current folder, not its root); on POSIX a backslash is a character
+// of a name, never a separator. What is not probed is given back as written:
+// an empty path stays empty, never a root. The disk is replaced by a spy that refuses
 // everything and records each probe: the only way to prove what is NOT tried
 // without depending on a network, and to read a system's paths on another.
 
@@ -48,6 +50,33 @@ describe('realPathOf — what is probed, Windows paths', () => {
     expect(probes).toEqual(['//nas-unavailable/projects/app', '//nas-unavailable/projects']);
   });
 
+  it.each([
+    [
+      'a share with a doubled separator after the server',
+      '\\\\srv\\\\share\\app',
+      ['//srv//share/app', '//srv//share'],
+    ],
+    [
+      'a share written with three leading separators',
+      '///srv/share/app',
+      ['///srv/share/app', '///srv/share'],
+    ],
+    [
+      'the device form of a share',
+      '\\\\?\\UNC\\srv\\share\\a',
+      ['//?/UNC/srv/share/a', '//?/UNC/srv/share'],
+    ],
+    [
+      'the other device form of a share',
+      '\\\\.\\UNC\\srv\\share\\a',
+      ['//./UNC/srv/share/a', '//./UNC/srv/share'],
+    ],
+    ['a drive in its device form', '\\\\?\\C:\\a', ['//?/C:/a', 'C:/']],
+  ])('%s: the climb stops where the rule says, never a server alone', (_what, p, expected) => {
+    expect(win(p)).toBe(asWritten(p));
+    expect(probes).toEqual(expected);
+  });
+
   it('a drive path: `C:/` is probed, never `C:`', () => {
     const p = 'C:/nowhere/x.ts';
     expect(win(p)).toBe(asWritten(p));
@@ -62,6 +91,12 @@ describe('realPathOf — what is probed, Windows paths', () => {
     ['\\\\', '\\\\'],
     ['\\\\srv', '\\\\srv'],
     ['\\\\srv\\', '\\\\srv'],
+    ['///srv', '\\\\\\srv'],
+    ['\\\\?', '\\\\?'],
+    ['\\\\?\\UNC', '\\\\?\\UNC'],
+    ['\\\\?\\UNC\\srv', '\\\\?\\UNC\\srv'],
+    ['\\\\?\\unc\\srv', '\\\\?\\unc\\srv'],
+    ['\\\\.\\UNC\\srv', '\\\\.\\UNC\\srv'],
   ])('%j names no folder it could probe: given back as %j, nothing probed', (p, answer) => {
     expect(win(p)).toBe(answer);
     expect(probes).toEqual([]);
@@ -71,6 +106,14 @@ describe('realPathOf — what is probed, Windows paths', () => {
     for (const root of ['C:', 'C:\\', 'C:/']) {
       probes.length = 0;
       expect(win(root)).toBe('C:\\');
+      expect(probes).toEqual(['C:/']);
+    }
+  });
+
+  it('a drive alone in its device form is probed as its root `C:/` too, never the volume', () => {
+    for (const root of ['\\\\?\\C:', '\\\\?\\C:\\', '\\\\.\\C:', '//?/C:/']) {
+      probes.length = 0;
+      win(root);
       expect(probes).toEqual(['C:/']);
     }
   });

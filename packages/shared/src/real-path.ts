@@ -18,11 +18,20 @@
 // system's separator.
 //
 // What is never probed (real-path-probes.test.ts), ONE rule for the path given
-// and for each ancestor of the climb: an empty path, which names no folder; a
-// path made of separators only (the POSIX root); and on Windows `//server`
-// alone (a synchronous network resolution that can wait on a server that is
-// gone, and the caller's thread with it: the climb stops at the share). `C:`
-// alone is the drive's current folder, not its root: `C:/` is probed instead.
+// and for each ancestor of the climb. It counts the path's segments (the
+// non-empty names between separators), whatever the separators around them:
+//   - no segment (an empty path, separators only, the POSIX root): it names
+//     no folder;
+//   - on Windows, a path that starts with `//` names a folder from its share
+//     on: `//server/share`, two segments, and `//?/UNC/server/share` or
+//     `//./UNC/server/share` (the device form of the same share, `UNC` in
+//     any case), four. A server alone is a synchronous network resolution that
+//     can wait on a server that is gone, and the caller's thread with it: the
+//     climb stops at the share. Any other device path (`//?/C:`, `//./pipe`)
+//     names something from its second segment on.
+// A drive alone, in any form (`C:`, `//?/C:`, `//./C:`), is probed as its root
+// `C:/`: `C:` alone is the drive's current folder, and the device form of a
+// drive is its volume, which `realpath` does not resolve.
 // A path the rule does not probe is given back as written, with the system's
 // separators: an empty path stays empty, never a root it did not name. On
 // POSIX a path that starts with `//` is no share: it climbs like any other.
@@ -44,10 +53,20 @@ function normalized(p: string, windows: boolean): string {
   return windows && /^[a-z]:$/i.test(out) ? `${out}/` : out;
 }
 
+/** What is probed for `path`: itself, or a drive alone as its root (header). */
+function probeOf(path: string, windows: boolean): string {
+  const drive = windows ? /^(?:\/\/[?.]\/+)?([a-z]:)\/?$/i.exec(path) : null;
+  return drive ? `${drive[1]}/` : path;
+}
+
 /** The rule of what is never probed: see the header. */
 function probed(path: string, windows: boolean): boolean {
-  if (path === '' || /^\/+$/.test(path)) return false;
-  return !windows || !path.startsWith('//') || /^\/\/[^/]+\/[^/]+/.test(path);
+  const segments = path.split('/').filter((s) => s !== '');
+  if (segments.length === 0) return false;
+  if (!windows || !path.startsWith('//')) return true;
+  const device = segments[0] === '?' || segments[0] === '.';
+  if (!device) return segments.length >= 2;
+  return segments[1]?.toUpperCase() === 'UNC' ? segments.length >= 4 : segments.length >= 2;
 }
 
 /**
@@ -65,7 +84,7 @@ export function realPathOf(p: string, platform: NodeJS.Platform = process.platfo
   const path = normalized(p, windows);
   if (!probed(path, windows)) return native(path);
   try {
-    return realpathSync.native(path);
+    return realpathSync.native(probeOf(path, windows));
   } catch {
     // absent, or an alias of an absent path: one level up.
   }
@@ -79,7 +98,7 @@ export function realPathOf(p: string, platform: NodeJS.Platform = process.platfo
     if (!probed(parent, windows)) return native(path);
     tail.unshift(current.slice(idx + 1));
     current = parent;
-    const probe = windows && /^[a-z]:$/i.test(current) ? `${current}/` : current;
+    const probe = probeOf(current, windows);
     let real: string;
     try {
       real = realpathSync.native(probe);
