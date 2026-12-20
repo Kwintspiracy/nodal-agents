@@ -79,6 +79,7 @@ describe.skipIf(ON_WINDOWS)(
         prompt: 'a${HOME@P}b',
         quote: 'a"b',
         quotesBalanced: 'a"x"b',
+        continuation: 'a$\\\n(echo x)b',
       };
       const seen: Record<string, string> = {};
       for (const [label, name] of Object.entries(forms)) {
@@ -101,6 +102,7 @@ describe.skipIf(ON_WINDOWS)(
         quoteEnded: 'a"; touch witness; "b',
         prompt: 'a\\044(touch witness)b${BASH_EXECUTION_STRING@P}c',
         brackets: 'a$[NODAL_SH_QUESTION_VAR]b',
+        continuation: 'a$\\\n(touch witness)b',
       };
       const seen: Record<string, string> = {};
       for (const [label, name] of Object.entries(names)) {

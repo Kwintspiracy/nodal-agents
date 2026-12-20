@@ -669,6 +669,11 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
       '/opt/a${HOME@P}b/bin',
       '/opt/a"; touch w; "b/bin',
       '/opt/a$[X]b/bin',
+      // A line continuation between `$` and what follows: the shell removes
+      // it before reading, and so does the check.
+      '/opt/a$\\\n(x)b/bin',
+      '/opt/a$\\\n{HOME}b/bin',
+      '/opt/a$\\\n[X]b/bin',
     ];
     for (const bin of running) {
       const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\n`));
@@ -688,6 +693,11 @@ describe('the folder of the binaries, refused before any launch @cap:installer-e
       '/opt/a\\b/bin',
       '/opt/$HOME/bin',
       "/opt/a'b/bin",
+      // Two backslashes before the newline are an escaped backslash, no
+      // continuation: the check finds no form and the shell is asked. It
+      // reads the two backslashes as one, so the question refuses the name
+      // (posix-shell-question.test.ts: a backslash before a backslash).
+      '/opt/a$\\\\\n(x)b/bin',
     ]) {
       const fake = fakeSpawner(exits(0, `${canonicalBinPath(bin)}\n`));
       await refuseBinaryFolder(bin, env, 'create', { spawner: fake.spawner });

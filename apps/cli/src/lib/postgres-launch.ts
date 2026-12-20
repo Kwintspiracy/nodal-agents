@@ -404,7 +404,8 @@ export function posixShellQuestionLine(bin: string): string {
  * it is. Such a text is never handed to the shell; for every other one, the
  * shell is asked. One rule for every system and for the whole line: the
  * folder of the binaries, and the path of the program the line runs.
- *   · POSIX, inside double quotes: a backquote, `$(` (`$((…))` included),
+ *   · POSIX, inside double quotes, line continuations removed first as the
+ *     shell does: a backquote, `$(` (`$((…))` included),
  *     `${`, `$[` and `"`. Every POSIX shell rewrites all of them but `$[`, so
  *     the question would refuse them anyway. `$[` is bash's: dash and ash leave
  *     it as it is, and a folder whose path holds it is refused at a creation
@@ -420,7 +421,14 @@ export function shellWouldRunFrom(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  if (platform !== 'win32') return /`|\$\(|\$\{|\$\[|"/.test(text);
+  if (platform !== 'win32') {
+    // The forms are looked for in the text as the shell first reads it, line
+    // continuations (a backslash before a newline) removed. Removing one that
+    // follows an escaped backslash too can only refuse one name more, never
+    // let one through.
+    const read = text.replace(/\\\n/g, '');
+    return /`|\$\(|\$\{|\$\[|"/.test(read);
+  }
   const defined = new Set(
     Object.entries(env)
       .filter(([, v]) => v !== undefined)

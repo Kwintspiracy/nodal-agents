@@ -5,8 +5,9 @@
 # verdict of vitest and of expect-tests-ran, and exits 0. Then, in the
 # runner's tree only, the check of the name before the shell is asked is
 # altered (`mutate-1324.mjs`) and the probe file runs again: its witness case
-# must go red. The Linux job first removes `$[` alone from the forms, then the
-# whole check. Dispatch only; no secret, no artifact, no cache written
+# must go red. One mutation at a time, each from the file as checked out: the
+# Linux job reads the name with its line continuations, then removes `$[`
+# alone from the forms, then the whole check. Dispatch only; no secret, no artifact, no cache written
 # (setup-node with `package-manager-cache: false`).
 name: CI Windows
 
@@ -22,8 +23,9 @@ jobs:
     container: node:24-bookworm
     # checkout 2 + pnpm 2 + node 2 + install 10 + temp folders 1 + root cases
     # 20 + check 1 + sh question 3 + check 1 + mutation 1 + sh mutated 3
-    # + mutation 1 + sh mutated 3 + summary 1 = 51, plus 5.
-    timeout-minutes: 56
+    # + mutation 1 + sh mutated 3 + mutation 1 + sh mutated 3 + summary 1 = 55,
+    # plus 5.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 2
@@ -94,6 +96,22 @@ jobs:
           node scripts/expect-tests-ran.mjs --no-skip "$RUNNER_TEMP/sh-question.json"
           apps/cli/src/tests/posix-shell-question.test.ts
 
+      - name: Mutation, the name read with its line continuations
+        timeout-minutes: 1
+        continue-on-error: true
+        run: node .github/measure/mutate-1324.mjs continuations
+
+      - name: The real /bin/sh asked, continuations kept (the witness case red expected)
+        id: sh_cont_vitest
+        timeout-minutes: 3
+        continue-on-error: true
+        working-directory: apps/cli
+        shell: bash
+        run: >
+          pnpm exec vitest run src/tests/posix-shell-question.test.ts
+          --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/sh-continuations.json"
+          2>&1 | tee "$RUNNER_TEMP/sh-continuations.log"
+
       - name: Mutation, `$[` removed from the forms
         timeout-minutes: 1
         continue-on-error: true
@@ -135,6 +153,8 @@ jobs:
           node .github/measure/summary-1324.mjs root "$RUNNER_TEMP/root-refusal.log" "$RUNNER_TEMP/root-refusal.json" apps/cli/src/tests/root-refusal-linux.test.ts || true
           echo "MEASURE sh vitest-step=${{ steps.sh_vitest.outcome }} no-skip-step=${{ steps.sh_ran.outcome }}"
           node .github/measure/summary-1324.mjs sh "$RUNNER_TEMP/sh-question.log" "$RUNNER_TEMP/sh-question.json" apps/cli/src/tests/posix-shell-question.test.ts || true
+          echo "MEASURE sh-continuations vitest-step=${{ steps.sh_cont_vitest.outcome }}"
+          node .github/measure/summary-1324.mjs sh-continuations "$RUNNER_TEMP/sh-continuations.log" "$RUNNER_TEMP/sh-continuations.json" apps/cli/src/tests/posix-shell-question.test.ts || true
           echo "MEASURE sh-brackets vitest-step=${{ steps.sh_br_vitest.outcome }}"
           node .github/measure/summary-1324.mjs sh-brackets "$RUNNER_TEMP/sh-brackets.log" "$RUNNER_TEMP/sh-brackets.json" apps/cli/src/tests/posix-shell-question.test.ts || true
           echo "MEASURE sh-mutated vitest-step=${{ steps.sh_mut_vitest.outcome }}"
