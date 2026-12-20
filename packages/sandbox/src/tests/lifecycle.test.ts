@@ -98,6 +98,10 @@ describe('one owner for everything the sandbox starts (#1265) @cap:executer-une-
     });
     ended.arrive();
     await flush();
+    // A start that never arrives: the registry names it itself.
+    owner
+      .own('the never one', new Promise<Fake>(() => undefined), (f) => f.close(), { rank: 0 })
+      .catch(() => undefined);
     // A wait that never answers, and one that answers during the close.
     const neverAnswers = probe.until(
       new Promise<void>(() => undefined),
@@ -154,6 +158,7 @@ describe('one owner for everything the sandbox starts (#1265) @cap:executer-une-
             'an answer that never comes: still waiting',
             'the stuck one: not ended within 1 s',
             'the refusing one: refusing refused to close',
+            'starting the never one: still waiting',
           ],
         },
       },
@@ -308,46 +313,72 @@ describe('one owner for everything the sandbox starts (#1265) @cap:executer-une-
     expect({ returned, logged }).toEqual({ returned: true, logged: [] });
   });
 
-  it('a start still in progress does not hold the close; the one waiting for it names it, and it is closed on arrival', async () => {
+  it('a start that never arrives is named once, by the owner, even when someone waits for it; arriving later, it is closed on arrival', async () => {
     const logged: Logged[] = [];
     const log = (code: string, fields: Record<string, unknown>): void =>
       void logged.push({ code, fields });
     const owner = new Owner({ log, failedCode: 'RELEASE_FAILED', boundMs: 1_000 });
-    // Started, awaited by no one: the close does not wait for it.
-    const unawaited = later<Fake>();
-    owner
-      .own('the unawaited one', unawaited.promise, (f) => f.close(), { rank: 0 })
-      .catch(() => undefined);
-    let returned = false;
-    void owner.close(new Error('released')).then(() => (returned = true));
-    await flush();
-    expect({ returned, logged }).toEqual({ returned: true, logged: [] });
-    const events: string[] = [];
-    const arrived = fake('unawaited', events);
-    unawaited.arrive(arrived);
-    await flush();
-    expect(arrived.closed).toBe(true);
-
-    // Started and awaited: the wait is named, in the words of the one waiting.
-    const other = new Owner({ log, failedCode: 'RELEASE_FAILED', boundMs: 1_000 });
+    const probe = owner.scope('the probe', 1, { log, failedCode: 'PROBE_FAILED', boundMs: 1_000 });
     const starting = later<Fake>();
-    const waiting = other.until(
-      other.own('the proxy', starting.promise, (f) => f.close(), { rank: 0 }),
-      'starting the proxy',
-    );
-    waiting.catch(() => undefined);
-    const closing = other.close(new Error('released'));
-    await vi.advanceTimersByTimeAsync(1_000);
+    const started = owner.own('the proxy', starting.promise, (f) => f.close(), { rank: 0 });
+    started.catch(() => undefined);
+    // The probe waits for it without naming it: its owner does.
+    probe.until(started).catch(() => undefined);
+    let returned = false;
+    const closing = owner.close(new Error('released')).then(() => (returned = true));
+    await expect(started).rejects.toThrow('released');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(returned).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     await closing;
     expect(logged).toEqual([
       { code: 'RELEASE_FAILED', fields: { remaining: ['starting the proxy: still waiting'] } },
     ]);
-    const proxy = fake('proxy', events);
+    const proxy = fake('proxy', []);
     starting.arrive(proxy);
     await flush();
     expect(proxy.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(logged).toHaveLength(1);
+  });
+
+  it('a thing that ends by itself, by success or by error, is no longer closed: before the close, and before the turn of its rank', async () => {
+    const events: string[] = [];
+    const owner = new Owner({ log: () => undefined, failedCode: 'F', boundMs: 1_000 });
+    let fail: (e: Error) => void = () => undefined;
+    const failingEnd = new Promise<never>((_, reject) => (fail = reject));
+    await owner.own('errs', Promise.resolve(fake('errs', events)), (f) => f.close(), {
+      rank: 0,
+      endsBy: () => failingEnd,
+    });
+    // Its end rejects: handled, nothing closed, nothing left unhandled.
+    fail(new Error('exit 1'));
+    await flush();
+    const first = later<void>();
+    await owner.own(
+      'first',
+      Promise.resolve(0),
+      () => {
+        events.push('close first');
+        return first.promise;
+      },
+      { rank: 1 },
+    );
+    const exits = later<void>();
+    await owner.own('second', Promise.resolve(fake('second', events)), (f) => f.close(), {
+      rank: 2,
+      endsBy: () => exits.promise,
+    });
+    const closing = owner.close();
+    await flush();
+    expect(events).toEqual(['close first']);
+    // It ends by itself while rank 1 is closing, before its own turn.
+    exits.arrive();
+    await flush();
+    first.arrive();
+    await flush();
+    await closing;
+    expect(events).toEqual(['close first']);
   });
 
   it('a closed owner starts nothing: assertOpen throws the reason of the close; a second close is the first', async () => {

@@ -272,21 +272,14 @@ function startProbeCommand(
   env: Record<string, string | undefined>,
   probe: Owner,
 ): Promise<StartedProcess> {
-  return probe.until(
-    probe.own(
-      'a probe command',
-      container.start({
-        target: { command },
-        cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows',
-        env,
-      }),
-      (proc) => {
-        proc.kill();
-        return proc.done;
-      },
-      { rank: 0, endsBy: (proc) => proc.done },
-    ),
-    'starting a probe command',
+  return probe.own(
+    'a probe command',
+    container.start({ target: { command }, cwd: process.env['SYSTEMROOT'] ?? 'C:\\Windows', env }),
+    (proc) => {
+      proc.kill();
+      return proc.done;
+    },
+    { rank: 0, endsBy: (proc) => proc.done },
   );
 }
 
@@ -741,12 +734,12 @@ export function mxcBackend(
    */
   brokerNode: string | BrokerNodeDeps = {},
   /**
-   * Le proxy côté hôte du régime `proxy`. Par défaut celui de Nodal ; un test
-   * y met un simple écouteur TCP pour mesurer ce que la MACHINE laisse passer,
-   * sans le proxy de Nodal dans la mesure.
+   * Le proxy côté hôte du régime `proxy`. Absent : celui de Nodal (démarré
+   * dans `proxy()`, à son propriétaire). Un test y met un simple écouteur TCP
+   * pour mesurer ce que la MACHINE laisse passer, sans le proxy de Nodal dans
+   * la mesure.
    */
-  startProxy: (signal: AbortSignal) => Promise<NodalProxy> = (signal) =>
-    startNodalProxy(nodalDeniedEndpoints(), { signal }),
+  startProxy?: (signal: AbortSignal) => Promise<NodalProxy>,
   /**
    * Le fichier depuis lequel le COURTIER résout le SDK (mxc-broker.ts) : c'est
    * lui, pas `load`, qui ouvre les conteneurs. Par défaut ce module-ci, donc le
@@ -780,7 +773,7 @@ export function mxcBackend(
   // dit pourquoi). Il résout le SDK lui-même, depuis `sdkFrom` (par défaut CE
   // module : le même paquet que celui que le runner charge). Rien n'est résolu ici, où un
   // bundler (le build du web) lirait la résolution et voudrait l'embarquer.
-  let brokerClient: MxcBroker | undefined;
+  let brokerOnce: Promise<MxcBroker> | undefined;
   // Le proxy côté hôte, démarré une fois en régime `proxy`. Il refuse les
   // ports de Nodal, lus de la vraie config du runner (nodalDeniedEndpoints).
   // Son démarrage reçoit le signal du propriétaire ; un proxy fourni qui
@@ -791,7 +784,9 @@ export function mxcBackend(
     owner.assertOpen();
     return (proxyOnce ??= owner.own(
       'the sandbox proxy',
-      startProxy(owner.signal),
+      startProxy
+        ? startProxy(owner.signal)
+        : startNodalProxy(nodalDeniedEndpoints(), { signal: owner.signal }),
       (p) => p.close(),
       { rank: 0 },
     ));
@@ -808,19 +803,21 @@ export function mxcBackend(
     typeof brokerNode === 'string'
       ? Promise.resolve(brokerNode)
       : ensureBrokerNode({ ...brokerNode, signal: owner.signal });
-  const broker = async (nodePath: string): Promise<MxcBroker> => {
+  const broker = (nodePath: string): Promise<MxcBroker> => {
     owner.assertOpen();
-    if (brokerClient) return brokerClient;
-    const made = new MxcBroker(
-      sdkFrom,
-      nodePath,
-      typeof brokerNode === 'string' ? undefined : pinnedBrokerNodeSha(brokerNode),
-    );
-    brokerClient = made;
-    return owner.own('the sandbox broker', Promise.resolve(made), (b) => b.close(), {
-      rank: 2,
-      needsMs: BROKER_STOP_GRACE_MS + 1_000,
-    });
+    return (brokerOnce ??= owner.own(
+      'the sandbox broker',
+      Promise.resolve().then(
+        () =>
+          new MxcBroker(
+            sdkFrom,
+            nodePath,
+            typeof brokerNode === 'string' ? undefined : pinnedBrokerNodeSha(brokerNode),
+          ),
+      ),
+      (b) => b.close(),
+      { rank: 2, needsMs: BROKER_STOP_GRACE_MS + 1_000 },
+    ));
   };
 
   /**
@@ -836,7 +833,7 @@ export function mxcBackend(
     readableRoots: readonly string[],
     scope: Owner | null,
   ): Promise<JobContainer> => {
-    const until = <T>(work: Promise<T>, what: string): Promise<T> =>
+    const until = <T>(work: Promise<T>, what?: string): Promise<T> =>
       scope ? scope.until(work, what) : work;
     owner.assertOpen();
     try {
@@ -848,7 +845,8 @@ export function mxcBackend(
     const environment = definedEnv(env);
     let container: HostJobContainer;
     try {
-      const net = await until(setup(), 'starting the sandbox proxy');
+      // Le proxy est au propriétaire du backend, qui le nomme s'il ne démarre pas.
+      const net = await until(setup());
       const b = await broker(await until(brokerNodePath(), "fetching the broker's Node"));
       // L'ouverture de la sonde s'ANNULE à sa fermeture : la demande quitte le
       // courtier, qui tue de son côté un conteneur qui s'ouvrirait quand même.
@@ -976,7 +974,7 @@ export function mxcBackend(
       // faiblesse, ou ce que la machine fait d'un serveur, est une limite
       // nommée, le reste du confinement tient.
       if (networkPolicy === 'proxy') {
-        const url = new URL((await scope.until(proxy(), 'starting the sandbox proxy')).url);
+        const url = new URL((await scope.until(proxy())).url);
         const run = (command: string): Promise<ProbeRun> =>
           runProbeCommand(box, command, env, scope);
         const reach = await run(connectCommand('127.0.0.1', Number(url.port)));
