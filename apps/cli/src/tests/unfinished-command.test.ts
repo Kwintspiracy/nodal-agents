@@ -208,10 +208,22 @@ describe('the commands whose exit this changes @cap:installer-et-demarrer/moteur
     };
     try {
       await until(() => output.includes('Following log'), 'it said it follows');
-      // A line written after: it reaches the output, so the command is alive
-      // and doing its work, and nothing was said about an unfinished command.
-      appendFileSync(log, 'a line written later\n');
-      await until(() => output.includes('a line written later'), 'the later line');
+      // Lines written after: one reaching the output proves the command is
+      // alive and doing its work, and nothing was said about an unfinished
+      // command. A new line every 200 ms until one is seen, not a single one:
+      // `logs` announces its follow BEFORE it takes its position and arms its
+      // watch (commands/logs.ts), so a line written in that gap is lost, or
+      // waits for the next write. That defect of `logs` is its own fix; this
+      // case asserts only what #1281 changes, and does not depend on it.
+      let written = 0;
+      const write = (): void => appendFileSync(log, `a line written later ${String(++written)}\n`);
+      write();
+      const writer = setInterval(write, 200);
+      try {
+        await until(() => /a line written later \d+/.test(output), 'a later line');
+      } finally {
+        clearInterval(writer);
+      }
       expect(exitCode).toBeUndefined();
       expect(output).not.toContain('did not finish');
     } finally {
