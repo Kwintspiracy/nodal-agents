@@ -31,7 +31,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { RunReport } from '../vitest-run-report.ts';
 import { describeWorkerExit, exitReportingForks } from '../vitest-worker-exit.ts';
-import { TEST_PROFILE_PREFIX } from '../profile-guard.ts';
+import { TEST_PROFILE_NAME, TEST_PROFILE_PREFIX } from '../profile-guard.ts';
 import { SHARED_TMPDIR_ENV } from '../shared-tmpdir.ts';
 import { TEST_RUN_PREFIX } from '../test-run-dir.ts';
 
@@ -75,7 +75,7 @@ function runFixture(
       status: run.status,
       output: `${run.stdout}${run.stderr}`,
       left: readdirSync(scratch).filter(
-        (n) => n.startsWith(TEST_RUN_PREFIX) || n.startsWith(TEST_PROFILE_PREFIX),
+        (n) => n.startsWith(TEST_RUN_PREFIX) || TEST_PROFILE_NAME.test(n),
       ),
     };
   } finally {
@@ -114,7 +114,7 @@ describe('a vitest worker that dies on its own says how', () => {
       expect(left, output).toEqual([]);
       expect(output).toMatch(
         new RegExp(
-          `TEST_RUN_LEFTOVERS_REMOVED: 1 entry left in the run folder by workers that did not finish, removed with it: ${TEST_PROFILE_PREFIX}`,
+          `TEST_RUN_LEFTOVERS_REMOVED: 1 entry left in the run folder by workers that did not finish, removed with it: ${TEST_PROFILE_PREFIX}[A-Za-z0-9]{6}`,
         ),
       );
     },

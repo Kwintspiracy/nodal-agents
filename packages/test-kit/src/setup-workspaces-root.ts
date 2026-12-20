@@ -16,11 +16,11 @@
 
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import { TEST_PROFILE_PREFIX } from './profile-guard';
+import { join } from 'node:path';
+import { isTestProfile } from './profile-guard';
 
 const profile = homedir();
-if (!basename(profile).startsWith(TEST_PROFILE_PREFIX)) {
+if (!isTestProfile(profile)) {
   throw new Error(
     `setup-workspaces-root: the profile is ${profile}, not a test profile: the base's profile setup did not run first (vitest.base.ts).`,
   );

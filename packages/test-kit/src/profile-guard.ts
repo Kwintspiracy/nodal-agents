@@ -41,19 +41,42 @@
 // tournent avant le premier fichier.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { sharedTmpdir } from './shared-tmpdir';
-import { testRunDir } from './test-run-dir';
+import { TEST_RUN_PREFIX, testRunDir } from './test-run-dir';
 
-/** Le début du nom de chaque profil de test. */
-export const TEST_PROFILE_PREFIX = 'nodalai-test-profile-';
+// DES NOMS COURTS. Le profil vit dans le dossier du run, qui seul se
+// reconnaît au premier niveau du dossier temporaire : le profil n'a plus à
+// dire ce qu'il est. Un nom court pour lui et pour son dossier temporaire tient
+// le chemin d'un test à quelques caractères de plus que sans la garde (34 au
+// lieu de 56), sous la limite de 260 de Windows quand le dossier temporaire
+// est déjà long (un faux profil profond, un compte au nom long).
+
+/** Le début du nom de chaque profil de test, suivi des six caractères de mkdtemp. */
+export const TEST_PROFILE_PREFIX = 'p';
+
+/** Le nom d'un profil de test. */
+export const TEST_PROFILE_NAME = new RegExp(`^${TEST_PROFILE_PREFIX}[A-Za-z0-9]{6}$`);
+
+/** Le nom du dossier temporaire d'un profil. */
+export const TEST_PROFILE_TMP = 't';
+
+/**
+ * `dir` est un profil de test : un nom de profil, dans un dossier de run. La
+ * seule définition ; aucun lecteur ne réécrit le nom.
+ */
+export function isTestProfile(dir: string): boolean {
+  return (
+    TEST_PROFILE_NAME.test(basename(dir)) && basename(dirname(dir)).startsWith(TEST_RUN_PREFIX)
+  );
+}
 
 export interface IsolatedProfile {
   /** Le profil, posé dans `USERPROFILE` et `HOME`. */
   readonly dir: string;
   /** Son dossier de Nodal, `<profil>/.nodalai`, posé dans `NODALAI_HOME`. */
   readonly nodalHome: string;
-  /** Son dossier temporaire, `<profil>/tmp`, posé dans `TEMP`, `TMP` et `TMPDIR`. */
+  /** Son dossier temporaire, `<profil>/t`, posé dans `TEMP`, `TMP` et `TMPDIR`. */
   readonly tmp: string;
   /**
    * Le retire. Un profil qu'on ne peut pas retirer est un ÉCHEC du fichier
@@ -81,7 +104,7 @@ export function isolateProfile(
   const dir = mkdtempSync(join(testRunDir(env), TEST_PROFILE_PREFIX));
   const nodalHome = join(dir, '.nodalai');
   mkdirSync(nodalHome);
-  const tmp = join(dir, 'tmp');
+  const tmp = join(dir, TEST_PROFILE_TMP);
   mkdirSync(tmp);
   for (const v of TEMP_VARIABLES) env[v] = tmp;
   env['USERPROFILE'] = dir;
