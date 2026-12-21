@@ -1,7 +1,7 @@
 {
   "run": {
-    "startedAt": "2026-12-20T09:56:15.081Z",
-    "gitSha": "ad49c227",
+    "startedAt": "2026-12-21T11:04:02.865Z",
+    "gitSha": "4a319295",
     "sections": [
       {
         "sectionId": "architecture",
@@ -78,7 +78,7 @@
             "detail": []
           }
         ],
-        "durationMs": 2028
+        "durationMs": 1673
       },
       {
         "sectionId": "gate",
@@ -136,7 +136,7 @@
             "direction": "exact"
           }
         ],
-        "durationMs": 21
+        "durationMs": 20
       },
       {
         "sectionId": "trust-boundary",
@@ -251,7 +251,7 @@
             ]
           }
         ],
-        "durationMs": 1
+        "durationMs": 0
       }
     ]
   },
