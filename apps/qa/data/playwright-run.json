@@ -12,24 +12,24 @@
     "maxFailures": 0,
     "metadata": {
       "ci": {
-        "commitHref": "https://github.com/Kwintspiracy/nodal-agents/commit/a22c3d5e0b9c0ed918d7b376d965259733504b6c",
-        "commitHash": "a22c3d5e0b9c0ed918d7b376d965259733504b6c",
-        "buildHref": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/51770644981"
+        "commitHref": "https://github.com/Kwintspiracy/nodal-agents/commit/04ec8eb98eda67d8e4f39084f8fed1cfdb37498d",
+        "commitHash": "04ec8eb98eda67d8e4f39084f8fed1cfdb37498d",
+        "buildHref": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/51931225471"
       },
       "gitCommit": {
-        "shortHash": "a22c3d5e",
-        "hash": "a22c3d5e0b9c0ed918d7b376d965259733504b6c",
-        "subject": "chore(qa): mesure du 2026-12-23 [skip ci]",
-        "body": "chore(qa): mesure du 2026-12-23 [skip ci]\n",
+        "shortHash": "04ec8eb9",
+        "hash": "04ec8eb98eda67d8e4f39084f8fed1cfdb37498d",
+        "subject": "chore(qa): mesure du 2026-12-25 [skip ci]",
+        "body": "chore(qa): mesure du 2026-12-25 [skip ci]\n",
         "author": {
           "name": "github-actions[bot]",
           "email": "41898282+github-actions[bot]@users.noreply.github.com",
-          "time": 1798022341000
+          "time": 1798197192000
         },
         "committer": {
           "name": "github-actions[bot]",
           "email": "41898282+github-actions[bot]@users.noreply.github.com",
-          "time": 1798022341000
+          "time": 1798197192000
         },
         "branch": "main"
       },
@@ -43,24 +43,24 @@
         "retries": 2,
         "metadata": {
           "ci": {
-            "commitHref": "https://github.com/Kwintspiracy/nodal-agents/commit/a22c3d5e0b9c0ed918d7b376d965259733504b6c",
-            "commitHash": "a22c3d5e0b9c0ed918d7b376d965259733504b6c",
-            "buildHref": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/51770644981"
+            "commitHref": "https://github.com/Kwintspiracy/nodal-agents/commit/04ec8eb98eda67d8e4f39084f8fed1cfdb37498d",
+            "commitHash": "04ec8eb98eda67d8e4f39084f8fed1cfdb37498d",
+            "buildHref": "https://github.com/Kwintspiracy/nodal-agents/actions/runs/51931225471"
           },
           "gitCommit": {
-            "shortHash": "a22c3d5e",
-            "hash": "a22c3d5e0b9c0ed918d7b376d965259733504b6c",
-            "subject": "chore(qa): mesure du 2026-12-23 [skip ci]",
-            "body": "chore(qa): mesure du 2026-12-23 [skip ci]\n",
+            "shortHash": "04ec8eb9",
+            "hash": "04ec8eb98eda67d8e4f39084f8fed1cfdb37498d",
+            "subject": "chore(qa): mesure du 2026-12-25 [skip ci]",
+            "body": "chore(qa): mesure du 2026-12-25 [skip ci]\n",
             "author": {
               "name": "github-actions[bot]",
               "email": "41898282+github-actions[bot]@users.noreply.github.com",
-              "time": 1798022341000
+              "time": 1798197192000
             },
             "committer": {
               "name": "github-actions[bot]",
               "email": "41898282+github-actions[bot]@users.noreply.github.com",
-              "time": 1798022341000
+              "time": 1798197192000
             },
             "branch": "main"
           },
@@ -119,12 +119,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1292,
+                  "duration": 1363,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:07:50.380Z",
+                  "startTime": "2026-12-26T10:35:13.567Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -155,12 +155,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 867,
+                  "duration": 736,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:07:51.887Z",
+                  "startTime": "2026-12-26T10:35:15.148Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -206,12 +206,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 960,
+                      "duration": 904,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:07:52.814Z",
+                      "startTime": "2026-12-26T10:35:15.945Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -259,12 +259,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1733,
+                      "duration": 1723,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:07:53.857Z",
+                      "startTime": "2026-12-26T10:35:16.931Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -312,12 +312,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1453,
+                      "duration": 1469,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:07:55.679Z",
+                      "startTime": "2026-12-26T10:35:18.744Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -348,12 +348,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 929,
+                      "duration": 942,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:07:57.150Z",
+                      "startTime": "2026-12-26T10:35:20.231Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -401,12 +401,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1287,
+                      "duration": 1327,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:07:58.095Z",
+                      "startTime": "2026-12-26T10:35:21.188Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -437,12 +437,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2065,
+                      "duration": 2135,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:07:59.442Z",
+                      "startTime": "2026-12-26T10:35:22.572Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -473,12 +473,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1827,
+                      "duration": 1841,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:01.519Z",
+                      "startTime": "2026-12-26T10:35:24.715Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -509,12 +509,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3089,
+                      "duration": 3132,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:03.354Z",
+                      "startTime": "2026-12-26T10:35:26.563Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -572,12 +572,12 @@
                       "workerIndex": 0,
                       "parallelIndex": 0,
                       "status": "skipped",
-                      "duration": 450,
+                      "duration": 411,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:06.483Z",
+                      "startTime": "2026-12-26T10:35:29.730Z",
                       "annotations": [
                         {
                           "type": "skip",
@@ -632,18 +632,129 @@
                     {
                       "workerIndex": 0,
                       "parallelIndex": 0,
-                      "status": "passed",
-                      "duration": 3280,
-                      "errors": [],
+                      "status": "failed",
+                      "duration": 17455,
+                      "error": {
+                        "message": "TimeoutError: page.waitForLoadState: Timeout 15000ms exceeded.",
+                        "stack": "TimeoutError: page.waitForLoadState: Timeout 15000ms exceeded.\n    at openInstalledConnectors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts:78:14)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/airtable-oauth.spec.ts:140:5",
+                        "location": {
+                          "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts",
+                          "column": 14,
+                          "line": 78
+                        },
+                        "snippet": "   at helpers.ts:78\n\n\u001b[0m \u001b[90m 76 |\u001b[39m \u001b[36mexport\u001b[39m \u001b[36masync\u001b[39m \u001b[36mfunction\u001b[39m openInstalledConnectors(page\u001b[33m:\u001b[39m \u001b[33mPage\u001b[39m)\u001b[33m:\u001b[39m \u001b[33mPromise\u001b[39m\u001b[33m<\u001b[39m\u001b[36mvoid\u001b[39m\u001b[33m>\u001b[39m {\n \u001b[90m 77 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(\u001b[32m'/connectors'\u001b[39m)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 78 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mwaitForLoadState(\u001b[32m'networkidle'\u001b[39m\u001b[33m,\u001b[39m { timeout\u001b[33m:\u001b[39m \u001b[35m15\u001b[39m_000 })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 79 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgetByRole(\u001b[32m'tab'\u001b[39m\u001b[33m,\u001b[39m { name\u001b[33m:\u001b[39m \u001b[35m/installed/i\u001b[39m })\u001b[33m.\u001b[39mclick()\u001b[33m;\u001b[39m\n \u001b[90m 80 |\u001b[39m }\n \u001b[90m 81 |\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts",
+                            "column": 14,
+                            "line": 78
+                          },
+                          "message": "TimeoutError: page.waitForLoadState: Timeout 15000ms exceeded.\n\n   at helpers.ts:78\n\n  76 | export async function openInstalledConnectors(page: Page): Promise<void> {\n  77 |   await page.goto('/connectors');\n> 78 |   await page.waitForLoadState('networkidle', { timeout: 15_000 });\n     |              ^\n  79 |   await page.getByRole('tab', { name: /installed/i }).click();\n  80 | }\n  81 |\n    at openInstalledConnectors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts:78:14)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/airtable-oauth.spec.ts:140:5"
+                        }
+                      ],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:06.946Z",
+                      "startTime": "2026-12-26T10:35:30.154Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium/error-context.md"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts",
+                        "column": 14,
+                        "line": 78
+                      }
+                    },
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 17679,
+                      "error": {
+                        "message": "TimeoutError: page.waitForLoadState: Timeout 15000ms exceeded.",
+                        "stack": "TimeoutError: page.waitForLoadState: Timeout 15000ms exceeded.\n    at openInstalledConnectors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts:78:14)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/airtable-oauth.spec.ts:140:5",
+                        "location": {
+                          "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts",
+                          "column": 14,
+                          "line": 78
+                        },
+                        "snippet": "   at helpers.ts:78\n\n\u001b[0m \u001b[90m 76 |\u001b[39m \u001b[36mexport\u001b[39m \u001b[36masync\u001b[39m \u001b[36mfunction\u001b[39m openInstalledConnectors(page\u001b[33m:\u001b[39m \u001b[33mPage\u001b[39m)\u001b[33m:\u001b[39m \u001b[33mPromise\u001b[39m\u001b[33m<\u001b[39m\u001b[36mvoid\u001b[39m\u001b[33m>\u001b[39m {\n \u001b[90m 77 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(\u001b[32m'/connectors'\u001b[39m)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 78 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mwaitForLoadState(\u001b[32m'networkidle'\u001b[39m\u001b[33m,\u001b[39m { timeout\u001b[33m:\u001b[39m \u001b[35m15\u001b[39m_000 })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 79 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgetByRole(\u001b[32m'tab'\u001b[39m\u001b[33m,\u001b[39m { name\u001b[33m:\u001b[39m \u001b[35m/installed/i\u001b[39m })\u001b[33m.\u001b[39mclick()\u001b[33m;\u001b[39m\n \u001b[90m 80 |\u001b[39m }\n \u001b[90m 81 |\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts",
+                            "column": 14,
+                            "line": 78
+                          },
+                          "message": "TimeoutError: page.waitForLoadState: Timeout 15000ms exceeded.\n\n   at helpers.ts:78\n\n  76 | export async function openInstalledConnectors(page: Page): Promise<void> {\n  77 |   await page.goto('/connectors');\n> 78 |   await page.waitForLoadState('networkidle', { timeout: 15_000 });\n     |              ^\n  79 |   await page.getByRole('tab', { name: /installed/i }).click();\n  80 | }\n  81 |\n    at openInstalledConnectors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts:78:14)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/airtable-oauth.spec.ts:140:5"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 1,
+                      "startTime": "2026-12-26T10:35:48.935Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium-retry1/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium-retry1/error-context.md"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium-retry1/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/home/runner/work/nodal-agents/nodal-agents/apps/web/test-results/airtable-oauth-Airtable-OA-91e45-callback-→-connected-status-chromium-retry1/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/helpers.ts",
+                        "column": 14,
+                        "line": 78
+                      }
+                    },
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3571,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 2,
+                      "startTime": "2026-12-26T10:36:08.280Z",
                       "annotations": [],
                       "attachments": []
                     }
                   ],
-                  "status": "expected"
+                  "status": "flaky"
                 }
               ],
               "id": "a511bc8aaf5f42c12305-9ab422b33ea056be2c45",
@@ -681,15 +792,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3601,
+                      "duration": 3781,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:10.330Z",
+                      "startTime": "2026-12-26T10:36:12.098Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -732,15 +843,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1601,
+                      "duration": 1574,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:13.955Z",
+                      "startTime": "2026-12-26T10:36:15.909Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -774,15 +885,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3448,
+                      "duration": 3507,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:15.573Z",
+                      "startTime": "2026-12-26T10:36:17.508Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -816,15 +927,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 4015,
+                      "duration": 4174,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:19.028Z",
+                      "startTime": "2026-12-26T10:36:21.023Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -869,15 +980,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1173,
+                      "duration": 1297,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:23.054Z",
+                      "startTime": "2026-12-26T10:36:25.213Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -905,15 +1016,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1263,
+                      "duration": 1251,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:24.247Z",
+                      "startTime": "2026-12-26T10:36:26.534Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -941,15 +1052,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1364,
+                      "duration": 1431,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:25.517Z",
+                      "startTime": "2026-12-26T10:36:27.793Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -987,15 +1098,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "skipped",
-                      "duration": 1277,
+                      "duration": 1344,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:26.887Z",
+                      "startTime": "2026-12-26T10:36:29.232Z",
                       "annotations": [
                         {
                           "type": "skip",
@@ -1041,15 +1152,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1280,
+                      "duration": 1287,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:28.170Z",
+                      "startTime": "2026-12-26T10:36:30.584Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1092,15 +1203,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 604,
+                      "duration": 701,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:29.521Z",
+                      "startTime": "2026-12-26T10:36:31.949Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1136,15 +1247,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1596,
+                      "duration": 1665,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:30.147Z",
+                      "startTime": "2026-12-26T10:36:32.681Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1188,15 +1299,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "skipped",
-                      "duration": 98,
+                      "duration": 87,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:31.749Z",
+                      "startTime": "2026-12-26T10:36:34.352Z",
                       "annotations": [
                         {
                           "type": "skip",
@@ -1240,15 +1351,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 626,
+                      "duration": 575,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:31.855Z",
+                      "startTime": "2026-12-26T10:36:34.448Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1282,15 +1393,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 791,
+                      "duration": 826,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:32.488Z",
+                      "startTime": "2026-12-26T10:36:35.029Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1335,15 +1446,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 628,
+                      "duration": 670,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:33.292Z",
+                      "startTime": "2026-12-26T10:36:35.868Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1379,15 +1490,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 733,
+                      "duration": 822,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:33.966Z",
+                      "startTime": "2026-12-26T10:36:36.664Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1442,15 +1553,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "skipped",
-                      "duration": 392,
+                      "duration": 360,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:34.741Z",
+                      "startTime": "2026-12-26T10:36:37.530Z",
                       "annotations": [
                         {
                           "type": "skip",
@@ -1488,15 +1599,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 744,
+                      "duration": 759,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:35.149Z",
+                      "startTime": "2026-12-26T10:36:37.910Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1541,15 +1652,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1066,
+                      "duration": 1227,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:35.906Z",
+                      "startTime": "2026-12-26T10:36:38.684Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1594,15 +1705,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 672,
+                      "duration": 722,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:37.047Z",
+                      "startTime": "2026-12-26T10:36:39.990Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1647,15 +1758,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 14,
+                      "workerIndex": 16,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1610,
+                      "duration": 1709,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:12:51.160Z",
+                      "startTime": "2026-12-26T10:40:58.130Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1683,15 +1794,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 14,
+                      "workerIndex": 16,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 866,
+                      "duration": 893,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:12:52.972Z",
+                      "startTime": "2026-12-26T10:41:00.110Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1719,15 +1830,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 14,
+                      "workerIndex": 16,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 444,
+                      "duration": 472,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:12:53.849Z",
+                      "startTime": "2026-12-26T10:41:01.014Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1772,15 +1883,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1162,
+                      "duration": 1091,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:37.746Z",
+                      "startTime": "2026-12-26T10:36:40.741Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1808,15 +1919,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1978,
+                      "duration": 2066,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:38.951Z",
+                      "startTime": "2026-12-26T10:36:41.877Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1844,15 +1955,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 706,
+                      "duration": 838,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:40.937Z",
+                      "startTime": "2026-12-26T10:36:43.950Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1890,15 +2001,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "skipped",
-                      "duration": 579,
+                      "duration": 596,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:41.650Z",
+                      "startTime": "2026-12-26T10:36:44.795Z",
                       "annotations": [
                         {
                           "type": "skip",
@@ -1936,15 +2047,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 914,
+                      "duration": 1075,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:42.237Z",
+                      "startTime": "2026-12-26T10:36:45.398Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -1972,15 +2083,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 736,
+                      "duration": 824,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:43.159Z",
+                      "startTime": "2026-12-26T10:36:46.481Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2008,15 +2119,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 978,
+                      "duration": 972,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:43.902Z",
+                      "startTime": "2026-12-26T10:36:47.312Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2054,15 +2165,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 0,
+                  "workerIndex": 2,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 5366,
+                  "duration": 5288,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:08:44.926Z",
+                  "startTime": "2026-12-26T10:36:48.328Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -2088,15 +2199,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 0,
+                  "workerIndex": 2,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 3110,
+                  "duration": 3109,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:08:50.318Z",
+                  "startTime": "2026-12-26T10:36:53.647Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -2122,15 +2233,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 0,
+                  "workerIndex": 2,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 845,
+                  "duration": 841,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:08:53.437Z",
+                  "startTime": "2026-12-26T10:36:56.763Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -2166,15 +2277,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 0,
+                  "workerIndex": 2,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2406,
+                  "duration": 2530,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:08:54.307Z",
+                  "startTime": "2026-12-26T10:36:57.637Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -2215,15 +2326,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 8832,
+                      "duration": 8872,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:08:56.782Z",
+                      "startTime": "2026-12-26T10:37:00.256Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2268,10 +2379,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1471,
+                      "duration": 1387,
                       "errors": [],
                       "stdout": [
                         {
@@ -2280,7 +2391,7 @@
                       ],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:05.636Z",
+                      "startTime": "2026-12-26T10:37:09.149Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2308,10 +2419,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2786,
+                      "duration": 2886,
                       "errors": [],
                       "stdout": [
                         {
@@ -2323,7 +2434,7 @@
                       ],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:07.125Z",
+                      "startTime": "2026-12-26T10:37:10.551Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2351,10 +2462,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1332,
+                      "duration": 1371,
                       "errors": [],
                       "stdout": [
                         {
@@ -2363,7 +2474,7 @@
                       ],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:09.917Z",
+                      "startTime": "2026-12-26T10:37:13.444Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2391,15 +2502,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1326,
+                      "duration": 1435,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:11.255Z",
+                      "startTime": "2026-12-26T10:37:14.821Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2442,15 +2553,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 8196,
+                      "duration": 8278,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:12.595Z",
+                      "startTime": "2026-12-26T10:37:16.270Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2495,15 +2606,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 523,
+                      "duration": 522,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:20.868Z",
+                      "startTime": "2026-12-26T10:37:24.634Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2531,15 +2642,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 476,
+                      "duration": 556,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:21.418Z",
+                      "startTime": "2026-12-26T10:37:25.184Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2582,15 +2693,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 643,
+                      "duration": 618,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:21.954Z",
+                      "startTime": "2026-12-26T10:37:25.805Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2616,15 +2727,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 108,
+                      "duration": 109,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:22.603Z",
+                      "startTime": "2026-12-26T10:37:26.429Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2650,15 +2761,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 94,
+                      "duration": 104,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:22.718Z",
+                      "startTime": "2026-12-26T10:37:26.545Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2703,15 +2814,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1579,
+                      "duration": 1593,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:22.832Z",
+                      "startTime": "2026-12-26T10:37:26.675Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2747,15 +2858,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1559,
+                      "duration": 1602,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:24.447Z",
+                      "startTime": "2026-12-26T10:37:28.307Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2798,15 +2909,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2543,
+                      "duration": 2588,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:26.019Z",
+                      "startTime": "2026-12-26T10:37:29.921Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2832,15 +2943,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2562,
+                      "duration": 2514,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:28.580Z",
+                      "startTime": "2026-12-26T10:37:32.527Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2866,15 +2977,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3683,
+                      "duration": 3912,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:31.149Z",
+                      "startTime": "2026-12-26T10:37:35.048Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2900,15 +3011,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3755,
+                      "duration": 3826,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:34.839Z",
+                      "startTime": "2026-12-26T10:37:38.976Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2953,15 +3064,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 368,
+                      "duration": 378,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:38.606Z",
+                      "startTime": "2026-12-26T10:37:42.815Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -2989,15 +3100,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 382,
+                      "duration": 416,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:39.003Z",
+                      "startTime": "2026-12-26T10:37:43.225Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3025,15 +3136,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 352,
+                      "duration": 390,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:39.393Z",
+                      "startTime": "2026-12-26T10:37:43.648Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3061,15 +3172,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 726,
+                      "duration": 724,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:39.751Z",
+                      "startTime": "2026-12-26T10:37:44.045Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3112,15 +3223,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1237,
+                      "duration": 1250,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:40.488Z",
+                      "startTime": "2026-12-26T10:37:44.784Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3146,15 +3257,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1178,
+                      "duration": 1156,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:41.765Z",
+                      "startTime": "2026-12-26T10:37:46.075Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3199,15 +3310,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2099,
+                      "duration": 2139,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:42.975Z",
+                      "startTime": "2026-12-26T10:37:47.284Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3235,15 +3346,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 979,
+                      "duration": 1028,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:45.111Z",
+                      "startTime": "2026-12-26T10:37:49.471Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3296,10 +3407,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 0,
+                      "workerIndex": 2,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 7292,
+                      "duration": 7267,
                       "error": {
                         "message": "Error: Timeout 5000ms exceeded while waiting on the predicate",
                         "stack": "Error: Timeout 5000ms exceeded while waiting on the predicate\n    at waitForNotifyResolution (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:87:6)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:125:32",
@@ -3323,7 +3434,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:46.139Z",
+                      "startTime": "2026-12-26T10:37:50.549Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3344,15 +3455,15 @@
                       }
                     },
                     {
-                      "workerIndex": 1,
+                      "workerIndex": 3,
                       "parallelIndex": 0,
                       "status": "skipped",
-                      "duration": 2643,
+                      "duration": 3059,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 1,
-                      "startTime": "2026-12-25T11:09:54.715Z",
+                      "startTime": "2026-12-26T10:37:59.107Z",
                       "annotations": [
                         {
                           "type": "skip",
@@ -3402,10 +3513,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 1,
+                      "workerIndex": 3,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 4230,
+                      "duration": 4234,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  -  1\u001b[39m\n\u001b[31m+ Received  + 10\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  -  1\u001b[39m\n\u001b[31m+ Received  + 10\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:269:5",
@@ -3429,7 +3540,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:09:57.561Z",
+                      "startTime": "2026-12-26T10:38:02.402Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3450,13 +3561,13 @@
                       }
                     },
                     {
-                      "workerIndex": 2,
+                      "workerIndex": 4,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 4612,
+                      "duration": 4853,
                       "error": {
-                        "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  -  1\u001b[39m\n\u001b[31m+ Received  + 10\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
-                        "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  -  1\u001b[39m\n\u001b[31m+ Received  + 10\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:269:5",
+                        "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 7\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
+                        "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 7\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:269:5",
                         "location": {
                           "file": "/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts",
                           "column": 72,
@@ -3471,13 +3582,13 @@
                             "column": 72,
                             "line": 54
                           },
-                          "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  -  1\u001b[39m\n\u001b[31m+ Received  + 10\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  52 |   return {\n  53 |     assertNoErrors: () =>\n> 54 |       expect(errors, `console/page errors: ${JSON.stringify(errors)}`).toEqual([]),\n     |                                                                        ^\n  55 |   };\n  56 | }\n  57 |\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:269:5"
+                          "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 7\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  52 |   return {\n  53 |     assertNoErrors: () =>\n> 54 |       expect(errors, `console/page errors: ${JSON.stringify(errors)}`).toEqual([]),\n     |                                                                        ^\n  55 |   };\n  56 | }\n  57 |\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:269:5"
                         }
                       ],
                       "stdout": [],
                       "stderr": [],
                       "retry": 1,
-                      "startTime": "2026-12-25T11:10:03.055Z",
+                      "startTime": "2026-12-26T10:38:07.929Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3503,10 +3614,10 @@
                       }
                     },
                     {
-                      "workerIndex": 3,
+                      "workerIndex": 5,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 4290,
+                      "duration": 4341,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 9\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 9\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:269:5",
@@ -3530,7 +3641,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 2,
-                      "startTime": "2026-12-25T11:10:09.155Z",
+                      "startTime": "2026-12-26T10:38:14.328Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3580,10 +3691,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 4,
+                      "workerIndex": 6,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 1754,
+                      "duration": 1717,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:335:5",
@@ -3607,7 +3718,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:14.875Z",
+                      "startTime": "2026-12-26T10:38:20.122Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3628,10 +3739,10 @@
                       }
                     },
                     {
-                      "workerIndex": 5,
+                      "workerIndex": 7,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 1801,
+                      "duration": 1881,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:335:5",
@@ -3655,7 +3766,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 1,
-                      "startTime": "2026-12-25T11:10:18.023Z",
+                      "startTime": "2026-12-26T10:38:23.252Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3681,10 +3792,10 @@
                       }
                     },
                     {
-                      "workerIndex": 6,
+                      "workerIndex": 8,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 1645,
+                      "duration": 1704,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:335:5",
@@ -3708,7 +3819,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 2,
-                      "startTime": "2026-12-25T11:10:21.288Z",
+                      "startTime": "2026-12-26T10:38:26.624Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3758,10 +3869,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 7,
+                      "workerIndex": 9,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 2431,
+                      "duration": 2163,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:420:5",
@@ -3785,7 +3896,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:24.327Z",
+                      "startTime": "2026-12-26T10:38:29.768Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3806,10 +3917,10 @@
                       }
                     },
                     {
-                      "workerIndex": 8,
+                      "workerIndex": 10,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 2264,
+                      "duration": 2278,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:420:5",
@@ -3833,7 +3944,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 1,
-                      "startTime": "2026-12-25T11:10:28.156Z",
+                      "startTime": "2026-12-26T10:38:33.377Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3859,10 +3970,10 @@
                       }
                     },
                     {
-                      "workerIndex": 9,
+                      "workerIndex": 11,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 2216,
+                      "duration": 2275,
                       "error": {
                         "message": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
                         "stack": "Error: console/page errors: [\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\"]\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 4\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+   \"console.error: Failed to load resource: the server responded with a status of 403 (Forbidden)\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at assertNoErrors (/home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:54:72)\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/notify-channel.spec.ts:420:5",
@@ -3886,7 +3997,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 2,
-                      "startTime": "2026-12-25T11:10:31.900Z",
+                      "startTime": "2026-12-26T10:38:37.181Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -3945,15 +4056,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 4870,
+                      "duration": 4699,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:35.514Z",
+                      "startTime": "2026-12-26T10:38:40.892Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -3998,15 +4109,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3191,
+                      "duration": 3321,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:40.539Z",
+                      "startTime": "2026-12-26T10:38:45.737Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4051,15 +4162,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3175,
+                      "duration": 3303,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:43.838Z",
+                      "startTime": "2026-12-26T10:38:49.168Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4104,15 +4215,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1014,
+                      "duration": 1144,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:47.109Z",
+                      "startTime": "2026-12-26T10:38:52.567Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4140,15 +4251,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 828,
+                      "duration": 1016,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:48.166Z",
+                      "startTime": "2026-12-26T10:38:53.755Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4193,15 +4304,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1369,
+                      "duration": 1353,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:49.038Z",
+                      "startTime": "2026-12-26T10:38:54.815Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4229,15 +4340,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3678,
+                      "duration": 3776,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:50.423Z",
+                      "startTime": "2026-12-26T10:38:56.184Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4282,15 +4393,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 14273,
+                      "duration": 14257,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:10:54.115Z",
+                      "startTime": "2026-12-26T10:38:59.974Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4335,15 +4446,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1457,
+                      "duration": 1416,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:08.425Z",
+                      "startTime": "2026-12-26T10:39:14.267Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4371,15 +4482,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 853,
+                      "duration": 829,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:09.902Z",
+                      "startTime": "2026-12-26T10:39:15.703Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4407,15 +4518,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1721,
+                      "duration": 1730,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:10.763Z",
+                      "startTime": "2026-12-26T10:39:16.540Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4443,15 +4554,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3337,
+                      "duration": 3189,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:12.491Z",
+                      "startTime": "2026-12-26T10:39:18.276Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4494,15 +4605,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 839,
+                      "duration": 865,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:15.840Z",
+                      "startTime": "2026-12-26T10:39:21.477Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4528,15 +4639,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 922,
+                      "duration": 959,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:16.698Z",
+                      "startTime": "2026-12-26T10:39:22.359Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4562,15 +4673,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1836,
+                      "duration": 1853,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:17.629Z",
+                      "startTime": "2026-12-26T10:39:23.324Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4615,15 +4726,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1229,
+                      "duration": 1190,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:19.479Z",
+                      "startTime": "2026-12-26T10:39:25.192Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4651,15 +4762,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 882,
+                      "duration": 910,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:20.727Z",
+                      "startTime": "2026-12-26T10:39:26.404Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4704,15 +4815,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1315,
+                      "duration": 1358,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:21.623Z",
+                      "startTime": "2026-12-26T10:39:27.329Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4757,15 +4868,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 332,
+                      "duration": 333,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:23.014Z",
+                      "startTime": "2026-12-26T10:39:28.786Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4793,15 +4904,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 411,
+                      "duration": 515,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:23.360Z",
+                      "startTime": "2026-12-26T10:39:29.134Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4829,15 +4940,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 398,
+                      "duration": 441,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:23.778Z",
+                      "startTime": "2026-12-26T10:39:29.655Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4865,15 +4976,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1910,
+                      "duration": 1943,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:24.182Z",
+                      "startTime": "2026-12-26T10:39:30.103Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4901,15 +5012,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 317,
+                      "duration": 315,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:26.101Z",
+                      "startTime": "2026-12-26T10:39:32.053Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4937,15 +5048,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 610,
+                      "duration": 590,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:26.426Z",
+                      "startTime": "2026-12-26T10:39:32.373Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -4982,15 +5093,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1709,
+                      "duration": 1823,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:27.042Z",
+                      "startTime": "2026-12-26T10:39:32.970Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5026,15 +5137,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2832,
+                      "duration": 3173,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:28.759Z",
+                      "startTime": "2026-12-26T10:39:34.803Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5062,15 +5173,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 1089,
+                      "duration": 1171,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:31.597Z",
+                      "startTime": "2026-12-26T10:39:37.994Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5108,15 +5219,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 459,
+                  "duration": 559,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:32.699Z",
+                  "startTime": "2026-12-26T10:39:39.180Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5142,15 +5253,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2471,
+                  "duration": 2593,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:33.201Z",
+                  "startTime": "2026-12-26T10:39:39.791Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5176,15 +5287,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2548,
+                  "duration": 2539,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:35.679Z",
+                  "startTime": "2026-12-26T10:39:42.390Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5220,15 +5331,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 491,
+                  "duration": 510,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:38.264Z",
+                  "startTime": "2026-12-26T10:39:44.967Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5254,15 +5365,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1066,
+                  "duration": 1081,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:38.801Z",
+                  "startTime": "2026-12-26T10:39:45.524Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5288,15 +5399,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1111,
+                  "duration": 1079,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:39.874Z",
+                  "startTime": "2026-12-26T10:39:46.618Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5324,15 +5435,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 3858,
+                  "duration": 3871,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:40.992Z",
+                  "startTime": "2026-12-26T10:39:47.706Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5375,15 +5486,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 532,
+                      "duration": 564,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:44.894Z",
+                      "startTime": "2026-12-26T10:39:51.620Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5411,15 +5522,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 614,
+                      "duration": 665,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:45.474Z",
+                      "startTime": "2026-12-26T10:39:52.235Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5447,15 +5558,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 2130,
+                      "duration": 2134,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:46.094Z",
+                      "startTime": "2026-12-26T10:39:52.907Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5500,15 +5611,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 4509,
+                      "duration": 4555,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:48.267Z",
+                      "startTime": "2026-12-26T10:39:55.085Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5536,15 +5647,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 4562,
+                      "duration": 4475,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:11:52.823Z",
+                      "startTime": "2026-12-26T10:39:59.684Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -5582,15 +5693,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2404,
+                  "duration": 2422,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:57.440Z",
+                  "startTime": "2026-12-26T10:40:04.218Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5616,15 +5727,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2460,
+                  "duration": 2541,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:11:59.860Z",
+                  "startTime": "2026-12-26T10:40:06.655Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5650,15 +5761,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2656,
+                  "duration": 2708,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:12:02.327Z",
+                  "startTime": "2026-12-26T10:40:09.202Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5684,15 +5795,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2576,
+                  "duration": 2490,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:12:04.992Z",
+                  "startTime": "2026-12-26T10:40:11.918Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5718,15 +5829,15 @@
               "projectName": "chromium",
               "results": [
                 {
-                  "workerIndex": 10,
+                  "workerIndex": 12,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 3478,
+                  "duration": 3511,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-25T11:12:07.576Z",
+                  "startTime": "2026-12-26T10:40:14.417Z",
                   "annotations": [],
                   "attachments": []
                 }
@@ -5769,10 +5880,10 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 10,
+                      "workerIndex": 12,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 10090,
+                      "duration": 10102,
                       "error": {
                         "message": "TimeoutError: locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"email-input\"]')\u001b[22m\n",
                         "stack": "TimeoutError: locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"email-input\"]')\u001b[22m\n\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/user-menu.spec.ts:50:55",
@@ -5796,7 +5907,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:12:11.066Z",
+                      "startTime": "2026-12-26T10:40:17.944Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -5817,10 +5928,10 @@
                       }
                     },
                     {
-                      "workerIndex": 11,
+                      "workerIndex": 13,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 10167,
+                      "duration": 10183,
                       "error": {
                         "message": "TimeoutError: locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"email-input\"]')\u001b[22m\n",
                         "stack": "TimeoutError: locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"email-input\"]')\u001b[22m\n\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/user-menu.spec.ts:50:55",
@@ -5844,7 +5955,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 1,
-                      "startTime": "2026-12-25T11:12:22.416Z",
+                      "startTime": "2026-12-26T10:40:29.336Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -5870,10 +5981,10 @@
                       }
                     },
                     {
-                      "workerIndex": 12,
+                      "workerIndex": 14,
                       "parallelIndex": 0,
                       "status": "failed",
-                      "duration": 10142,
+                      "duration": 10148,
                       "error": {
                         "message": "TimeoutError: locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"email-input\"]')\u001b[22m\n",
                         "stack": "TimeoutError: locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"email-input\"]')\u001b[22m\n\n    at /home/runner/work/nodal-agents/nodal-agents/apps/web/tests/e2e/user-menu.spec.ts:50:55",
@@ -5897,7 +6008,7 @@
                       "stdout": [],
                       "stderr": [],
                       "retry": 2,
-                      "startTime": "2026-12-25T11:12:33.969Z",
+                      "startTime": "2026-12-26T10:40:40.946Z",
                       "annotations": [],
                       "attachments": [
                         {
@@ -5958,15 +6069,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 13,
+                      "workerIndex": 15,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 3518,
+                      "duration": 3534,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:12:45.485Z",
+                      "startTime": "2026-12-26T10:40:52.526Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -6011,15 +6122,15 @@
                   "projectName": "chromium",
                   "results": [
                     {
-                      "workerIndex": 13,
+                      "workerIndex": 15,
                       "parallelIndex": 0,
                       "status": "passed",
-                      "duration": 679,
+                      "duration": 558,
                       "errors": [],
                       "stdout": [],
                       "stderr": [],
                       "retry": 0,
-                      "startTime": "2026-12-25T11:12:49.147Z",
+                      "startTime": "2026-12-26T10:40:56.208Z",
                       "annotations": [],
                       "attachments": []
                     }
@@ -6039,11 +6150,11 @@
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-12-25T11:07:44.099Z",
-    "duration": 310300.136,
-    "expected": 112,
+    "startTime": "2026-12-26T10:35:07.246Z",
+    "duration": 354348.5,
+    "expected": 111,
     "skipped": 5,
     "unexpected": 4,
-    "flaky": 1
+    "flaky": 2
   }
 }
